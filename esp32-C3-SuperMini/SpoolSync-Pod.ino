@@ -1,0 +1,1654 @@
+// ============================================================================
+// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.2 FAST MESH WIFI BOOT)
+// Single Binary for Master Bridge + Slave Pods | ESP-NOW + SpoolSync HTTP
+// ============================================================================
+#define FW_VERSION "8.2"
+
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <esp_mac.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <ArduinoOTA.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_AHTX0.h>
+#include <Adafruit_PN532.h>
+#include <HX711.h>
+#include <ArduinoJson.h>
+#include <vector>
+
+// --- Safe ESP32-C3 SuperMini GPIO Map (No Boot Strapping Conflicts) ---
+#define PIN_I2C_SDA   6
+#define PIN_I2C_SCL   7
+#define PIN_HX_DOUT   4
+#define PIN_HX_SCK    5
+#define PIN_BTN_RST   10
+#define PIN_LED       8
+
+// --- Universal Setup Portal Credentials ---
+#define SETUP_AP_SSID "SpoolSync-Setup"
+#define SETUP_AP_PASS "spoolsync123"   // Must be >= 8 characters
+
+// --- Hardware Objects ---
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+Adafruit_AHTX0 aht;
+Adafruit_PN532 nfc(-1, -1); // I2C mode without IRQ/RST pins
+HX711 scale;
+Preferences prefs;
+WebServer server(80);
+DNSServer dnsServer;
+WiFiClient telemetryClient; // Reusable client explicitly stopped after every POST
+
+// --- Persistent Configuration ---
+struct PodConfig {
+  bool isMaster;
+  uint8_t wifiChannel;
+  float scaleFactor;
+  long scaleOffset;
+  char podName[24];      // Stable Pod ID (defaults to "SpoolSync-XXXX" from MAC)
+  char displayName[24];  // Friendly display name (editable at setup or from SpoolSync web UI)
+  char printerName[24];  // Optional assigned printer name (empty until linked on web UI)
+  uint8_t bayNum;
+  char wifiSsid[33];
+  char wifiPass[65];
+  char spoolSyncUrl[96]; // e.g. "http://<server-ip>:3000/api/pods/telemetry"
+  bool useFahrenheit;    // true = °F (default), false = °C (synced with SpoolSync Settings)
+  bool rfidEnabled;      // true = scan NFC tags & alert on missing tag; false = scale-only mode
+} cfg;
+
+// --- ESP-NOW Telemetry Packet (<= 250 bytes) ---
+typedef struct __attribute__((packed)) {
+  uint8_t msgType;          // 1 = Telemetry
+  uint8_t mac[6];
+  char podName[24];
+  char printerName[24];
+  uint8_t bayNum;
+  float rawGrams;
+  float settledGrams;
+  float tempC;
+  float humidity;
+  char nfcUid[16];
+  char spoolMeta[48];       // Optional NDEF "Brand|Material|Color|Tare"
+} DryboxPacket;
+
+// --- ESP-NOW Master -> Slave Command Packet ---
+typedef struct __attribute__((packed)) {
+  uint8_t msgType;          // 2 = Command
+  uint8_t targetMac[6];     // Specific slave MAC or FF:FF:FF:FF:FF:FF
+  uint8_t cmdType;          // 1 = IDENTIFY (flash OLED), 2 = TARE
+  uint8_t param;            // Duration in seconds for IDENTIFY
+} DryboxCmdPacket;
+
+struct PodRecord {
+  DryboxPacket pkt;
+  unsigned long lastSeenMs;
+};
+
+struct ScannedNet {
+  char ssid[33];
+  int32_t rssi;
+  bool encrypted;
+};
+
+std::vector<PodRecord> fleetPods;
+std::vector<ScannedNet> scannedNets;
+bool setupPortalActive = false;
+unsigned long setupPortalStartedMs = 0;
+unsigned long setupPortalIdleSinceMs = 0;
+bool setupPortalWasFallback = false;
+#define WIFI_BOOT_MAX_ATTEMPTS  4
+#define WIFI_BOOT_ATTEMPT_MS    15000UL  // 4 x 15s = 60s total Wi-Fi retry window on boot
+#define SETUP_AP_RETRY_MS       120000UL // 2 minutes with 0 AP clients -> reboot & retry Wi-Fi
+bool netDebugEnabled = false; // Disabled by default; send 'd' or 'debug' in Serial Monitor to toggle
+
+// --- Sensor & Settled-Weight State ---
+float rawGrams = 0.0f;
+float settledGrams = 0.0f;
+float stableAnchorGrams = 0.0f;
+unsigned long stableSinceMs = 0;
+
+float tempC = 0.0f;
+float humidity = 0.0f;
+char currentUid[16] = "NONE";
+char currentMeta[48] = "";
+unsigned long lastTagSeenMs = 0;
+uint8_t tagMissCount = 0;
+float latchedWeightG = 0.0f;           // Weight when currentUid was last seen (tracks gradual print depletion)
+unsigned long scaleEmptySinceMs = 0;   // When rawGrams dropped below SPOOL_REMOVED_G
+unsigned long untaggedSpoolSinceMs = 0;// When a spool >= SPOOL_PRESENT_G has sat with no NFC tag
+bool serverSpoolIdentified = false;    // True when web UI manually identified a tagless spool
+bool wasMissingTagAlert = false;
+
+#define TAG_ABSENT_TIMEOUT_MS 5000UL
+#define TAG_MISS_THRESHOLD    5
+#define SPOOL_PRESENT_G       50.0f    // >= 50g on load cell indicates a spool is loaded
+#define SPOOL_REMOVED_G       35.0f    // < 35g indicates spool was lifted off scale
+#define SPOOL_REMOVED_HOLD_MS 2000UL   // Continuous < 35g hold to confirm physical removal
+#define SWAP_JUMP_UP_G        50.0f    // Sudden +50g increase while tag unseen -> spool swapped
+#define SWAP_DROP_SUDDEN_G    80.0f    // Sudden -80g drop while tag unseen -> swapped to lighter spool
+#define MISSING_TAG_GRACE_MS  5000UL   // Wait 5s for NFC read before showing !NO TAG on OLED
+
+bool isMissingTagAlert() {
+  if (!cfg.rfidEnabled || setupPortalActive) return false;
+  if (strcmp(currentUid, "NONE") != 0) return false;
+  if (serverSpoolIdentified) return false;
+  if (rawGrams < SPOOL_PRESENT_G) return false;
+  return untaggedSpoolSinceMs > 0 && (millis() - untaggedSpoolSinceMs) >= MISSING_TAG_GRACE_MS;
+}
+
+bool hasOled = false, hasAht = false, hasPn532 = false;
+bool oledSleeping = false;
+unsigned long lastActivityMs = 0;
+unsigned long lastSensorMs = 0;
+unsigned long lastTxMs = 0;
+unsigned long lastSyncMs = 0;
+int lastHttpCode = 0;
+unsigned long lastSyncAttemptMs = 0;
+char lastSyncStatus[48] = "Not sent yet";
+
+// --- Bidirectional Server Command / Alert State ---
+unsigned long identifyUntilMs = 0;
+bool identifyInverted = false;
+unsigned long lastIdentifyBlinkMs = 0;
+bool serverDesiccantAlert = false;
+bool serverLowFilamentAlert = false;
+bool hasServerNet = false;
+float serverNetG = 0.0f;
+float serverPct = 0.0f;
+char serverSpoolLabel[24] = "";
+bool pendingRemoteTare = false;
+bool serverUnreachable = false;
+bool badTelemetryUrl = false;
+uint8_t consecutiveSyncFailures = 0;
+unsigned long lastSyncOkMs = 0;
+unsigned long wifiDownSinceMs = 0;
+unsigned long lastWifiReconnectMs = 0;
+bool wasProlongedOffline = false;
+bool wifiPsApplied = false;
+
+// Require a prolonged outage before alerting OFFLINE on the OLED (ignores brief Wi-Fi/LAN blips)
+#define OFFLINE_FAIL_THRESHOLD  4        // 4+ consecutive failed sync cycles (~60s+)
+#define OFFLINE_GRACE_MS        60000UL  // AND >= 60s since last successful HTTP 200
+#define WIFI_OFFLINE_GRACE_MS   30000UL  // Wi-Fi disconnected continuously >= 30s
+
+bool isProlongedOutage() {
+  if (!cfg.isMaster || setupPortalActive) return false;
+  unsigned long now = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (wifiDownSinceMs == 0) wifiDownSinceMs = now;
+    return (now - wifiDownSinceMs) >= WIFI_OFFLINE_GRACE_MS;
+  }
+  wifiDownSinceMs = 0;
+  if (badTelemetryUrl) return true;
+  if (!serverUnreachable) return false;
+  return (consecutiveSyncFailures >= OFFLINE_FAIL_THRESHOLD) &&
+         ((now - lastSyncOkMs) >= OFFLINE_GRACE_MS);
+}
+
+// ============================================================================
+// NETWORK & SERIAL DEBUG HELPERS
+// ============================================================================
+#define NET_LOG(fmt, ...) do { \
+  if (netDebugEnabled) { \
+    Serial.printf("[NET %lu ms] " fmt "\n", millis(), ##__VA_ARGS__); \
+  } \
+} while (0)
+
+void triggerIdentify(uint8_t seconds) {
+  uint8_t dur = constrain(seconds, 1, 60);
+  identifyUntilMs = millis() + ((unsigned long)dur * 1000UL);
+  lastActivityMs = millis();
+  lastIdentifyBlinkMs = 0;
+  NET_LOG("IDENTIFY triggered for %u seconds", dur);
+}
+
+void performTare() {
+  scale.tare(10);
+  cfg.scaleOffset = scale.get_offset();
+  saveConfig();
+  rawGrams = settledGrams = stableAnchorGrams = 0.0f;
+  lastActivityMs = millis();
+  NET_LOG("Scale tared (offset=%ld)", cfg.scaleOffset);
+}
+
+void formatMacStr(const uint8_t *mac, char *out, size_t outSize) {
+  snprintf(out, outSize, "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+void sendSlaveCommand(const uint8_t *targetMac, uint8_t cmdType, uint8_t param) {
+  if (!cfg.isMaster) return;
+  DryboxCmdPacket cmd = {};
+  cmd.msgType = 2;
+  memcpy(cmd.targetMac, targetMac, 6);
+  cmd.cmdType = cmdType;
+  cmd.param = param;
+  uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  esp_now_send(bcast, (uint8_t *)&cmd, sizeof(cmd));
+  NET_LOG("ESP-NOW cmd=%u param=%u forwarded to slave", cmdType, param);
+}
+
+void printNetDiagnostics() {
+  Serial.println("=== SpoolSync Network Diagnostics ===");
+  Serial.printf("Debug Output : %s (send 'debug' or 'd' to toggle)\n", netDebugEnabled ? "ON" : "OFF");
+  Serial.printf("Role         : %s | Portal: %s\n", cfg.isMaster ? "MASTER" : "SLAVE", setupPortalActive ? "ACTIVE" : "OFF");
+  Serial.printf("Wi-Fi Mode   : %d | Status: %d | Ch: %d\n", WiFi.getMode(), WiFi.status(), WiFi.channel());
+  Serial.printf("SSID         : '%s'\n", cfg.wifiSsid);
+  Serial.printf("STA IP       : %s | AP IP: %s\n", WiFi.localIP().toString().c_str(), WiFi.softAPIP().toString().c_str());
+  Serial.printf("Sync URL     : '%s'\n", cfg.spoolSyncUrl);
+  Serial.printf("Last Sync    : %s (code=%d)\n", lastSyncStatus, lastHttpCode);
+  Serial.println("=====================================");
+}
+
+void handleSerialCommands() {
+  static char cmdBuf[64];
+  static size_t cmdIdx = 0;
+
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      cmdBuf[cmdIdx] = '\0';
+      String cmd = String(cmdBuf);
+      cmd.trim();
+      cmd.toLowerCase();
+      cmdIdx = 0;
+
+      if (cmd == "debug" || cmd == "d") {
+        netDebugEnabled = !netDebugEnabled;
+        Serial.printf("Serial net debug is now %s.\n", netDebugEnabled ? "ENABLED" : "DISABLED");
+        if (netDebugEnabled) printNetDiagnostics();
+      } else if (cmd == "status" || cmd == "diag") {
+        printNetDiagnostics();
+      } else if (cmd.length() > 0) {
+        Serial.printf("Unknown command '%s'. Commands: debug (d), status\n", cmd.c_str());
+      }
+    } else if (cmdIdx < sizeof(cmdBuf) - 1) {
+      cmdBuf[cmdIdx++] = c;
+    }
+  }
+}
+
+// ============================================================================
+// ESP-NOW RECEIVE CALLBACK (Master Collects Telemetry / Slaves Receive Commands)
+// ============================================================================
+void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  if (len <= 0 || !data) return;
+
+  // Slave Pod receiving Master command (IDENTIFY / TARE)
+  if (!cfg.isMaster && len == sizeof(DryboxCmdPacket) && data[0] == 2) {
+    DryboxCmdPacket cmd;
+    memcpy(&cmd, data, sizeof(DryboxCmdPacket));
+    uint8_t myMac[6] = {0};
+    WiFi.macAddress(myMac);
+    bool isBroadcast = true;
+    for (int i = 0; i < 6; i++) if (cmd.targetMac[i] != 0xFF) isBroadcast = false;
+    if (isBroadcast || memcmp(cmd.targetMac, myMac, 6) == 0) {
+      if (cmd.cmdType == 1) triggerIdentify(cmd.param ? cmd.param : 10);
+      else if (cmd.cmdType == 2) pendingRemoteTare = true;
+    }
+    return;
+  }
+
+  if (!cfg.isMaster || len != sizeof(DryboxPacket)) return;
+  DryboxPacket incoming;
+  memcpy(&incoming, data, sizeof(DryboxPacket));
+  if (incoming.msgType != 1) return;
+
+  NET_LOG("ESP-NOW rx pod='%s' bay=%u weight=%.1fg RH=%.0f%%",
+          incoming.podName, incoming.bayNum, incoming.settledGrams, incoming.humidity);
+
+  for (auto &pod : fleetPods) {
+    if (memcmp(pod.pkt.mac, incoming.mac, 6) == 0) {
+      pod.pkt = incoming;
+      pod.lastSeenMs = millis();
+      return;
+    }
+  }
+  PodRecord rec;
+  rec.pkt = incoming;
+  rec.lastSeenMs = millis();
+  fleetPods.push_back(rec);
+}
+
+// ============================================================================
+// PREFERENCES LOAD / SAVE (Brand-Agnostic MAC-Based Default Naming)
+// ============================================================================
+void buildDefaultPodName(char *out, size_t outSize) {
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  snprintf(out, outSize, "SpoolSync-%02X%02X", mac[4], mac[5]);
+}
+
+void loadConfig() {
+  char defaultPod[24];
+  buildDefaultPodName(defaultPod, sizeof(defaultPod));
+
+  prefs.begin("drybox", true);
+  cfg.isMaster    = prefs.getBool("isMaster", false);
+  cfg.wifiChannel = prefs.getUChar("chan", 1);
+  cfg.scaleFactor = prefs.getFloat("calFac", 420.0f);
+  cfg.scaleOffset = prefs.getLong("calOff", 0);
+  cfg.bayNum      = prefs.getUChar("bay", 1);
+  strlcpy(cfg.podName,      prefs.getString("pod", defaultPod).c_str(), sizeof(cfg.podName));
+  strlcpy(cfg.displayName,  prefs.getString("disp", cfg.podName).c_str(), sizeof(cfg.displayName));
+  strlcpy(cfg.printerName,  prefs.getString("prn", "").c_str(), sizeof(cfg.printerName));
+  strlcpy(cfg.wifiSsid,     prefs.getString("ssid", "").c_str(), sizeof(cfg.wifiSsid));
+  strlcpy(cfg.wifiPass,     prefs.getString("pass", "").c_str(), sizeof(cfg.wifiPass));
+  strlcpy(cfg.spoolSyncUrl, prefs.getString("sync", "http://192.168.4.204:3000/api/pods/telemetry").c_str(), sizeof(cfg.spoolSyncUrl));
+  cfg.useFahrenheit = prefs.getBool("useF", true);
+  cfg.rfidEnabled   = prefs.getBool("rfid", true);
+  prefs.end();
+
+  if (strlen(cfg.podName) == 0) strlcpy(cfg.podName, defaultPod, sizeof(cfg.podName));
+  if (strlen(cfg.displayName) == 0) strlcpy(cfg.displayName, cfg.podName, sizeof(cfg.displayName));
+}
+
+void saveConfig() {
+  prefs.begin("drybox", false);
+  prefs.putBool("isMaster", cfg.isMaster);
+  prefs.putUChar("chan", cfg.wifiChannel);
+  prefs.putFloat("calFac", cfg.scaleFactor);
+  prefs.putLong("calOff", cfg.scaleOffset);
+  prefs.putUChar("bay", cfg.bayNum);
+  prefs.putString("pod", cfg.podName);
+  prefs.putString("disp", cfg.displayName);
+  prefs.putString("prn", cfg.printerName);
+  prefs.putString("ssid", cfg.wifiSsid);
+  prefs.putString("pass", cfg.wifiPass);
+  prefs.putString("sync", cfg.spoolSyncUrl);
+  prefs.putBool("useF", cfg.useFahrenheit);
+  prefs.putBool("rfid", cfg.rfidEnabled);
+  prefs.end();
+}
+
+// ============================================================================
+// WEIGHT-ANCHORED NFC READER (Latches UID Across Spool Rotation; Clears on Lift/Swap)
+// ============================================================================
+void scanNfcTag() {
+  unsigned long now = millis();
+
+  // Track physical spool removal (< SPOOL_REMOVED_G held for >= 2s) regardless of RFID mode
+  if (rawGrams < SPOOL_REMOVED_G) {
+    untaggedSpoolSinceMs = 0;
+    if (scaleEmptySinceMs == 0) scaleEmptySinceMs = now;
+    if ((now - scaleEmptySinceMs) >= SPOOL_REMOVED_HOLD_MS) {
+      bool changed = false;
+      if (strcmp(currentUid, "NONE") != 0) {
+        NET_LOG("Spool lifted off scale (<%.0fg for >=2s) -> cleared latched UID %s", SPOOL_REMOVED_G, currentUid);
+        strlcpy(currentUid, "NONE", sizeof(currentUid));
+        currentMeta[0] = '\0';
+        changed = true;
+      }
+      if (serverSpoolIdentified) {
+        serverSpoolIdentified = false;
+        changed = true;
+      }
+      hasServerNet = false;
+      serverSpoolLabel[0] = '\0';
+      latchedWeightG = 0.0f;
+      if (changed) {
+        lastActivityMs = now;
+        if (cfg.isMaster) lastSyncMs = 0;
+      }
+    }
+  } else {
+    scaleEmptySinceMs = 0;
+  }
+
+  // If RFID scanning is disabled in Settings, skip PN532 reads and never nag
+  if (!cfg.rfidEnabled) {
+    untaggedSpoolSinceMs = 0;
+    if (strcmp(currentUid, "NONE") != 0) {
+      strlcpy(currentUid, "NONE", sizeof(currentUid));
+      currentMeta[0] = '\0';
+      latchedWeightG = 0.0f;
+      if (cfg.isMaster) lastSyncMs = 0;
+    }
+    return;
+  }
+
+  if (!hasPn532) {
+    if (rawGrams >= SPOOL_PRESENT_G && strcmp(currentUid, "NONE") == 0 && !serverSpoolIdentified) {
+      if (untaggedSpoolSinceMs == 0) untaggedSpoolSinceMs = now;
+    }
+    return;
+  }
+
+  uint8_t uid[7] = {0};
+  uint8_t uidLen = 0;
+
+  if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 45)) {
+    lastTagSeenMs = now;
+    tagMissCount = 0;
+    untaggedSpoolSinceMs = 0;
+    float anchorNow = (settledGrams >= SPOOL_PRESENT_G) ? settledGrams : rawGrams;
+    if (anchorNow >= SPOOL_PRESENT_G) latchedWeightG = anchorNow;
+
+    char hexUid[16] = {0};
+    for (uint8_t i = 0; i < uidLen && i < 7; i++) {
+      snprintf(hexUid + (i * 2), 3, "%02X", uid[i]);
+    }
+    if (strcmp(hexUid, currentUid) != 0) {
+      strlcpy(currentUid, hexUid, sizeof(currentUid));
+      currentMeta[0] = '\0';
+      serverSpoolIdentified = false;
+      lastActivityMs = now;
+      NET_LOG("NFC tag detected: %s (anchor=%.1fg)", currentUid, latchedWeightG);
+
+      uint8_t pageBuf[32] = {0};
+      bool ok = true;
+      for (uint8_t p = 0; p < 8; p++) {
+        if (!nfc.ntag2xx_ReadPage(4 + p, pageBuf + (p * 4))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        int outIdx = 0;
+        for (int i = 7; i < 32 && outIdx < 47; i++) {
+          if (pageBuf[i] == 0xFE || pageBuf[i] == 0x00) break;
+          if (pageBuf[i] >= 32 && pageBuf[i] <= 126) {
+            currentMeta[outIdx++] = (char)pageBuf[i];
+          }
+        }
+        currentMeta[outIdx] = '\0';
+      }
+      if (cfg.isMaster) lastSyncMs = 0;
+    }
+  } else if (strcmp(currentUid, "NONE") != 0) {
+    // Tag is currently out of antenna range (e.g. rotated to opposite side of spool).
+    // KEEP the spool latched as long as the scale weight hasn't changed drastically!
+    if (tagMissCount < 255) tagMissCount++;
+    bool unseenLongEnough = (tagMissCount >= TAG_MISS_THRESHOLD) && ((now - lastTagSeenMs) >= TAG_ABSENT_TIMEOUT_MS);
+    if (unseenLongEnough && latchedWeightG >= SPOOL_PRESENT_G) {
+      float deltaUp = settledGrams - latchedWeightG;
+      float deltaDown = latchedWeightG - settledGrams;
+      bool swappedHeavier = (deltaUp >= SWAP_JUMP_UP_G && rawGrams >= latchedWeightG + (SWAP_JUMP_UP_G * 0.7f));
+      bool swappedLighter = (deltaDown >= SWAP_DROP_SUDDEN_G && rawGrams <= latchedWeightG - (SWAP_DROP_SUDDEN_G * 0.7f));
+      if (swappedHeavier || swappedLighter) {
+        NET_LOG("Weight shifted drastically (%.1fg -> %.1fg) with tag unseen -> unlatched %s",
+                latchedWeightG, settledGrams, currentUid);
+        strlcpy(currentUid, "NONE", sizeof(currentUid));
+        currentMeta[0] = '\0';
+        latchedWeightG = 0.0f;
+        serverSpoolIdentified = false;
+        untaggedSpoolSinceMs = (rawGrams >= SPOOL_PRESENT_G) ? now : 0;
+        lastActivityMs = now;
+        if (cfg.isMaster) lastSyncMs = 0;
+      } else if (settledGrams >= SPOOL_PRESENT_G && settledGrams < latchedWeightG && deltaDown <= 25.0f) {
+        // Gradually follow normal filament print depletion downward so long prints never false-unlatch
+        latchedWeightG = settledGrams;
+      }
+    } else if (unseenLongEnough && latchedWeightG < SPOOL_PRESENT_G && rawGrams < SPOOL_PRESENT_G) {
+      // Tag was waved near an empty scale (no spool ever placed) -> clear after 5s
+      NET_LOG("NFC tag %s cleared (no spool weight on scale)", currentUid);
+      strlcpy(currentUid, "NONE", sizeof(currentUid));
+      currentMeta[0] = '\0';
+      lastActivityMs = now;
+      if (cfg.isMaster) lastSyncMs = 0;
+    }
+  } else {
+    // No latched UID: if a spool is sitting on the scale without a tag, start the missing-tag grace timer
+    if (rawGrams >= SPOOL_PRESENT_G && !serverSpoolIdentified) {
+      if (untaggedSpoolSinceMs == 0) untaggedSpoolSinceMs = now;
+    } else {
+      untaggedSpoolSinceMs = 0;
+    }
+  }
+}
+
+// ============================================================================
+// SENSOR POLLING & SETTLED-WEIGHT FILTER (MMU / Rewinder Safe)
+// ============================================================================
+void updateSensors() {
+  if (scale.is_ready()) {
+    float g = scale.get_units(3);
+    if (g < 0.0f && g > -3.0f) g = 0.0f;
+    if (fabs(g - rawGrams) > 5.0f) {
+      lastActivityMs = millis();
+    }
+    rawGrams = g;
+
+    if (fabs(rawGrams - stableAnchorGrams) <= 0.5f) {
+      if (millis() - stableSinceMs >= 10000UL) {
+        settledGrams = rawGrams;
+      }
+    } else {
+      stableAnchorGrams = rawGrams;
+      stableSinceMs = millis();
+    }
+  }
+
+  if (hasAht) {
+    sensors_event_t humEvt, tempEvt;
+    if (aht.getEvent(&humEvt, &tempEvt)) {
+      tempC = tempEvt.temperature;
+      humidity = humEvt.relative_humidity;
+    }
+  }
+
+  scanNfcTag();
+}
+
+// ============================================================================
+// OLED DISPLAY RENDERER (Blue/Yellow 128x64: Yellow Top 0..15, Blue Below)
+// ============================================================================
+void renderOled() {
+  if (!hasOled) return;
+
+  // Active IDENTIFY mode: wake OLED, flash inverted/normal every 350ms, blink onboard LED
+  if (identifyUntilMs > 0) {
+    if (millis() < identifyUntilMs) {
+      if (oledSleeping) {
+        display.ssd1306_command(SSD1306_DISPLAYON);
+        oledSleeping = false;
+      }
+      if (millis() - lastIdentifyBlinkMs >= 350UL) {
+        lastIdentifyBlinkMs = millis();
+        identifyInverted = !identifyInverted;
+        display.invertDisplay(identifyInverted);
+        digitalWrite(PIN_LED, identifyInverted ? LOW : HIGH);
+      }
+      display.clearDisplay();
+      display.setTextColor(SSD1306_WHITE);
+      display.setTextSize(1);
+      display.setCursor(18, 2);
+      display.println("*** IDENTIFY ***");
+      display.setTextSize(2);
+      display.setCursor(0, 22);
+      display.println(cfg.displayName);
+      display.setTextSize(1);
+      display.setCursor(0, 48);
+      if (strlen(cfg.printerName) > 0) {
+        display.printf("%s S%d (%lus)", cfg.printerName, cfg.bayNum, (identifyUntilMs - millis() + 999UL) / 1000UL);
+      } else {
+        display.printf("ID:%s (%lus)", cfg.podName, (identifyUntilMs - millis() + 999UL) / 1000UL);
+      }
+      display.display();
+      return;
+    } else {
+      identifyUntilMs = 0;
+      identifyInverted = false;
+      display.invertDisplay(false);
+      digitalWrite(PIN_LED, HIGH); // LED off
+      lastActivityMs = millis();
+    }
+  }
+
+  bool linkLost = isProlongedOutage();
+  if (linkLost && !wasProlongedOffline) {
+    lastActivityMs = millis(); // Wake OLED when transitioning into a prolonged outage
+  }
+  wasProlongedOffline = linkLost;
+
+  bool missingTag = isMissingTagAlert();
+  if (missingTag && !wasMissingTagAlert) {
+    lastActivityMs = millis(); // Wake OLED when a tagless spool is placed on the scale
+  }
+  wasMissingTagAlert = missingTag;
+
+  // Keep OLED awake while setup portal is active OR during a prolonged server/Wi-Fi outage OR missing RFID tag alert
+  if (millis() - lastActivityMs > 60000UL && !setupPortalActive && !linkLost && !missingTag) {
+    if (!oledSleeping) {
+      display.ssd1306_command(SSD1306_DISPLAYOFF);
+      oledSleeping = true;
+    }
+    return;
+  }
+  if (oledSleeping) {
+    display.ssd1306_command(SSD1306_DISPLAYON);
+    oledSleeping = false;
+  }
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  if (setupPortalActive) {
+    display.setTextSize(1);
+    display.setCursor(0, 2);
+    display.println("SPOOLSYNC SETUP");
+    display.setCursor(0, 18);
+    display.println("AP: " SETUP_AP_SSID);
+    display.println("PW: " SETUP_AP_PASS);
+    display.println("IP: 192.168.4.1");
+    if (cfg.isMaster && strlen(cfg.wifiSsid) > 0) {
+      uint8_t clients = WiFi.softAPgetStationNum();
+      if (clients > 0) {
+        display.printf("Clients: %u (paused)", clients);
+      } else {
+        unsigned long elapsed = millis() - setupPortalIdleSinceMs;
+        unsigned long remSec = (elapsed < SETUP_AP_RETRY_MS) ? ((SETUP_AP_RETRY_MS - elapsed + 999UL) / 1000UL) : 0UL;
+        display.printf("Retry WiFi in %lus", remSec);
+      }
+    }
+    display.display();
+    return;
+  }
+
+  // Header inside top yellow zone (y=0..15)
+  display.setTextSize(1);
+  char hdrBuf[24];
+  if (strlen(cfg.printerName) > 0) {
+    snprintf(hdrBuf, sizeof(hdrBuf), "%.10s S%d", cfg.printerName, cfg.bayNum);
+  } else {
+    snprintf(hdrBuf, sizeof(hdrBuf), "%.14s", cfg.displayName);
+  }
+  if (linkLost) {
+    // High-contrast inverted warning pill in the yellow zone when SpoolSync/Wi-Fi is unreachable
+    display.setCursor(0, 2);
+    display.printf("%.11s", hdrBuf);
+    const char *badge = (WiFi.status() != WL_CONNECTED) ? "!NO WIFI" : "!OFFLINE";
+    display.fillRect(74, 0, 54, 12, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+    display.setCursor(77, 2);
+    display.print(badge);
+    display.setTextColor(SSD1306_WHITE);
+  } else if (missingTag) {
+    // High-contrast inverted pill when a spool is loaded without a readable RFID tag
+    display.setCursor(0, 2);
+    display.printf("%.11s", hdrBuf);
+    display.fillRect(76, 0, 52, 12, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+    display.setCursor(80, 2);
+    display.print("!NO TAG");
+    display.setTextColor(SSD1306_WHITE);
+  } else {
+    display.setCursor(0, 2);
+    display.printf("%s %s", hdrBuf, cfg.isMaster ? "[M]" : "[S]");
+  }
+
+  // Weight & RH%/Temp strictly below yellow split (y >= 18)
+  // Shows net filament remaining + % bar when server identifies the spool; falls back to gross weight otherwise
+  display.setTextSize(2);
+  display.setCursor(0, 18);
+  if (hasServerNet && !linkLost) {
+    display.printf("%.0fg", serverNetG);
+  } else {
+    display.printf("%.0fg", settledGrams);
+  }
+
+  display.setTextSize(1);
+  display.setCursor(74, 18);
+  if (serverDesiccantAlert) {
+    display.printf("!RH:%2.0f%%", humidity);
+  } else {
+    display.printf("RH:%2.0f%%", humidity);
+  }
+  display.setCursor(74, 29);
+  if (cfg.useFahrenheit) {
+    display.printf("T :%2.1fF", (tempC * 9.0f / 5.0f) + 32.0f);
+  } else {
+    display.printf("T :%2.1fC", tempC);
+  }
+
+  // Progress bar when net filament % is known, or clean divider line otherwise
+  if (hasServerNet && !linkLost) {
+    display.drawRect(0, 39, 128, 5, SSD1306_WHITE);
+    int fillW = constrain((int)round((serverPct / 100.0f) * 124.0f), 0, 124);
+    if (fillW > 0) display.fillRect(2, 41, fillW, 1, SSD1306_WHITE);
+  } else {
+    display.drawLine(0, 42, 128, 42, SSD1306_WHITE);
+  }
+
+  // Footer alternates Spool/Live and IP/Alerts every 4s
+  display.setCursor(0, 48);
+  bool showNetPage = ((millis() / 4000UL) % 2UL) == 1UL;
+  if (linkLost && showNetPage) {
+    if (WiFi.status() != WL_CONNECTED) {
+      display.print("! WIFI DISCONNECTED");
+    } else if (lastHttpCode >= 400) {
+      display.printf("! SERVER HTTP %d", lastHttpCode);
+    } else {
+      display.print("! SERVER UNREACHABLE");
+    }
+  } else if (missingTag && showNetPage) {
+    display.print("! NO TAG - IDENTIFY");
+  } else if (showNetPage) {
+    if (cfg.isMaster && WiFi.status() == WL_CONNECTED) {
+      display.printf("IP:%s", WiFi.localIP().toString().c_str());
+    } else {
+      display.printf("CH:%d %s", cfg.wifiChannel, cfg.isMaster ? "NO-WIFI" : "ESPNOW");
+    }
+  } else if (hasServerNet && strlen(serverSpoolLabel) > 0 && !linkLost) {
+    display.printf("%.14s %3.0f%%", serverSpoolLabel, serverPct);
+  } else {
+    display.printf("Live:%.0fg ID:%s", rawGrams, currentUid);
+  }
+  display.display();
+}
+
+// ============================================================================
+// WEB UI, CAPTIVE SETUP PORTAL & CALIBRATION ENDPOINTS
+// ============================================================================
+String htmlEscape(const char *s) {
+  String out;
+  if (!s) return out;
+  for (size_t i = 0; s[i]; i++) {
+    switch (s[i]) {
+      case '&':  out += "&amp;"; break;
+      case '<':  out += "&lt;"; break;
+      case '>':  out += "&gt;"; break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#39;"; break;
+      default:   out += s[i]; break;
+    }
+  }
+  return out;
+}
+
+void scanWifiNetworks() {
+  scannedNets.clear();
+  int n = WiFi.scanNetworks(false, false);
+  if (n <= 0) {
+    WiFi.scanDelete();
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    s.trim();
+    if (s.length() == 0) continue; // Skip hidden/blank SSIDs (supported via Manual option)
+    int32_t rssi = WiFi.RSSI(i);
+    bool enc = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+    bool dup = false;
+    for (auto &existing : scannedNets) {
+      if (strcmp(existing.ssid, s.c_str()) == 0) {
+        if (rssi > existing.rssi) existing.rssi = rssi;
+        dup = true;
+        break;
+      }
+    }
+    if (!dup && scannedNets.size() < 20) {
+      ScannedNet net = {};
+      strlcpy(net.ssid, s.c_str(), sizeof(net.ssid));
+      net.rssi = rssi;
+      net.encrypted = enc;
+      scannedNets.push_back(net);
+    }
+  }
+  WiFi.scanDelete();
+  // Sort strongest signal first
+  for (size_t i = 0; i < scannedNets.size(); i++) {
+    for (size_t j = i + 1; j < scannedNets.size(); j++) {
+      if (scannedNets[j].rssi > scannedNets[i].rssi) {
+        ScannedNet tmp = scannedNets[i];
+        scannedNets[i] = scannedNets[j];
+        scannedNets[j] = tmp;
+      }
+    }
+  }
+  Serial.printf("[WIFI] Scan found %u unique 2.4GHz network(s)\n", (unsigned int)scannedNets.size());
+}
+
+void handleScan() {
+  if (setupPortalActive) {
+    // Enable AP+STA briefly to scan without dropping connected setup client
+    WiFi.mode(WIFI_AP_STA);
+    delay(100);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  }
+  scanWifiNetworks();
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  for (const auto &net : scannedNets) {
+    JsonObject o = arr.add<JsonObject>();
+    o["ssid"] = net.ssid;
+    o["rssi"] = net.rssi;
+    o["enc"]  = net.encrypted;
+  }
+  String json;
+  serializeJson(doc, json);
+  server.send(200, "application/json", json);
+}
+
+void handleRoot() {
+  bool curSsidInList = false;
+  for (const auto &net : scannedNets) {
+    if (strlen(cfg.wifiSsid) > 0 && strcmp(net.ssid, cfg.wifiSsid) == 0) {
+      curSsidInList = true;
+      break;
+    }
+  }
+  bool startManual = (scannedNets.empty() || (strlen(cfg.wifiSsid) > 0 && !curSsidInList));
+
+  String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<style>body{font-family:sans-serif;max-width:520px;margin:20px auto;padding:0 12px;background:#111;color:#eee}"
+                "input,select,button{width:100%;padding:8px;margin:6px 0;box-sizing:border-box}"
+                ".card{background:#1e1e1e;padding:12px;border-radius:8px;margin-bottom:14px}"
+                ".row{display:flex;gap:8px;align-items:center}.row select{flex:1}.row button{width:auto;white-space:nowrap}</style></head><body>";
+  html += "<h2>Smart Drybox (" + htmlEscape(cfg.displayName) + ")</h2>";
+  float dispTemp = cfg.useFahrenheit ? ((tempC * 9.0f / 5.0f) + 32.0f) : tempC;
+  const char *unitLbl = cfg.useFahrenheit ? " F" : " C";
+  html += "<div class='card'><b>Live:</b> " + String(rawGrams, 1) + " g | <b>Settled:</b> " + String(settledGrams, 1) +
+          " g<br><b>RH:</b> " + String(humidity, 1) + "% | <b>Temp:</b> " + String(dispTemp, 1) +
+          String(unitLbl) + "<br><b>NFC UID:</b> " + String(currentUid) + " (" + htmlEscape(currentMeta) + ")";
+  if (cfg.isMaster && !setupPortalActive) {
+    String syncAge = lastSyncAttemptMs > 0 ? (" (" + String((millis() - lastSyncAttemptMs) / 1000UL) + "s ago)") : "";
+    html += "<br><b>Wi-Fi IP:</b> " + WiFi.localIP().toString() + " (Ch " + String(WiFi.channel()) + ", " + String(WiFi.RSSI()) + " dBm)" +
+            "<br><b>Last SpoolSync POST:</b> " + htmlEscape(lastSyncStatus) + syncAge +
+            "<br><a href='/sync'><button>Push Telemetry Now</button></a>";
+  }
+  html += "<br><a href='/tare'><button>Tare Scale (0g)</button></a></div>";
+
+  html += "<form class='card' method='POST' action='/save'>"
+          "<label>Role</label><select name='role'><option value='0'" + String(!cfg.isMaster ? " selected" : "") + ">Slave Pod (ESP-NOW)</option>"
+          "<option value='1'" + String(cfg.isMaster ? " selected" : "") + ">Master Bridge (Wi-Fi + SpoolSync)</option></select>"
+          "<label>Pod Name (editable here or in SpoolSync web UI)</label><input name='pod' value='" + htmlEscape(cfg.displayName) + "'>"
+          "<label>Printer Name (optional &mdash; or link in SpoolSync web UI)</label><input name='prn' placeholder='Leave blank to assign in SpoolSync' value='" + htmlEscape(cfg.printerName) + "'>"
+          "<label>Slot / Bay # (optional)</label><input type='number' name='bay' value='" + String(cfg.bayNum) + "'>"
+          "<label>ESP-NOW Wi-Fi Channel (1-11)</label><input type='number' name='chan' value='" + String(cfg.wifiChannel) + "'>"
+          "<label>Scale Calibration Factor</label><input name='cal' value='" + String(cfg.scaleFactor, 2) + "'>"
+          "<label>Wi-Fi Network (Master Only, 2.4 GHz)</label>"
+          "<div class='row'><select id='ssidSel' name='ssid_sel'>";
+  for (const auto &net : scannedNets) {
+    bool sel = (strlen(cfg.wifiSsid) > 0 && strcmp(net.ssid, cfg.wifiSsid) == 0);
+    html += "<option value='" + htmlEscape(net.ssid) + "'" + String(sel ? " selected" : "") + ">" +
+            htmlEscape(net.ssid) + " (" + String(net.rssi) + " dBm" + String(net.encrypted ? ", locked" : ", open") + ")</option>";
+  }
+  html += "<option value='__manual__'" + String(startManual ? " selected" : "") + ">-- Enter SSID manually --</option>"
+          "</select><button type='button' id='scanBtn'>&#x21BB; Scan</button></div>"
+          "<input id='ssidManual' name='ssid' placeholder='Enter hidden or custom Wi-Fi SSID' value='" + htmlEscape(cfg.wifiSsid) + "'" +
+          String(startManual ? "" : " style='display:none'") + ">"
+          "<label>Wi-Fi Password</label><input type='password' name='pass' value='" + htmlEscape(cfg.wifiPass) + "'>"
+          "<label>Temperature Unit</label><select name='unit'><option value='F'" + String(cfg.useFahrenheit ? " selected" : "") + ">Fahrenheit (&deg;F)</option>"
+          "<option value='C'" + String(!cfg.useFahrenheit ? " selected" : "") + ">Celsius (&deg;C)</option></select>"
+          "<label>SpoolSync Telemetry URL</label><input name='sync' value='" + htmlEscape(cfg.spoolSyncUrl) + "'>"
+          "<button type='submit'>Save &amp; Reboot</button></form>";
+
+  html += "<script>"
+          "const sel=document.getElementById('ssidSel'),man=document.getElementById('ssidManual'),btn=document.getElementById('scanBtn');"
+          "function syncSsid(){if(sel.value==='__manual__'){man.style.display='';man.focus();}else{man.style.display='none';man.value=sel.value;}}"
+          "sel.addEventListener('change',syncSsid);"
+          "btn.addEventListener('click',async()=>{"
+          "btn.disabled=true;btn.textContent='Scanning...';"
+          "try{const cur=(sel.value==='__manual__'?man.value:sel.value);"
+          "const r=await fetch('/scan');const list=await r.json();"
+          "sel.innerHTML='';let found=false;"
+          "for(const n of list){const o=document.createElement('option');o.value=n.ssid;"
+          "o.textContent=n.ssid+' ('+n.rssi+' dBm'+(n.enc?', locked':', open')+')';"
+          "if(cur&&n.ssid===cur){o.selected=true;found=true;}sel.appendChild(o);}"
+          "const m=document.createElement('option');m.value='__manual__';m.textContent='-- Enter SSID manually --';"
+          "if(!found&&(cur||!list.length))m.selected=true;sel.appendChild(m);syncSsid();}"
+          "catch(e){alert('Scan failed: '+e.message);}"
+          "finally{btn.disabled=false;btn.innerHTML='&#x21BB; Scan';}"
+          "});</script>";
+
+  if (cfg.isMaster) {
+    html += "<div class='card'><h3>Connected Drybox Fleet (" + String(fleetPods.size()) + ")</h3>";
+    for (auto &p : fleetPods) {
+      html += "<div><b>" + htmlEscape(p.pkt.printerName) + " Bay " + String(p.pkt.bayNum) + " (" + htmlEscape(p.pkt.podName) + "):</b> " +
+              String(p.pkt.settledGrams, 1) + "g | " + String(p.pkt.humidity, 0) + "% RH | UID:" + String(p.pkt.nfcUid) + "</div>";
+    }
+    html += "</div>";
+  }
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+void handleSave() {
+  if (server.hasArg("role")) cfg.isMaster = (server.arg("role") == "1");
+  if (server.hasArg("pod"))  {
+    String v = server.arg("pod"); v.trim();
+    if (v.length() > 0) {
+      strlcpy(cfg.podName, v.c_str(), sizeof(cfg.podName));
+      strlcpy(cfg.displayName, v.c_str(), sizeof(cfg.displayName));
+    }
+  }
+  if (server.hasArg("prn"))  { String v = server.arg("prn"); v.trim(); strlcpy(cfg.printerName, v.c_str(), sizeof(cfg.printerName)); }
+  if (server.hasArg("bay"))  cfg.bayNum = server.arg("bay").toInt();
+  if (server.hasArg("chan")) cfg.wifiChannel = constrain(server.arg("chan").toInt(), 1, 11);
+  if (server.hasArg("cal"))  cfg.scaleFactor = server.arg("cal").toFloat();
+  String chosenSsid = "";
+  if (server.hasArg("ssid_sel") && server.arg("ssid_sel") != "__manual__") {
+    chosenSsid = server.arg("ssid_sel");
+  } else if (server.hasArg("ssid")) {
+    chosenSsid = server.arg("ssid");
+  }
+  chosenSsid.trim();
+  if (server.hasArg("ssid_sel") || server.hasArg("ssid")) {
+    strlcpy(cfg.wifiSsid, chosenSsid.c_str(), sizeof(cfg.wifiSsid));
+  }
+  if (server.hasArg("pass")) strlcpy(cfg.wifiPass, server.arg("pass").c_str(), sizeof(cfg.wifiPass));
+  if (server.hasArg("unit")) cfg.useFahrenheit = (server.arg("unit") != "C");
+  if (server.hasArg("sync")) { String v = server.arg("sync"); v.trim(); strlcpy(cfg.spoolSyncUrl, v.c_str(), sizeof(cfg.spoolSyncUrl)); }
+  saveConfig();
+  NET_LOG("Config saved -> role=%s ssid='%s' url='%s'", cfg.isMaster ? "MASTER" : "SLAVE", cfg.wifiSsid, cfg.spoolSyncUrl);
+  server.send(200, "text/plain", "Saved. Rebooting...");
+  delay(600);
+  ESP.restart();
+}
+
+void handleTare() {
+  performTare();
+  server.sendHeader("Location", "/");
+  server.send(302, "text/plain", "");
+}
+
+void handleIdentifyHttp() {
+  uint8_t sec = server.hasArg("sec") ? constrain(server.arg("sec").toInt(), 1, 60) : 10;
+  String targetPod = server.hasArg("pod") ? server.arg("pod") : "";
+  targetPod.trim();
+  if (targetPod.length() == 0 || targetPod.equalsIgnoreCase(cfg.podName)) {
+    triggerIdentify(sec);
+    server.send(200, "application/json", "{\"ok\":true,\"target\":\"self\"}");
+    return;
+  }
+  for (auto &p : fleetPods) {
+    if (targetPod.equalsIgnoreCase(p.pkt.podName)) {
+      sendSlaveCommand(p.pkt.mac, 1, sec);
+      server.send(200, "application/json", "{\"ok\":true,\"target\":\"slave\"}");
+      return;
+    }
+  }
+  triggerIdentify(sec);
+  server.send(200, "application/json", "{\"ok\":true,\"target\":\"fallback_self\"}");
+}
+
+void handleRemoteTareHttp() {
+  String targetPod = server.hasArg("pod") ? server.arg("pod") : "";
+  targetPod.trim();
+  if (targetPod.length() == 0 || targetPod.equalsIgnoreCase(cfg.podName)) {
+    performTare();
+    server.send(200, "application/json", "{\"ok\":true,\"target\":\"self\"}");
+    return;
+  }
+  for (auto &p : fleetPods) {
+    if (targetPod.equalsIgnoreCase(p.pkt.podName)) {
+      sendSlaveCommand(p.pkt.mac, 2, 0);
+      server.send(200, "application/json", "{\"ok\":true,\"target\":\"slave\"}");
+      return;
+    }
+  }
+  server.send(404, "application/json", "{\"error\":\"pod not in fleet\"}");
+}
+
+// 2-Point Guided Scale Calibration: after taring empty scale, place known_g weight and call /calibrate?known_g=500
+void handleCalibrateHttp() {
+  float knownG = server.hasArg("known_g") ? server.arg("known_g").toFloat() : 0.0f;
+  if (knownG < 20.0f || knownG > 5000.0f) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"known_g must be between 20 and 5000\"}");
+    return;
+  }
+  double rawVal = scale.get_value(10);
+  float newFactor = (float)(rawVal / (double)knownG);
+  if (!isfinite(newFactor) || fabs(newFactor) < 10.0f) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"No weight detected on load cell. Place known weight on scale first.\"}");
+    return;
+  }
+  cfg.scaleFactor = newFactor;
+  scale.set_scale(cfg.scaleFactor);
+  saveConfig();
+  float measured = scale.get_units(5);
+  rawGrams = settledGrams = stableAnchorGrams = measured;
+  lastActivityMs = millis();
+  if (cfg.isMaster) lastSyncMs = 0;
+  char resp[128];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"scale_factor\":%.4f,\"measured_g\":%.1f}", cfg.scaleFactor, measured);
+  NET_LOG("Scale calibrated with %.1fg -> factor=%.4f (measured=%.1fg)", knownG, cfg.scaleFactor, measured);
+  server.send(200, "application/json", resp);
+}
+
+void renderBootWifiOled(uint8_t attempt, uint8_t maxAttempts, unsigned long secElapsed) {
+  if (!hasOled) return;
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(0, 2);
+  display.println("CONNECTING WIFI...");
+  display.setCursor(0, 20);
+  display.printf("SSID: %.15s\n", cfg.wifiSsid);
+  display.printf("Try %u/%u (%lus / %lus)\n", attempt, maxAttempts, secElapsed, WIFI_BOOT_ATTEMPT_MS / 1000UL);
+  display.printf("Pod: %.16s", cfg.displayName);
+  display.display();
+}
+
+void startSetupPortal(const char *reason, bool isFallback) {
+  setupPortalActive = true;
+  setupPortalStartedMs = millis();
+  setupPortalIdleSinceMs = setupPortalStartedMs;
+  setupPortalWasFallback = isFallback;
+  // Scan nearby 2.4GHz Wi-Fi networks in STA mode BEFORE starting AP so the dropdown is pre-populated
+  WiFi.disconnect(false, false);
+  WiFi.mode(WIFI_STA);
+  delay(100);
+  scanWifiNetworks();
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(SETUP_AP_SSID, SETUP_AP_PASS);
+  delay(100);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  dnsServer.start(53, "*", WiFi.softAPIP());
+  server.onNotFound(handleRoot);
+  server.begin();
+  Serial.printf("[BOOT] Setup portal active (reason=%s, auto_retry=%s, nets=%u) -> AP:%s IP:%s\n",
+                reason,
+                (cfg.isMaster && strlen(cfg.wifiSsid) > 0) ? "2m_idle" : "off",
+                (unsigned int)scannedNets.size(),
+                SETUP_AP_SSID,
+                WiFi.softAPIP().toString().c_str());
+}
+
+// ============================================================================
+// MASTER -> SPOOLSYNC LOCAL HTTP POST (Single-Packet + Explicit Socket Cleanup)
+// ============================================================================
+const char *httpErrLabel(int code) {
+  switch (code) {
+    case -1:   return "connect failed/timeout";
+    case -2:   return "socket write failed";
+    case -11:  return "read timeout";
+    case -100: return "invalid http:// URL";
+    default:   return "transport error";
+  }
+}
+
+bool parseHttpUrl(const char *url, String &host, uint16_t &port, String &path) {
+  String u(url);
+  u.trim();
+  if (!u.startsWith("http://")) return false;
+  u.remove(0, 7);
+  int slashIdx = u.indexOf('/');
+  String hostPort = (slashIdx >= 0) ? u.substring(0, slashIdx) : u;
+  path = (slashIdx >= 0) ? u.substring(slashIdx) : "/";
+  int colonIdx = hostPort.indexOf(':');
+  if (colonIdx >= 0) {
+    host = hostPort.substring(0, colonIdx);
+    port = (uint16_t)hostPort.substring(colonIdx + 1).toInt();
+    if (port == 0) port = 80;
+  } else {
+    host = hostPort;
+    port = 80;
+  }
+  return host.length() > 0;
+}
+
+// Sends HTTP headers + JSON body in ONE atomic TCP write with TCP_NODELAY and
+// Connection: close, and always calls telemetryClient.stop() on every exit path
+// so no LwIP sockets or half-open connections ever leak.
+int postJsonSinglePacket(const char *url, const String &payload, String &respBody, uint32_t connectMs, uint32_t readMs) {
+  respBody = "";
+  String host, path;
+  uint16_t port = 80;
+  if (!parseHttpUrl(url, host, port, path)) return -100;
+
+  // Always release any lingering socket before opening a new connection
+  telemetryClient.stop();
+
+  if (!telemetryClient.connect(host.c_str(), port, (int32_t)connectMs)) {
+    telemetryClient.stop();
+    return -1;
+  }
+  telemetryClient.setNoDelay(true);
+  telemetryClient.setTimeout(3); // seconds per socket read
+
+  // Combine headers + body into a single buffer -> eliminates 2-packet Nagle / Delayed-ACK stalls
+  String req;
+  req.reserve(payload.length() + 192);
+  req += "POST ";
+  req += path;
+  req += " HTTP/1.1\r\nHost: ";
+  req += host;
+  if (port != 80) { req += ":"; req += String(port); }
+  req += "\r\nUser-Agent: SpoolSyncPod/" FW_VERSION;
+  req += "\r\nContent-Type: application/json\r\nContent-Length: ";
+  req += String(payload.length());
+  req += "\r\nConnection: close\r\n\r\n";
+  req += payload;
+
+  const uint8_t *buf = (const uint8_t *)req.c_str();
+  size_t total = req.length();
+  size_t sent = 0;
+  unsigned long writeStart = millis();
+  while (sent < total) {
+    size_t n = telemetryClient.write(buf + sent, total - sent);
+    if (n == 0) {
+      if (!telemetryClient.connected() || (millis() - writeStart) > connectMs) {
+        telemetryClient.stop();
+        return -2;
+      }
+      delay(2);
+    } else {
+      sent += n;
+    }
+  }
+
+  unsigned long readStart = millis();
+  while (!telemetryClient.available()) {
+    if (!telemetryClient.connected() || (millis() - readStart) > readMs) {
+      telemetryClient.stop();
+      return -11;
+    }
+    delay(2);
+  }
+
+  String statusLine = telemetryClient.readStringUntil('\n');
+  statusLine.trim();
+  int sp1 = statusLine.indexOf(' ');
+  if (sp1 < 0) {
+    telemetryClient.stop();
+    return -11;
+  }
+  int httpCode = statusLine.substring(sp1 + 1).toInt();
+  if (httpCode <= 0) {
+    telemetryClient.stop();
+    return -11;
+  }
+
+  int contentLength = -1;
+  bool isChunked = false;
+  while ((millis() - readStart) <= readMs) {
+    if (!telemetryClient.available()) {
+      if (!telemetryClient.connected()) break;
+      delay(2);
+      continue;
+    }
+    String hdr = telemetryClient.readStringUntil('\n');
+    hdr.trim();
+    if (hdr.length() == 0) break;
+    String lower = hdr;
+    lower.toLowerCase();
+    if (lower.startsWith("content-length:")) {
+      contentLength = hdr.substring(15).toInt();
+    } else if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) {
+      isChunked = true;
+    }
+  }
+
+  const size_t MAX_RESP = 4096;
+  if (contentLength > 0) {
+    size_t cap = ((size_t)contentLength < MAX_RESP) ? (size_t)contentLength : MAX_RESP;
+    respBody.reserve(cap);
+  }
+  char chunkBuf[257];
+  while ((millis() - readStart) <= readMs) {
+    int avail = telemetryClient.available();
+    if (avail > 0) {
+      size_t toRead = ((size_t)avail < 256) ? (size_t)avail : 256;
+      if (contentLength >= 0) {
+        size_t rem = (respBody.length() < (size_t)contentLength) ? ((size_t)contentLength - respBody.length()) : 0;
+        if (rem == 0) break;
+        if (toRead > rem) toRead = rem;
+      }
+      int n = telemetryClient.read((uint8_t *)chunkBuf, toRead);
+      if (n > 0) {
+        size_t space = (respBody.length() < MAX_RESP) ? (MAX_RESP - respBody.length()) : 0;
+        size_t take = ((size_t)n < space) ? (size_t)n : space;
+        if (take > 0) {
+          chunkBuf[take] = '\0';
+          respBody += chunkBuf;
+        }
+        if (contentLength >= 0 && respBody.length() >= (size_t)contentLength) break;
+      }
+    } else if (!telemetryClient.connected()) {
+      break;
+    } else {
+      delay(2);
+    }
+  }
+
+  // Explicitly release TCP socket and LwIP PCB on every request
+  telemetryClient.stop();
+
+  if (isChunked && respBody.length() > 0) {
+    int jsonStart = respBody.indexOf('{');
+    int jsonEnd = respBody.lastIndexOf('}');
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      respBody = respBody.substring(jsonStart, jsonEnd + 1);
+    }
+  }
+  return httpCode;
+}
+
+void pushFleetToSpoolSync() {
+  if (!cfg.isMaster) {
+    NET_LOG("Skip HTTP POST: role is SLAVE");
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    wifiPsApplied = false;
+    unsigned long now = millis();
+    if (wifiDownSinceMs == 0) wifiDownSinceMs = now;
+    strlcpy(lastSyncStatus, "ERR: Wi-Fi disconnected", sizeof(lastSyncStatus));
+    NET_LOG("Skip HTTP POST: Wi-Fi not connected (status=%d, down=%lus)", WiFi.status(), (now - wifiDownSinceMs) / 1000UL);
+    // Let ESP-IDF's built-in autoReconnect handle brief drops (<30s) without clashing
+    // ("sta is connecting, return error"). Only force a clean reset if stuck >=30s.
+    if ((now - wifiDownSinceMs) >= 30000UL && (now - lastWifiReconnectMs) >= 30000UL) {
+      lastWifiReconnectMs = now;
+      NET_LOG("Wi-Fi stuck disconnected >=30s -> clean disconnect & re-begin");
+      WiFi.disconnect(false, false);
+      delay(200);
+      WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
+      delay(100);
+      WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    }
+    return;
+  }
+  wifiDownSinceMs = 0;
+  if (!wifiPsApplied) {
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    wifiPsApplied = true;
+  }
+  if (strlen(cfg.spoolSyncUrl) < 10) {
+    badTelemetryUrl = true;
+    serverUnreachable = true;
+    strlcpy(lastSyncStatus, "ERR: Telemetry URL not set", sizeof(lastSyncStatus));
+    NET_LOG("Skip HTTP POST: spoolSyncUrl too short ('%s')", cfg.spoolSyncUrl);
+    return;
+  }
+
+  JsonDocument doc;
+  JsonArray arr = doc["pods"].to<JsonArray>();
+
+  JsonObject selfObj = arr.add<JsonObject>();
+  selfObj["pod"]          = cfg.podName;
+  selfObj["printer"]      = cfg.printerName;
+  selfObj["bay"]          = cfg.bayNum;
+  selfObj["mac"]          = WiFi.macAddress();
+  selfObj["ip"]           = WiFi.localIP().toString();
+  selfObj["rssi"]         = WiFi.RSSI();
+  selfObj["fw"]           = FW_VERSION;
+  selfObj["raw_g"]        = round(rawGrams * 10.0) / 10.0;
+  selfObj["settled_g"]    = round(settledGrams * 10.0) / 10.0;
+  selfObj["humidity"]     = round(humidity * 10.0) / 10.0;
+  selfObj["temp_c"]       = round(tempC * 10.0) / 10.0;
+  selfObj["nfc_uid"]      = currentUid;
+  selfObj["spool_meta"]   = currentMeta;
+
+  for (auto &p : fleetPods) {
+    if (millis() - p.lastSeenMs > 60000UL) continue;
+    char slaveMacStr[18];
+    formatMacStr(p.pkt.mac, slaveMacStr, sizeof(slaveMacStr));
+    JsonObject obj = arr.add<JsonObject>();
+    obj["pod"]        = p.pkt.podName;
+    obj["printer"]    = p.pkt.printerName;
+    obj["bay"]        = p.pkt.bayNum;
+    obj["mac"]        = slaveMacStr;
+    obj["fw"]         = FW_VERSION;
+    obj["raw_g"]      = round(p.pkt.rawGrams * 10.0) / 10.0;
+    obj["settled_g"]  = round(p.pkt.settledGrams * 10.0) / 10.0;
+    obj["humidity"]   = round(p.pkt.humidity * 10.0) / 10.0;
+    obj["temp_c"]     = round(p.pkt.tempC * 10.0) / 10.0;
+    obj["nfc_uid"]    = p.pkt.nfcUid;
+    obj["spool_meta"] = p.pkt.spoolMeta;
+  }
+
+  String payload;
+  serializeJson(doc, payload);
+
+  lastSyncAttemptMs = millis();
+  NET_LOG("POST %s (bytes=%u)", cfg.spoolSyncUrl, (unsigned int)payload.length());
+
+  String respBody = "";
+  lastHttpCode = -1;
+  unsigned long tPostStart = millis();
+  for (int attempt = 0; attempt < 2; attempt++) {
+    lastHttpCode = postJsonSinglePacket(cfg.spoolSyncUrl, payload, respBody, 5000, 6000);
+    if (lastHttpCode == -100) {
+      badTelemetryUrl = true;
+      serverUnreachable = true;
+      strlcpy(lastSyncStatus, "Bad URL (must start with http://)", sizeof(lastSyncStatus));
+      NET_LOG("%s", lastSyncStatus);
+      return;
+    }
+    badTelemetryUrl = false;
+    if (lastHttpCode > 0) break;
+    NET_LOG("Attempt %d failed: ERR %d (%s)", attempt + 1, lastHttpCode, httpErrLabel(lastHttpCode));
+    if (attempt == 0) delay(300);
+  }
+
+  if (lastHttpCode >= 200 && lastHttpCode < 300) {
+    consecutiveSyncFailures = 0;
+    serverUnreachable = false;
+    lastSyncOkMs = millis();
+    snprintf(lastSyncStatus, sizeof(lastSyncStatus), "HTTP %d (%lums)", lastHttpCode, millis() - tPostStart);
+    NET_LOG("Response: %s (%u bytes)", lastSyncStatus, (unsigned int)respBody.length());
+
+    // Parse server -> pod commands (identify, tare_now, temp_unit, desiccant_alert, low_filament_alert)
+    if (respBody.length() > 2) {
+      JsonDocument respDoc;
+      if (deserializeJson(respDoc, respBody) == DeserializationError::Ok) {
+        const char *srvUnit = respDoc["temp_unit"] | (const char *)nullptr;
+        bool globalCfgChanged = false;
+        if (srvUnit && (srvUnit[0] == 'F' || srvUnit[0] == 'C')) {
+          bool wantF = (srvUnit[0] == 'F');
+          if (wantF != cfg.useFahrenheit) {
+            cfg.useFahrenheit = wantF;
+            globalCfgChanged = true;
+          }
+        }
+        if (respDoc["rfid_enabled"].is<bool>()) {
+          bool wantRfid = respDoc["rfid_enabled"].as<bool>();
+          if (wantRfid != cfg.rfidEnabled) {
+            cfg.rfidEnabled = wantRfid;
+            globalCfgChanged = true;
+            NET_LOG("RFID scanning %s via SpoolSync Settings", cfg.rfidEnabled ? "ENABLED" : "DISABLED");
+          }
+        }
+        if (globalCfgChanged) saveConfig();
+        auto applyPodResp = [&](JsonObject item, const char *pid) {
+          bool isSelf = (!pid || strcasecmp(pid, cfg.podName) == 0);
+          bool doId = item["identify"] | false;
+          uint8_t idSec = item["identify_seconds"] | 10;
+          bool doTare = item["tare_now"] | false;
+          if (isSelf) {
+            serverDesiccantAlert = item["desiccant_alert"] | false;
+            serverLowFilamentAlert = item["low_filament_alert"] | false;
+            serverSpoolIdentified = item["spool_identified"] | false;
+            if (serverSpoolIdentified && !item["net_filament_grams"].isNull()) {
+              hasServerNet = true;
+              serverNetG = item["net_filament_grams"].as<float>();
+              serverPct = item["remaining_percentage"] | 0.0f;
+              const char *lbl = item["spool_label"] | "";
+              strlcpy(serverSpoolLabel, lbl, sizeof(serverSpoolLabel));
+            } else {
+              hasServerNet = false;
+              serverSpoolLabel[0] = '\0';
+            }
+            // Sync friendly name & linked printer/slot from SpoolSync web UI back to OLED
+            bool cfgChanged = false;
+            const char *srvBayName = item["bay_name"] | (const char *)nullptr;
+            if (srvBayName && strlen(srvBayName) > 0 && strcmp(srvBayName, cfg.displayName) != 0) {
+              strlcpy(cfg.displayName, srvBayName, sizeof(cfg.displayName));
+              cfgChanged = true;
+            }
+            if (item["linked_printer_name"].is<const char *>()) {
+              const char *srvPrn = item["linked_printer_name"] | "";
+              uint8_t srvSlot = item["linked_slot_number"] | cfg.bayNum;
+              if (strcmp(srvPrn, cfg.printerName) != 0 || srvSlot != cfg.bayNum) {
+                strlcpy(cfg.printerName, srvPrn, sizeof(cfg.printerName));
+                cfg.bayNum = srvSlot;
+                cfgChanged = true;
+              }
+            }
+            if (cfgChanged) saveConfig();
+            if (doId) triggerIdentify(idSec);
+            if (doTare) pendingRemoteTare = true;
+          } else {
+            for (auto &p : fleetPods) {
+              if (strcasecmp(pid, p.pkt.podName) == 0) {
+                if (doId) sendSlaveCommand(p.pkt.mac, 1, idSec);
+                if (doTare) sendSlaveCommand(p.pkt.mac, 2, 0);
+                break;
+              }
+            }
+          }
+        };
+        if (respDoc["pods"].is<JsonArray>()) {
+          for (JsonObject item : respDoc["pods"].as<JsonArray>()) {
+            applyPodResp(item, item["pod_id"] | (const char *)nullptr);
+          }
+        } else {
+          applyPodResp(respDoc.as<JsonObject>(), cfg.podName);
+        }
+      }
+    }
+  } else {
+    if (consecutiveSyncFailures < 255) consecutiveSyncFailures++;
+    serverUnreachable = true;
+    if (lastHttpCode > 0) {
+      snprintf(lastSyncStatus, sizeof(lastSyncStatus), "HTTP %d (fail %u/%u)", lastHttpCode, consecutiveSyncFailures, OFFLINE_FAIL_THRESHOLD);
+    } else {
+      snprintf(lastSyncStatus, sizeof(lastSyncStatus), "ERR %d: %s (%u/%u)", lastHttpCode, httpErrLabel(lastHttpCode), consecutiveSyncFailures, OFFLINE_FAIL_THRESHOLD);
+    }
+    NET_LOG("%s", lastSyncStatus);
+  }
+}
+
+void handleManualSync() {
+  pushFleetToSpoolSync();
+  lastSyncMs = millis();
+  server.sendHeader("Location", "/");
+  server.send(302, "text/plain", "");
+}
+
+// ============================================================================
+// SETUP & MAIN LOOP
+// ============================================================================
+void setup() {
+  Serial.begin(115200);
+  delay(400);
+
+  pinMode(PIN_BTN_RST, INPUT_PULLUP);
+  pinMode(PIN_LED, OUTPUT);
+  digitalWrite(PIN_LED, HIGH);
+
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setClock(400000);
+
+  hasOled = display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  hasAht  = aht.begin();
+  nfc.begin();
+  hasPn532 = (nfc.getFirmwareVersion() != 0);
+  if (hasPn532) nfc.SAMConfig();
+
+  prefs.begin("drybox", true);
+  bool isConfigured = prefs.isKey("pod");
+  prefs.end();
+
+  loadConfig();
+  Serial.println("SpoolSync Pod v" FW_VERSION " ready (send 'd' to toggle net debug, 'status' for diagnostics)");
+  if (netDebugEnabled) printNetDiagnostics();
+
+  scale.begin(PIN_HX_DOUT, PIN_HX_SCK);
+  scale.set_scale(cfg.scaleFactor);
+  scale.set_offset(cfg.scaleOffset);
+
+  lastActivityMs = millis();
+
+  // Debounce boot RST pin (300ms low hold required) so a transient GPIO10 glitch never forces setup portal
+  bool bootBtnHeld = false;
+  if (digitalRead(PIN_BTN_RST) == LOW) {
+    delay(300);
+    bootBtnHeld = (digitalRead(PIN_BTN_RST) == LOW);
+  }
+
+  if (!isConfigured || bootBtnHeld || (cfg.isMaster && strlen(cfg.wifiSsid) == 0)) {
+    const char *reason = !isConfigured ? "unconfigured" : bootBtnHeld ? "rst_button_held" : "missing_wifi_ssid";
+    startSetupPortal(reason, false);
+    server.on("/", handleRoot);
+    server.on("/save", HTTP_POST, handleSave);
+    server.on("/tare", handleTare);
+    server.on("/scan", handleScan);
+    return;
+  }
+
+  if (cfg.isMaster) {
+    // Pure WIFI_STA avoids 192.168.4.1/24 SoftAP route collisions on 192.168.4.x LANs.
+    // Set WIFI_STA -> wait 50ms -> cap TX power to 8.5dBm BEFORE WiFi.begin() so even
+    // the very first probe/auth frame transmits cleanly on ESP32-C3 SuperMini hardware.
+    // Use ALL_CHANNEL_SCAN + SORT_BY_SIGNAL so mesh networks (e.g. Eero) always pick the
+    // strongest nearby AP on Attempt 1 instead of latching onto a distant node.
+    WiFi.mode(WIFI_STA);
+    delay(50);
+    WiFi.setAutoReconnect(true);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    esp_wifi_set_max_tx_power(34); // 34 * 0.25 dBm = 8.5 dBm (ESP-IDF direct)
+
+    bool wifiOk = false;
+    unsigned long bootWifiStart = millis();
+    for (uint8_t attempt = 1; attempt <= WIFI_BOOT_MAX_ATTEMPTS; attempt++) {
+      wifi_power_t txPwr = (attempt == 3) ? WIFI_POWER_7dBm : WIFI_POWER_8_5dBm;
+      int8_t txQdbm = (attempt == 3) ? 28 : 34;
+      WiFi.setTxPower(txPwr);
+      esp_wifi_set_max_tx_power(txQdbm);
+      Serial.printf("[BOOT] Wi-Fi attempt %u/%u (SSID='%s', tx=%.1fdBm)...\n",
+                    attempt, WIFI_BOOT_MAX_ATTEMPTS, cfg.wifiSsid, txQdbm * 0.25f);
+      WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
+
+      unsigned long t0 = millis();
+      unsigned long lastDraw = 0;
+      while (WiFi.status() != WL_CONNECTED && (millis() - t0) < WIFI_BOOT_ATTEMPT_MS) {
+        if (lastDraw == 0 || (millis() - lastDraw) >= 1000UL) {
+          lastDraw = millis();
+          renderBootWifiOled(attempt, WIFI_BOOT_MAX_ATTEMPTS, (millis() - t0) / 1000UL);
+        }
+        handleSerialCommands();
+        delay(100);
+      }
+      if (WiFi.status() == WL_CONNECTED) {
+        wifiOk = true;
+        break;
+      }
+      Serial.printf("[BOOT] Attempt %u/%u failed (status=%d)\n", attempt, WIFI_BOOT_MAX_ATTEMPTS, WiFi.status());
+      WiFi.disconnect(false, false);
+      delay(400);
+    }
+
+    if (!wifiOk) {
+      Serial.printf("[BOOT] Wi-Fi failed after %u attempts (%lus) -> entering Setup Portal (will retry Wi-Fi after 2m idle)\n",
+                    WIFI_BOOT_MAX_ATTEMPTS, (WIFI_BOOT_MAX_ATTEMPTS * WIFI_BOOT_ATTEMPT_MS) / 1000UL);
+      startSetupPortal("wifi_timeout", true);
+      server.on("/", handleRoot);
+      server.on("/save", HTTP_POST, handleSave);
+      server.on("/tare", handleTare);
+      server.on("/scan", handleScan);
+      return;
+    }
+    // Apply WIFI_PS_NONE AFTER WL_CONNECTED (ESP32 Core 3.x resets modem sleep during WiFi.begin())
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    esp_wifi_set_max_tx_power(34);
+    wifiPsApplied = true;
+    lastSyncOkMs = millis();
+    Serial.printf("[BOOT] Wi-Fi connected in %lu ms! IP=%s BSSID=%s Ch=%d RSSI=%d dBm (PS=NONE)\n",
+                  millis() - bootWifiStart,
+                  WiFi.localIP().toString().c_str(),
+                  WiFi.BSSIDstr().c_str(),
+                  WiFi.channel(),
+                  WiFi.RSSI());
+    ArduinoOTA.setHostname(cfg.podName);
+    ArduinoOTA.begin();
+  } else {
+    WiFi.mode(WIFI_STA);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(cfg.wifiChannel, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+    NET_LOG("Slave mode on Wi-Fi channel %d", cfg.wifiChannel);
+  }
+
+  if (esp_now_init() == ESP_OK) {
+    esp_now_register_recv_cb(onEspNowRecv);
+    esp_now_peer_info_t peer = {};
+    memset(peer.peer_addr, 0xFF, 6);
+    peer.channel = cfg.isMaster ? WiFi.channel() : cfg.wifiChannel;
+    peer.encrypt = false;
+    esp_now_add_peer(&peer);
+  }
+  if (cfg.isMaster) {
+    // Re-assert PS_NONE after esp_now_init() so Master Wi-Fi never enters DTIM modem sleep
+    WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+  }
+
+  server.on("/", handleRoot);
+  server.on("/save", HTTP_POST, handleSave);
+  server.on("/tare", handleTare);
+  server.on("/scan", handleScan);
+  server.on("/sync", handleManualSync);
+  server.on("/identify", HTTP_ANY, handleIdentifyHttp);
+  server.on("/remote-tare", HTTP_ANY, handleRemoteTareHttp);
+  server.on("/calibrate", HTTP_ANY, handleCalibrateHttp);
+  server.begin();
+
+  if (cfg.isMaster) {
+    updateSensors();
+    pushFleetToSpoolSync();
+    lastSyncMs = millis();
+  }
+}
+
+void loop() {
+  handleSerialCommands();
+
+  if (setupPortalActive) {
+    static unsigned long lastPortalOledMs = 0;
+    dnsServer.processNextRequest();
+    server.handleClient();
+    if (millis() - lastPortalOledMs >= 500UL) {
+      lastPortalOledMs = millis();
+      renderOled();
+    }
+    // If Wi-Fi credentials are saved and no client is connected to the Setup AP for 2 minutes,
+    // reboot cleanly to retry Wi-Fi (repeating the cycle automatically until Wi-Fi is back).
+    if (cfg.isMaster && strlen(cfg.wifiSsid) > 0) {
+      if (WiFi.softAPgetStationNum() > 0) {
+        setupPortalIdleSinceMs = millis(); // Pause auto-retry while user is connected to AP
+      } else if ((millis() - setupPortalIdleSinceMs) >= SETUP_AP_RETRY_MS) {
+        Serial.println("[BOOT] Setup portal idle 2m with 0 AP clients -> rebooting to retry Wi-Fi...");
+        dnsServer.stop();
+        WiFi.softAPdisconnect(true);
+        delay(200);
+        ESP.restart();
+      }
+    }
+    delay(20);
+    return;
+  }
+
+  server.handleClient();
+  if (cfg.isMaster) ArduinoOTA.handle();
+
+  if (pendingRemoteTare) {
+    pendingRemoteTare = false;
+    performTare();
+  }
+
+  // Keep OLED flash cadence responsive during active IDENTIFY
+  if (identifyUntilMs > 0) {
+    renderOled();
+  }
+
+  if (digitalRead(PIN_BTN_RST) == LOW) {
+    unsigned long pressStart = millis();
+    lastActivityMs = pressStart;
+    while (digitalRead(PIN_BTN_RST) == LOW) {
+      if (millis() - pressStart > 5000UL) {
+        startSetupPortal("rst_5s_hold", false);
+        return;
+      }
+      delay(20);
+    }
+    scale.tare(10);
+    cfg.scaleOffset = scale.get_offset();
+    saveConfig();
+  }
+
+  if (millis() - lastSensorMs >= 1000UL) {
+    lastSensorMs = millis();
+    updateSensors();
+    renderOled();
+  }
+
+  if (!cfg.isMaster && millis() - lastTxMs >= 5000UL) {
+    lastTxMs = millis();
+    DryboxPacket pkt = {};
+    pkt.msgType = 1;
+    WiFi.macAddress(pkt.mac);
+    strlcpy(pkt.podName, cfg.podName, sizeof(pkt.podName));
+    strlcpy(pkt.printerName, cfg.printerName, sizeof(pkt.printerName));
+    pkt.bayNum       = cfg.bayNum;
+    pkt.rawGrams     = rawGrams;
+    pkt.settledGrams = settledGrams;
+    pkt.tempC        = tempC;
+    pkt.humidity     = humidity;
+    strlcpy(pkt.nfcUid, currentUid, sizeof(pkt.nfcUid));
+    strlcpy(pkt.spoolMeta, currentMeta, sizeof(pkt.spoolMeta));
+
+    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    esp_now_send(bcast, (uint8_t *)&pkt, sizeof(pkt));
+    NET_LOG("ESP-NOW tx pod='%s' bay=%u weight=%.1fg", cfg.podName, cfg.bayNum, settledGrams);
+    digitalWrite(PIN_LED, LOW); delay(15); digitalWrite(PIN_LED, HIGH);
+  }
+
+  if (cfg.isMaster && millis() - lastSyncMs >= 15000UL) {
+    lastSyncMs = millis();
+    pushFleetToSpoolSync();
+  }
+}

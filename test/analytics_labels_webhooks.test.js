@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { createServer } from 'node:http';
+import { migrateCostingAndLedger } from '../src/migrate.js';
+import {
+  router as analyticsRouter,
+  computeCostPerGram,
+  detectLotBatchMismatches,
+  formatWebhookPayload,
+  dispatchWebhookEvent,
+  checkOfflinePodsAndNotify
+} from '../src/analytics.js';
+import { router as podsRouter } from '../src/pods.js';
+import { router as printersRouter } from '../src/printers.js';
+import { router as preflightRouter } from '../src/preflight.js';
+import { pool } from '../src/db.js';
+
+async function withServer(run) {
+  const app = express();
+  app.use(express.json());
+  app.use(podsRouter);
+  app.use(printersRouter);
+  app.use(preflightRouter);
+  app.use(analyticsRouter);
+
+  const server = createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await run(baseUrl);
+  } finally {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+  }
+}
+
+test('computeCostPerGram, detectLotBatchMismatches, and webhook payload formatters', () => {
+  assert.equal(computeCostPerGram(25, 1000), 0.025);
+  assert.equal(computeCostPerGram(0, 1000), 0);
+
+  const mismatches = detectLotBatchMismatches([
+    { slot_label: 'Tool 1', brand: 'Prusament', material: 'PETG', color_name: 'Orange', lot_batch_number: 'LOT-A1' },
+    { slot_label: 'Tool 2', brand: 'Prusament', material: 'PETG', color_name: 'Orange', lot_batch_number: 'LOT-B2' },
+    { slot_label: 'Tool 3', brand: 'Overture', material: 'PLA', color_name: 'Black', lot_batch_number: 'LOT-X' }
+  ]);
+  assert.equal(mismatches.length, 1);
+  assert.deepEqual(mismatches[0].lots, ['LOT-A1', 'LOT-B2']);
+  assert.match(mismatches[0].message, /LOT-A1.*LOT-B2/);
+
+  const disc = formatWebhookPayload('discord', 'low_filament', { pod_id: 'pod-1', bay_name: 'Bay 1', net_filament_grams: 22 });
+  assert.equal(disc.username, 'SpoolSync');
+  assert.equal(disc.embeds.length, 1);
+
+  const slack = formatWebhookPayload('slack', 'desiccant_recharge', { pod_id: 'pod-1', humidity_pct: 28 });
+  assert.ok(Array.isArray(slack.blocks));
+
+  const ha = formatWebhookPayload('home_assistant', 'pod_offline', { pod_id: 'pod-1' });
+  assert.equal(ha.event, 'spoolsync_alert');
+  assert.equal(ha.event_type, 'pod_offline');
+});
+
+test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumption Ledger, Thermal Labels, CSV Export, and Outbound Webhooks', async () => {
+  await migrateCostingAndLedger();
+
+  const printerId = 'test_ledger_printer';
+  const pod1 = 'pod-led-01';
+  const pod2 = 'pod-led-02';
+  const uid1 = '0499AA00000001';
+  const uid2 = '0499AA00000002';
+  let spool1Id = null;
+  let spool2Id = null;
+  let webhookId = null;
+
+  // Local mock webhook receiver to verify real outbound HTTP delivery
+  const receivedHooks = [];
+  const hookApp = express();
+  hookApp.use(express.json());
+  hookApp.post('/hook', (req, res) => {
+    receivedHooks.push(req.body);
+    res.json({ received: true });
+  });
+  const hookServer = createServer(hookApp);
+  await new Promise(resolve => hookServer.listen(0, '127.0.0.1', resolve));
+  const hookUrl = `http://127.0.0.1:${hookServer.address().port}/hook`;
+
+  const cleanup = async () => {
+    if (webhookId) await pool.query('DELETE FROM webhook_endpoints WHERE id = ?', [webhookId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?) OR printer_id = ?', [pod1, pod2, printerId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?)', [pod1, pod2]);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?)', [pod1, pod2]);
+    await pool.query('DELETE FROM printer_slots WHERE printer_id = ?', [printerId]);
+    try { await pool.query('DELETE FROM active_printer_slots WHERE printer_id = ?', [printerId]); } catch { /* ignore */ }
+    await pool.query('DELETE FROM printers WHERE id = ?', [printerId]);
+    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?)', [pod1, pod2]);
+    await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?)', [uid1, uid2]);
+  };
+
+  await cleanup();
+  try {
+    await withServer(async baseUrl => {
+      // 1. Seed 2 spools of same brand/material/color with DIFFERENT lot_batch_number + $30/kg ($0.03/g) costing
+      const [s1] = await pool.query(
+        `INSERT INTO spools (qr_code_id, nfc_uid, brand, material, color_name, color_hex, initial_weight_g, remaining_weight_g, empty_spool_tare_g, purchase_cost, purchase_price, cost_per_gram, supplier, lot_batch_number, status)
+         VALUES ('SPOOL-LOT-1', ?, 'Prusament', 'PETG', 'Prusa Orange', '#FF5500', 1000, 500, 200, 30.00, 30.00, 0.030000, 'Prusa Research', 'LOT-2026-A', 'active')`,
+        [uid1]
+      );
+      spool1Id = s1.insertId;
+
+      const [s2] = await pool.query(
+        `INSERT INTO spools (qr_code_id, nfc_uid, brand, material, color_name, color_hex, initial_weight_g, remaining_weight_g, empty_spool_tare_g, purchase_cost, purchase_price, cost_per_gram, supplier, lot_batch_number, status)
+         VALUES ('SPOOL-LOT-2', ?, 'Prusament', 'PETG', 'Prusa Orange', '#FF5500', 1000, 600, 200, 30.00, 30.00, 0.030000, 'Prusa Research', 'LOT-2026-B', 'active')`,
+        [uid2]
+      );
+      spool2Id = s2.insertId;
+
+      // Seed printer with 2 slots linked to pod1 & pod2
+      await fetch(`${baseUrl}/api/printers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: printerId, name: 'CORE One LotTest', slot_count: 2 })
+      });
+
+      // Seed pod1 (printing -> then settled drop of 100g) and pod2 (settled 600g)
+      await fetch(`${baseUrl}/api/pods/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pod_id: pod1, bay_name: 'Bay Lot 1', nfc_uid: uid1, gross_weight_g: 700, humidity_pct: 15, status: 'printing' })
+      });
+      await fetch(`${baseUrl}/api/pods/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pod_id: pod2, bay_name: 'Bay Lot 2', nfc_uid: uid2, gross_weight_g: 800, humidity_pct: 15, status: 'settled' })
+      });
+
+      await fetch(`${baseUrl}/api/printers/${printerId}/slots/1`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigned_pod_id: pod1 })
+      });
+      await fetch(`${baseUrl}/api/printers/${printerId}/slots/2`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assigned_pod_id: pod2 })
+      });
+
+      // 2. Verify Printer Slot view flags Lot/Batch mismatch between Tool 1 (LOT-2026-A) and Tool 2 (LOT-2026-B)
+      const prRes = await fetch(`${baseUrl}/api/printers`);
+      const printers = await prRes.json();
+      const targetPr = printers.find(p => p.id === printerId);
+      assert.equal(targetPr.lot_mismatches.length, 1);
+      assert.match(targetPr.lot_mismatches[0].message, /LOT-2026-A.*LOT-2026-B/);
+
+      // 3. Verify Pre-Flight check escalates to WARN when multi-tool print uses mismatched lots
+      const pfRes = await fetch(`${baseUrl}/api/preflight-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'dual_orange.gcode',
+          content: '; filament used [g] = 50, 50\n; filament_type = PETG;PETG\n',
+          tool_pod_map: { 1: pod1, 2: pod2 }
+        })
+      });
+      const pfBody = await pfRes.json();
+      assert.equal(pfBody.overall_status, 'WARN');
+      assert.equal(pfBody.lot_mismatches.length, 1);
+
+      // 4. Register a Discord webhook targeting our local mock server
+      const whRes = await fetch(`${baseUrl}/api/webhooks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Local Discord Mock',
+          url: hookUrl,
+          format: 'discord',
+          events: ['low_filament', 'desiccant_recharge', 'pod_offline']
+        })
+      });
+      assert.equal(whRes.status, 201);
+      webhookId = (await whRes.json()).id;
+
+      // 5. Complete an Active Consumption cycle on pod1: gross drops 700 -> 600 (100g consumed @ $0.03/g = $3.00!)
+      const dropRes = await fetch(`${baseUrl}/api/pods/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pod_id: pod1, nfc_uid: uid1, gross_weight_g: 600, humidity_pct: 15, status: 'settled' })
+      });
+      assert.equal(dropRes.status, 200);
+
+      // Verify automatic consumption_logs entry & Analytics endpoint
+      const anRes = await fetch(`${baseUrl}/api/analytics/consumption?timeframe=7d&printer_id=${printerId}`);
+      assert.equal(anRes.status, 200);
+      const anBody = await anRes.json();
+      assert.equal(anBody.summary.total_grams, 100);
+      assert.equal(anBody.summary.total_cost, 3);
+      assert.equal(anBody.by_printer[0].printer_id, printerId);
+      assert.equal(anBody.by_spool[0].spool_id, spool1Id);
+      assert.equal(anBody.logs.length, 1);
+
+      // 6. Thermal QR Labels (2x1 SVG & 2.25x1.25 printable HTML)
+      const svgRes = await fetch(`${baseUrl}/api/spools/${spool1Id}/label?size=2x1&format=svg`);
+      assert.equal(svgRes.status, 200);
+      assert.match(svgRes.headers.get('content-type'), /image\/svg\+xml/);
+      const svgText = await svgRes.text();
+      assert.match(svgText, /width="2in" height="1in"/);
+      assert.match(svgText, /Prusament/);
+      assert.match(svgText, /Tare: 200 g/);
+      assert.match(svgText, /SPOOL-LOT-1/);
+
+      const htmlRes = await fetch(`${baseUrl}/api/spools/${spool1Id}/label?size=2.25x1.25&format=html`);
+      assert.equal(htmlRes.status, 200);
+      const htmlText = await htmlRes.text();
+      assert.match(htmlText, /size: 2\.25in 1\.25in/);
+
+      // 7. CSV Export endpoints
+      const invCsvRes = await fetch(`${baseUrl}/api/export/inventory.csv`);
+      assert.equal(invCsvRes.status, 200);
+      assert.match(invCsvRes.headers.get('content-type'), /text\/csv/);
+      const invCsv = await invCsvRes.text();
+      assert.match(invCsv, /SPOOL-LOT-1.*Prusament.*30\.00.*0\.030000.*Prusa Research.*LOT-2026-A/);
+
+      const conCsvRes = await fetch(`${baseUrl}/api/export/consumption.csv?timeframe=7d`);
+      assert.equal(conCsvRes.status, 200);
+      const conCsv = await conCsvRes.text();
+      assert.match(conCsv, /SPOOL-LOT-1.*100\.00.*3\.0000/);
+
+      // 8. Outbound webhook delivery test (test endpoint + pod_offline sweep)
+      const testWhRes = await fetch(`${baseUrl}/api/webhooks/${webhookId}/test`, { method: 'POST' });
+      assert.equal(testWhRes.status, 200);
+      const testWhBody = await testWhRes.json();
+      assert.equal(testWhBody.ok, true);
+      assert.ok(receivedHooks.some(h => h.username === 'SpoolSync' && h.embeds?.[0]?.title.includes('Test')));
+
+      // Mark pod2 stale (15m ago) and trigger pod_offline webhook check
+      await pool.query('UPDATE pods SET last_seen = DATE_SUB(NOW(), INTERVAL 15 MINUTE), offline_alerted_at = NULL WHERE pod_id = ?', [pod2]);
+      const offlineAlerts = await checkOfflinePodsAndNotify(5);
+      assert.ok(offlineAlerts.some(a => a.pod_id === pod2));
+      assert.ok(receivedHooks.some(h => h.embeds?.[0]?.title.includes('Pod Offline')));
+    });
+  } finally {
+    await cleanup();
+    const closed = new Promise(resolve => hookServer.close(resolve));
+    hookServer.closeAllConnections();
+    await closed;
+  }
+});
+
+test.after(async () => {
+  await pool.end();
+});
