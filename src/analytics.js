@@ -2,6 +2,7 @@ import express from 'express';
 import QRCode from 'qrcode';
 import { pool } from './db.js';
 import { resolveEffectiveTare } from './tare.js';
+import { validateWebhookUrl } from './security.js';
 
 export const router = express.Router();
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
@@ -530,7 +531,8 @@ router.post('/api/webhooks', wrap(async (req, res) => {
   const url = String(b.url || '').trim();
   const format = String(b.format || 'generic').trim().toLowerCase();
   if (!name) throw httpError(400, 'Webhook name is required');
-  if (!/^https?:\/\/.+/i.test(url)) throw httpError(400, 'Webhook URL must start with http:// or https://');
+  const urlCheck = validateWebhookUrl(url);
+  if (!urlCheck.ok) throw httpError(400, urlCheck.error);
   if (!VALID_WEBHOOK_FORMATS.includes(format)) {
     throw httpError(400, `format must be one of: ${VALID_WEBHOOK_FORMATS.join(', ')}`);
   }
@@ -555,7 +557,9 @@ router.patch('/api/webhooks/:id', wrap(async (req, res) => {
   const events = b.events !== undefined ? normalizeEvents(b.events) : existing.events;
   const enabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled;
 
-  if (!name || !/^https?:\/\/.+/i.test(url)) throw httpError(400, 'Valid name and http(s) url are required');
+  if (!name) throw httpError(400, 'Valid webhook name is required');
+  const urlCheck = validateWebhookUrl(url);
+  if (!urlCheck.ok) throw httpError(400, urlCheck.error);
   if (!VALID_WEBHOOK_FORMATS.includes(format)) throw httpError(400, 'Invalid webhook format');
 
   await pool.query(

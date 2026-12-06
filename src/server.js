@@ -2,9 +2,10 @@ import express from 'express';
 import QRCode from 'qrcode';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import 'dotenv/config';
+import './secrets.js';
 import { pool } from './db.js';
 import { migrate } from './migrate.js';
+import { securityHeadersMiddleware, optionalApiKeyMiddleware, createRateLimiter } from './security.js';
 import { router as inventory, upsertStorageLocation } from './inventory.js';
 import { router as podsRouter, POD_SPOOL_JOIN_SQL, decoratePod } from './pods.js';
 import { router as tareRouter, resolveEffectiveTare, computeRemainingMeters, formatTareProfileLabel, getTareProfileById } from './tare.js';
@@ -20,7 +21,23 @@ import { router as updaterRouter, startBackgroundUpdateWatcher } from './updater
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.disable('x-powered-by');
+app.use(securityHeadersMiddleware);
+app.use(optionalApiKeyMiddleware);
 app.use(createRequestLoggerMiddleware());
+const sensitiveEndpointLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 30,
+  message: 'Rate limit exceeded on administrative endpoint. Please wait a minute and retry.'
+});
+app.use([
+  '/api/updater/apply-web',
+  '/api/updater/sync-firmware',
+  '/api/firmware/upload',
+  '/api/backup/export',
+  '/api/printers/ping',
+  '/api/printers/test'
+], sensitiveEndpointLimiter);
 app.use(express.json({
   limit: '16mb',
   verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); }

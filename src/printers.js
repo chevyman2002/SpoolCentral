@@ -5,6 +5,7 @@ import { pool } from './db.js';
 import { resolveEffectiveTare, computeNetAndPercentage } from './tare.js';
 import { normalizeMaterialFamily } from './preflight.js';
 import { detectLotBatchMismatches } from './analytics.js';
+import { validatePingTarget } from './security.js';
 
 export const router = express.Router();
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
@@ -361,10 +362,11 @@ function probeIcmpPing(host) {
 }
 
 async function pingPrinterHost(ipAddress) {
-  const host = String(ipAddress || '').trim();
-  if (!host || !/^[a-zA-Z0-9.:_-]{1,64}$/.test(host) || host.startsWith('-')) {
-    throw httpError(400, 'Enter a valid IP address or hostname to test reachability');
+  const check = validatePingTarget(ipAddress);
+  if (!check.ok) {
+    throw httpError(400, check.error);
   }
+  const host = check.host;
 
   for (const port of [80, 443, 7125]) {
     const tcp = await probeTcpPort(host, port, 800);

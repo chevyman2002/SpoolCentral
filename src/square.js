@@ -1,6 +1,6 @@
 import { SquareClient, SquareEnvironment } from 'square';
 import { randomUUID } from 'node:crypto';
-import 'dotenv/config';
+import './secrets.js';
 import { pool } from './db.js';
 
 let client = process.env.SQUARE_ACCESS_TOKEN

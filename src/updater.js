@@ -40,6 +40,22 @@ export function compareVersions(a, b) {
   return 0;
 }
 
+const RUNTIME_OTA_FILES = new Set(['ota/firmware.bin', 'ota/manifest.json']);
+
+/**
+ * Returns true if git status --porcelain reports modified tracked files
+ * OTHER than runtime-downloaded OTA binaries in ota/.
+ */
+export function hasNonOtaDirtyFiles(porcelainOut) {
+  return String(porcelainOut || '')
+    .split(/\r?\n/)
+    .filter(line => line.trim().length > 0)
+    .some(line => {
+      const filePart = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
+      return !RUNTIME_OTA_FILES.has(filePart);
+    });
+}
+
 function defaultRunGit(args, cwd = process.cwd()) {
   // Always pass safe.directory=* so Windows services running as NT AUTHORITY\SYSTEM
   // never hit "dubious ownership" errors on user-owned git folders.
@@ -223,7 +239,7 @@ export async function checkForUpdates({
     const behindStr = await runGit(['rev-list', '--count', 'HEAD..origin/main'], cwd);
     web.behind_count = Math.max(0, parseInt(behindStr, 10) || 0);
     const dirtyOut = await runGit(['status', '--porcelain', '--untracked-files=no'], cwd);
-    web.dirty = dirtyOut.length > 0;
+    web.dirty = hasNonOtaDirtyFiles(dirtyOut);
     web.update_available = web.behind_count > 0;
     web.can_auto_apply = web.update_available && !web.dirty && web.branch === 'main';
     if (web.behind_count > 0) {
@@ -460,7 +476,7 @@ export async function applyWebUpdate({
       throw httpError(409, `Cannot auto-update while checked out on branch "${branch}". Switch to "main" first.`);
     }
     const dirtyOut = await runGit(['status', '--porcelain', '--untracked-files=no'], cwd);
-    if (dirtyOut.length > 0) {
+    if (hasNonOtaDirtyFiles(dirtyOut)) {
       throw httpError(409, 'Local tracked files have uncommitted edits. Commit or stash changes before applying web update.');
     }
     const beforeSha = await runGit(['rev-parse', '--short', 'HEAD'], cwd);

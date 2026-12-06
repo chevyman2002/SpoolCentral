@@ -3,7 +3,12 @@
   "version": "0.1.0",
   "type": "module",
   "main": "src/server.js",
-  "scripts": { "start": "node src/server.js", "dev": "node --watch src/server.js", "test": "node --test" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "secrets:encrypt": "node src/encrypt-env.js"
+  },
   "dependencies": {
     "dotenv": "^16.4.0",
     "express": "^4.19.0",

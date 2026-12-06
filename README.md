@@ -63,7 +63,7 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
    ```bash
    cp .env.example .env
    ```
-   Edit `.env` with your MariaDB credentials (and optional Square POS tokens).
+   Edit `.env` with your MariaDB credentials (and optional Square POS tokens). On Windows, run `npm run secrets:encrypt` to DPAPI-encrypt `DB_PASSWORD` and API tokens in place and restrict `.env` file permissions.
 
 3. **Create the database:**
    ```sql
