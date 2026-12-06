@@ -45,26 +45,46 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
   };
 
   const mockFetch = async url => {
-    if (url.includes('/releases/latest')) {
+    if (url.includes('/releases?')) {
       return {
         ok: true,
         status: 200,
-        json: async () => ({
-          tag_name: 'fw-v9.9',
-          published_at: '2026-12-06T18:00:00Z',
-          body: 'Test automated firmware release',
-          assets: [
-            { name: 'firmware.bin', browser_download_url: 'https://example.test/firmware.bin' },
-            { name: 'manifest.json', browser_download_url: 'https://example.test/manifest.json' }
-          ]
-        })
+        json: async () => ([
+          {
+            tag_name: 'fw-v9.9',
+            name: 'SpoolSync Pod Firmware v9.9',
+            published_at: '2026-12-06T18:00:00Z',
+            body: 'Test automated firmware release v9.9',
+            assets: [
+              { name: 'firmware.bin', browser_download_url: 'https://example.test/v9.9/firmware.bin', url: 'https://api.github.com/assets/1' },
+              { name: 'manifest.json', browser_download_url: 'https://example.test/v9.9/manifest.json', url: 'https://api.github.com/assets/2' }
+            ]
+          },
+          {
+            tag_name: 'fw-v9.8',
+            name: 'SpoolSync Pod Firmware v9.8',
+            published_at: '2026-12-05T18:00:00Z',
+            body: 'Previous stable release v9.8',
+            assets: [
+              { name: 'firmware.bin', browser_download_url: 'https://example.test/v9.8/firmware.bin', url: 'https://api.github.com/assets/3' },
+              { name: 'manifest.json', browser_download_url: 'https://example.test/v9.8/manifest.json', url: 'https://api.github.com/assets/4' }
+            ]
+          }
+        ])
       };
     }
-    if (url.endsWith('/manifest.json')) {
+    if (url.endsWith('/v9.9/manifest.json')) {
       return {
         ok: true,
         status: 200,
         json: async () => ({ version: '9.9', md5: fakeMd5, size_bytes: fakeBin.length })
+      };
+    }
+    if (url.endsWith('/v9.8/manifest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ version: '9.8', md5: fakeMd5, size_bytes: fakeBin.length })
       };
     }
     if (url.endsWith('/firmware.bin')) {
@@ -92,18 +112,31 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     assert.equal(st.web.behind_count, 2);
     assert.equal(st.web.can_auto_apply, true);
     assert.equal(st.firmware.remote_version, '9.9');
+    assert.equal(st.firmware.available_releases.length, 2);
     assert.equal(st.firmware.release_update_available, true);
     assert.ok(st.firmware.outdated_pods.some(p => p.pod_id === testPod));
 
-    // 2. Sync firmware from release (automatic) -> verifies MD5, writes to tmpOta, queues pod, records update notice
+    // 2. Sync latest release -> verifies MD5, writes to tmpOta, queues pod, records update notice
     const syncRes = await syncFirmwareFromRelease({ rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
     assert.equal(syncRes.ok, true);
     assert.equal(syncRes.version, '9.9');
+    assert.equal(syncRes.rollback, false);
     assert.equal(syncRes.md5, fakeMd5);
     assert.equal(syncRes.size_bytes, fakeBin.length);
     assert.ok(fs.existsSync(path.join(tmpOta, 'firmware.bin')));
     const [[podAfter]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
     assert.equal(podAfter.pending_ota_version, '9.9');
+
+    // 2b. Rollback to previous release fw-v9.8 even when pod reports v9.9
+    await pool.query('UPDATE pods SET firmware_version = ? WHERE pod_id = ?', ['9.9', testPod]);
+    const rbRes = await syncFirmwareFromRelease({ tag: 'fw-v9.8', rollout: true, otaDir: tmpOta, fetchImpl: mockFetch });
+    assert.equal(rbRes.ok, true);
+    assert.equal(rbRes.version, '9.8');
+    assert.equal(rbRes.rollback, true);
+    const [[podRb]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
+    assert.equal(podRb.pending_ota_version, '9.8');
+    // Re-sync v9.9 so subsequent notice assertions verify v9.9
+    await syncFirmwareFromRelease({ tag: 'fw-v9.9', rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
 
     // 3. Apply web update (automatic, fast-forward + npm install + exit callback + changelog notice)
     let npmCalled = false;

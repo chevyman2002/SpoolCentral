@@ -41,7 +41,14 @@ export function compareVersions(a, b) {
 }
 
 function defaultRunGit(args, cwd = process.cwd()) {
-  return execFileAsync('git', args, {
+  // Always pass safe.directory=* so Windows services running as NT AUTHORITY\SYSTEM
+  // never hit "dubious ownership" errors on user-owned git folders.
+  const prefix = ['-c', 'safe.directory=*'];
+  if (process.env.GITHUB_TOKEN) {
+    const basic = Buffer.from(`x-access-token:${process.env.GITHUB_TOKEN}`).toString('base64');
+    prefix.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`);
+  }
+  return execFileAsync('git', [...prefix, ...args], {
     cwd,
     timeout: 25000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
@@ -147,15 +154,35 @@ export async function dismissRecentUpdateNotice(dbPool = pool) {
 let cachedStatus = null;
 let updateInProgress = false;
 
-function githubHeaders() {
+function githubHeaders(accept = 'application/vnd.github+json') {
   const headers = {
-    'Accept': 'application/vnd.github+json',
+    'Accept': accept,
     'User-Agent': 'SpoolSync-Updater/1.0'
   };
   if (process.env.GITHUB_TOKEN) {
     headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
   }
   return headers;
+}
+
+function parseReleaseEntry(rel) {
+  const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+  const binAsset = assets.find(a => a.name === 'firmware.bin');
+  const manAsset = assets.find(a => a.name === 'manifest.json');
+  const tagVer = String(rel?.tag_name || '').replace(/^(fw-)?v/i, '').trim() || null;
+  if (!binAsset || !tagVer) return null;
+  return {
+    tag: rel.tag_name,
+    version: tagVer,
+    name: rel.name || `v${tagVer}`,
+    published_at: rel.published_at || rel.created_at || null,
+    notes: rel.body || '',
+    bin_url: binAsset.browser_download_url || null,
+    bin_api_url: binAsset.url || null,
+    bin_size_bytes: binAsset.size || null,
+    manifest_url: manAsset?.browser_download_url || null,
+    manifest_api_url: manAsset?.url || null
+  };
 }
 
 /**
@@ -210,7 +237,7 @@ export async function checkForUpdates({
     web.error = e.message;
   }
 
-  // 2. Check ESP32-C3 Firmware Release on GitHub + compare with local /ota & connected pods
+  // 2. Check ESP32-C3 Firmware Releases on GitHub (latest 5 for easy install/rollback)
   const localOta = readLocalOtaManifest(otaDir);
   const firmware = {
     local_version: localOta.version,
@@ -222,6 +249,7 @@ export async function checkForUpdates({
     remote_notes: '',
     remote_bin_url: null,
     remote_manifest_url: null,
+    available_releases: [],
     release_update_available: false,
     pods_needing_update: 0,
     outdated_pods: [],
@@ -229,30 +257,33 @@ export async function checkForUpdates({
   };
 
   try {
-    const r = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
+    const r = await fetchImpl(`https://api.github.com/repos/${repo}/releases?per_page=6`, {
       headers: githubHeaders(),
       signal: AbortSignal.timeout(8000)
     });
     if (r.status === 404) {
-      firmware.error = null; // No releases published yet
+      firmware.error = `GitHub returned 404 for ${repo}. If the repo is private, make it public or add a read-only GITHUB_TOKEN in .env.`;
+    } else if (r.status === 401 || r.status === 403) {
+      firmware.error = `GitHub API access denied (HTTP ${r.status}). Check GITHUB_TOKEN or rate limit.`;
     } else if (!r.ok) {
       firmware.error = `GitHub Releases HTTP ${r.status}`;
     } else {
-      const rel = await r.json();
-      const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const binAsset = assets.find(a => a.name === 'firmware.bin');
-      const manAsset = assets.find(a => a.name === 'manifest.json');
-      const tagVer = String(rel.tag_name || '').replace(/^(fw-)?v/i, '').trim() || null;
-      firmware.remote_tag = rel.tag_name || null;
-      firmware.remote_version = tagVer;
-      firmware.remote_published_at = rel.published_at || null;
-      firmware.remote_notes = rel.body || '';
-      firmware.remote_bin_url = binAsset?.browser_download_url || null;
-      firmware.remote_manifest_url = manAsset?.browser_download_url || null;
-      if (firmware.remote_bin_url && firmware.remote_version) {
+      const rawList = await r.json();
+      const relList = Array.isArray(rawList)
+        ? rawList.filter(rel => !rel.draft).map(parseReleaseEntry).filter(Boolean).slice(0, 5)
+        : [];
+      firmware.available_releases = relList;
+      if (relList.length) {
+        const latest = relList[0];
+        firmware.remote_tag = latest.tag;
+        firmware.remote_version = latest.version;
+        firmware.remote_published_at = latest.published_at;
+        firmware.remote_notes = latest.notes;
+        firmware.remote_bin_url = latest.bin_url;
+        firmware.remote_manifest_url = latest.manifest_url;
         const newerThanLocal = !localOta.is_real_binary
           || !localOta.version
-          || compareVersions(firmware.remote_version, localOta.version) > 0;
+          || compareVersions(latest.version, localOta.version) > 0;
         firmware.release_update_available = newerThanLocal;
       }
     }
@@ -291,10 +322,12 @@ export async function checkForUpdates({
 }
 
 /**
- * Downloads the latest GitHub Release firmware.bin + manifest.json into local /ota,
- * verifies MD5 integrity, and optionally queues pending_ota_version rollout for outdated pods.
+ * Downloads the latest (or a specific tag for install/rollback) GitHub Release
+ * firmware.bin + manifest.json into local /ota, verifies MD5 integrity, and
+ * optionally queues pending_ota_version rollout for pods.
  */
 export async function syncFirmwareFromRelease({
+  tag = null,
   rollout = true,
   automatic = false,
   repo = DEFAULT_GITHUB_REPO,
@@ -304,19 +337,33 @@ export async function syncFirmwareFromRelease({
   ensureOtaDirectory();
   const status = await checkForUpdates({ repo, otaDir, fetchImpl, skipFetch: true });
   const fw = status.firmware;
-  if (!fw.remote_bin_url || !fw.remote_version) {
-    throw httpError(404, 'No compiled ESP32-C3 firmware release found on GitHub yet. Merge a PR to main so GitHub Actions builds firmware.bin.');
+  const list = Array.isArray(fw.available_releases) ? fw.available_releases : [];
+  const chosen = tag
+    ? list.find(r => r.tag === tag || r.version === String(tag).replace(/^(fw-)?v/i, ''))
+    : list[0];
+  if (!chosen || (!chosen.bin_url && !chosen.bin_api_url)) {
+    throw httpError(404, tag
+      ? `Firmware release "${tag}" not found on GitHub.`
+      : (fw.error || 'No compiled ESP32-C3 firmware release found on GitHub yet.'));
   }
 
+  const fetchAsset = (apiUrl, browserUrl, timeoutMs) => {
+    // Private repo release assets MUST be fetched via the GitHub API asset endpoint with Accept: application/octet-stream
+    if (process.env.GITHUB_TOKEN && apiUrl) {
+      return fetchImpl(apiUrl, { headers: githubHeaders('application/octet-stream'), signal: AbortSignal.timeout(timeoutMs) });
+    }
+    return fetchImpl(browserUrl || apiUrl, { headers: githubHeaders('application/octet-stream'), signal: AbortSignal.timeout(timeoutMs) });
+  };
+
   let remoteManifest = null;
-  if (fw.remote_manifest_url) {
-    const mr = await fetchImpl(fw.remote_manifest_url, { headers: githubHeaders(), signal: AbortSignal.timeout(15000) });
+  if (chosen.manifest_url || chosen.manifest_api_url) {
+    const mr = await fetchAsset(chosen.manifest_api_url, chosen.manifest_url, 15000);
     if (mr.ok) {
       remoteManifest = await mr.json().catch(() => null);
     }
   }
 
-  const br = await fetchImpl(fw.remote_bin_url, { headers: githubHeaders(), signal: AbortSignal.timeout(30000) });
+  const br = await fetchAsset(chosen.bin_api_url, chosen.bin_url, 30000);
   if (!br.ok) throw httpError(502, `Failed to download firmware.bin from GitHub (HTTP ${br.status})`);
   const binBuf = Buffer.from(await br.arrayBuffer());
   if (binBuf.length < 10000) {
@@ -327,7 +374,8 @@ export async function syncFirmwareFromRelease({
     throw httpError(502, `firmware.bin MD5 mismatch (expected ${remoteManifest.md5}, got ${actualMd5})`);
   }
 
-  const finalVersion = remoteManifest?.version || fw.remote_version;
+  const finalVersion = remoteManifest?.version || chosen.version;
+  const isRollback = Boolean(tag && fw.local_is_real_binary && fw.local_version && compareVersions(finalVersion, fw.local_version) < 0);
   const finalManifest = {
     version: finalVersion,
     target_hardware: 'esp32-c3',
@@ -335,8 +383,8 @@ export async function syncFirmwareFromRelease({
     firmware_file: 'firmware.bin',
     md5: actualMd5,
     size_bytes: binBuf.length,
-    release_notes: remoteManifest?.release_notes || fw.remote_notes || `GitHub Release ${fw.remote_tag}`,
-    published_at: remoteManifest?.published_at || fw.remote_published_at || new Date().toISOString()
+    release_notes: remoteManifest?.release_notes || chosen.notes || `GitHub Release ${chosen.tag}`,
+    published_at: remoteManifest?.published_at || chosen.published_at || new Date().toISOString()
   };
 
   const tmpBin = path.join(otaDir, 'firmware.bin.tmp');
@@ -354,19 +402,25 @@ export async function syncFirmwareFromRelease({
     await pool.query('UPDATE pod_config SET cfg_seq = ? WHERE id = 1', [nextSeq]);
     const [pods] = await pool.query('SELECT pod_id, firmware_version FROM pods');
     for (const p of pods) {
-      if (!p.firmware_version || compareVersions(finalVersion, p.firmware_version) > 0) {
+      // Explicit tag selection allows both upgrades AND rollbacks (any version != target);
+      // automatic/latest mode only upgrades strictly older pods.
+      const shouldQueue = tag
+        ? (!p.firmware_version || compareVersions(finalVersion, p.firmware_version) !== 0)
+        : (!p.firmware_version || compareVersions(finalVersion, p.firmware_version) > 0);
+      if (shouldQueue) {
         await pool.query('UPDATE pods SET pending_ota_version = ?, cfg_seq = ? WHERE pod_id = ?', [finalVersion, nextSeq, p.pod_id]);
         queuedPods++;
       }
     }
   }
 
-  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods, automatic });
-  const releaseTag = fw.remote_tag || `fw-v${finalVersion}`;
+  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, tag: chosen.tag, rollback: isRollback, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods, automatic });
+  const releaseTag = chosen.tag || `fw-v${finalVersion}`;
   const notesFirstLine = String(finalManifest.release_notes || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || `ESP32-C3 pod firmware v${finalVersion}`;
   await recordAppliedUpdate('firmware', {
     version: finalVersion,
     tag: releaseTag,
+    rollback: isRollback,
     queued_pods: queuedPods,
     automatic: Boolean(automatic),
     summary: notesFirstLine.slice(0, 220),
@@ -376,6 +430,8 @@ export async function syncFirmwareFromRelease({
   return {
     ok: true,
     version: finalVersion,
+    tag: releaseTag,
+    rollback: isRollback,
     size_bytes: binBuf.length,
     md5: actualMd5,
     cfg_seq: nextSeq,
@@ -556,6 +612,7 @@ router.post('/api/updater/apply-web', wrap(async (req, res) => {
 
 router.post('/api/updater/sync-firmware', wrap(async (req, res) => {
   const rollout = req.body?.rollout !== false;
-  const result = await syncFirmwareFromRelease({ rollout });
+  const tag = req.body?.tag ? String(req.body.tag).trim() : null;
+  const result = await syncFirmwareFromRelease({ tag, rollout });
   res.json(result);
 }));
