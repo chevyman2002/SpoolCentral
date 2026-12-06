@@ -1,0 +1,572 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import { pool } from './db.js';
+import { POD_SPOOL_JOIN_SQL, decoratePod } from './pods.js';
+
+export const router = express.Router();
+const wrap = fn => (req, res) => fn(req, res).catch(e => {
+  if (!e.status) console.error('[fleet]', e);
+  res.status(e.status || 500).json({ error: e.message });
+});
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// RFC 8410 ASN.1 SPKI prefix for a raw 32-byte X25519 public key
+const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
+const PROMOTE_HKDF_INFO = Buffer.from('SpoolSync-Promote-v1', 'ascii');
+export const ESPNOW_PROMOTE_MAX_CIPHER = 176;
+
+/**
+ * Normalizes a MAC address string to uppercase colon-separated format 'AA:BB:CC:DD:EE:FF'.
+ */
+export function normalizeMacAddress(mac) {
+  if (typeof mac !== 'string') return null;
+  const hex = mac.replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+  if (hex.length !== 12) return null;
+  return hex.match(/.{2}/g).join(':');
+}
+
+export function shortMacId(mac) {
+  const norm = normalizeMacAddress(mac);
+  return norm ? norm.replace(/:/g, '').slice(-4) : null;
+}
+
+/**
+ * Encrypts Wi-Fi & server credentials for a PROMOTE_MASTER ESP-NOW packet using
+ * Curve25519/X25519 ECDH + HKDF-SHA256 + AES-128-GCM matching firmware/spoolsync_pod/src/espnow_mesh.cpp.
+ */
+export function encryptPromoteMasterPayload(podEcdhPubHex, {
+  ssid,
+  password = '',
+  server_url = '',
+  pod_id = '',
+  bay_name = ''
+}) {
+  if (typeof podEcdhPubHex !== 'string') {
+    throw httpError(400, 'Pod ephemeral Curve25519 public key is required for PROMOTE_MASTER encryption');
+  }
+  const cleanPubHex = podEcdhPubHex.trim().replace(/[^a-fA-F0-9]/g, '');
+  if (cleanPubHex.length !== 64) {
+    throw httpError(400, 'Pod ephemeral public key must be a 32-byte (64-hex-char) Curve25519 key');
+  }
+  if (!ssid || !String(ssid).trim()) {
+    throw httpError(400, 'wifi_ssid is required');
+  }
+
+  const podPubRaw = Buffer.from(cleanPubHex, 'hex');
+  const podPubKey = crypto.createPublicKey({
+    key: Buffer.concat([X25519_SPKI_PREFIX, podPubRaw]),
+    format: 'der',
+    type: 'spki'
+  });
+
+  const serverKp = crypto.generateKeyPairSync('x25519');
+  const serverPubRaw = serverKp.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
+  const sharedSecret = crypto.diffieHellman({ privateKey: serverKp.privateKey, publicKey: podPubKey });
+
+  // HKDF-SHA256(ikm=sharedSecret, salt=podPubRaw, info="SpoolSync-Promote-v1", len=16)
+  const aesKey = Buffer.from(crypto.hkdfSync('sha256', sharedSecret, podPubRaw, PROMOTE_HKDF_INFO, 16));
+  const nonce = crypto.randomBytes(12);
+
+  // Null-delimited compact payload: ssid\0password\0server_url\0pod_id\0bay_name\0
+  const plain = Buffer.from(
+    `${String(ssid).trim()}\0${String(password ?? '')}\0${String(server_url || '').trim()}\0${String(pod_id || '').trim()}\0${String(bay_name || '').trim()}\0`,
+    'utf8'
+  );
+  if (plain.length > ESPNOW_PROMOTE_MAX_CIPHER) {
+    throw httpError(400, `Encrypted credential bundle (${plain.length} B) exceeds ${ESPNOW_PROMOTE_MAX_CIPHER}-byte ESP-NOW MTU limit`);
+  }
+
+  const cipher = crypto.createCipheriv('aes-128-gcm', aesKey, nonce);
+  cipher.setAAD(serverPubRaw);
+  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  return {
+    sender_ecdh_pub_hex: serverPubRaw.toString('hex').toUpperCase(),
+    nonce_hex: nonce.toString('hex').toUpperCase(),
+    tag_hex: tag.toString('hex').toUpperCase(),
+    ciphertext_hex: ciphertext.toString('hex').toUpperCase()
+  };
+}
+
+// ---- Discovery Ingestion (Master Pod -> Backend) ----
+router.post('/api/pods/discovered', wrap(async (req, res) => {
+  const b = req.body || {};
+  const mac = normalizeMacAddress(b.mac_address || b.mac);
+  if (!mac) throw httpError(400, 'Valid 6-byte mac_address is required');
+
+  const masterId = String(b.detected_by_master_id || b.discovered_by || '').trim().slice(0, 32);
+  if (!masterId) throw httpError(400, 'detected_by_master_id (or discovered_by) is required');
+
+  const channel = Number.isInteger(Number(b.master_channel)) && Number(b.master_channel) >= 1 && Number(b.master_channel) <= 13
+    ? Number(b.master_channel)
+    : 1;
+  const rssi = b.rssi != null && Number.isFinite(Number(b.rssi)) ? Math.round(Number(b.rssi)) : null;
+  const rawPub = String(b.public_key || b.ecdh_public_key_hex || '').trim().replace(/[^a-fA-F0-9]/g, '').toUpperCase() || null;
+  const fwVersion = b.firmware_version ? String(b.firmware_version).trim().slice(0, 24) : null;
+
+  await pool.query(
+    `INSERT INTO discovered_pods (mac_address, detected_by_master_id, master_channel, rssi, public_key, firmware_version, discovered_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW())
+     ON DUPLICATE KEY UPDATE
+       detected_by_master_id = IF(VALUES(rssi) IS NOT NULL AND (rssi IS NULL OR VALUES(rssi) >= rssi), VALUES(detected_by_master_id), VALUES(detected_by_master_id)),
+       master_channel = VALUES(master_channel),
+       rssi = VALUES(rssi),
+       public_key = COALESCE(VALUES(public_key), public_key),
+       firmware_version = COALESCE(VALUES(firmware_version), firmware_version),
+       discovered_at = NOW()`,
+    [mac, masterId, channel, rssi, rawPub, fwVersion]
+  );
+
+  // Check if there is a queued JOIN_CLUSTER or PROMOTE_MASTER command for this MAC
+  let command = null;
+  const [cmds] = await pool.query(
+    `SELECT * FROM pod_commands
+     WHERE target_mac = ? AND status = 'pending' AND command_type IN ('JOIN_CLUSTER', 'PROMOTE_MASTER')
+     ORDER BY id ASC LIMIT 1`,
+    [mac]
+  );
+  if (cmds.length) {
+    const cmd = cmds[0];
+    await pool.query("UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id = ?", [cmd.id]);
+    try { command = JSON.parse(cmd.payload_json || '{}'); } catch { command = null; }
+  }
+
+  res.status(201).json({
+    ok: true,
+    mac_address: mac,
+    short_id: shortMacId(mac),
+    detected_by_master_id: masterId,
+    command
+  });
+}));
+
+// ---- Discovered Pods Feed (UI Polling) ----
+router.get('/api/pods/discovered', wrap(async (req, res) => {
+  const includeStale = String(req.query.all || 'false').toLowerCase() === 'true';
+  const ttlMinutes = Math.min(1440, Math.max(1, Number(req.query.ttl_minutes) || 15));
+  const whereTime = includeStale ? '' : 'AND d.discovered_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE)';
+  const params = includeStale ? [] : [ttlMinutes];
+
+  const [rows] = await pool.query(
+    `SELECT d.*, m.bay_name AS master_bay_name, m.zone_name AS master_zone_name
+     FROM discovered_pods d
+     LEFT JOIN pods existing ON existing.mac_address = d.mac_address
+     LEFT JOIN pods m ON m.pod_id = d.detected_by_master_id
+     WHERE existing.pod_id IS NULL ${whereTime}
+     ORDER BY d.discovered_at DESC`,
+    params
+  );
+
+  res.json(rows.map(r => ({
+    ...r,
+    short_id: shortMacId(r.mac_address),
+    has_public_key: Boolean(r.public_key && r.public_key.length === 64)
+  })));
+}));
+
+// ---- Pod Adoption (JOIN_CLUSTER or PROMOTE_MASTER) ----
+async function handleAdoptPod(req, res) {
+  const b = req.body || {};
+  const mac = normalizeMacAddress(req.params.mac || b.mac_address || b.mac);
+  if (!mac) throw httpError(400, 'Valid mac_address is required');
+
+  const mode = String(b.mode || b.action || '').trim().toUpperCase();
+  if (!['JOIN_CLUSTER', 'PROMOTE_MASTER'].includes(mode)) {
+    throw httpError(400, 'mode must be "JOIN_CLUSTER" or "PROMOTE_MASTER"');
+  }
+
+  const [[disc]] = await pool.query('SELECT * FROM discovered_pods WHERE mac_address = ?', [mac]);
+  const shortId = shortMacId(mac);
+  const podId = (typeof b.pod_id === 'string' && b.pod_id.trim())
+    ? b.pod_id.trim().slice(0, 32)
+    : `pod-${shortId}`;
+  const bayName = (typeof (b.bay_name || b.pod_name) === 'string' && String(b.bay_name || b.pod_name).trim())
+    ? String(b.bay_name || b.pod_name).trim().slice(0, 64)
+    : `Pod ${shortId}`;
+  const zoneName = (typeof b.zone_name === 'string' && b.zone_name.trim())
+    ? b.zone_name.trim().slice(0, 64)
+    : null;
+
+  if (mode === 'JOIN_CLUSTER') {
+    const masterPodId = String(b.master_pod_id || disc?.detected_by_master_id || '').trim().slice(0, 32);
+    if (!masterPodId) throw httpError(400, 'master_pod_id is required to join a cluster');
+
+    const [[masterRow]] = await pool.query('SELECT pod_id, role FROM pods WHERE pod_id = ?', [masterPodId]);
+    if (!masterRow) throw httpError(404, `Master pod ${masterPodId} not found`);
+
+    await pool.query(
+      `INSERT INTO pods (pod_id, bay_name, mac_address, role, master_pod_id, zone_name, firmware_version, rssi, status, last_seen, last_seen_at)
+       VALUES (?, ?, ?, 'CLUSTER_NODE', ?, ?, ?, ?, 'idle', NOW(), NOW())
+       ON DUPLICATE KEY UPDATE
+         bay_name = VALUES(bay_name),
+         mac_address = VALUES(mac_address),
+         role = 'CLUSTER_NODE',
+         master_pod_id = VALUES(master_pod_id),
+         zone_name = VALUES(zone_name),
+         firmware_version = COALESCE(VALUES(firmware_version), firmware_version),
+         rssi = COALESCE(VALUES(rssi), rssi)`,
+      [podId, bayName, mac, masterPodId, zoneName, disc?.firmware_version || null, disc?.rssi ?? null]
+    );
+
+    const payload = {
+      action: 'JOIN_CLUSTER',
+      target_mac: mac,
+      assigned_pod_id: podId,
+      assigned_bay_name: bayName
+    };
+    const [cmdRes] = await pool.query(
+      `INSERT INTO pod_commands (master_pod_id, target_pod_id, target_mac, command_type, payload_json, status)
+       VALUES (?, ?, ?, 'JOIN_CLUSTER', ?, 'pending')`,
+      [masterPodId, podId, mac, JSON.stringify(payload)]
+    );
+
+    await pool.query('DELETE FROM discovered_pods WHERE mac_address = ?', [mac]);
+    const [[pod]] = await pool.query(`${POD_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
+
+    return res.status(201).json({
+      ok: true,
+      mode: 'JOIN_CLUSTER',
+      command_id: cmdRes.insertId,
+      routed_via_master_id: masterPodId,
+      pod: decoratePod(pod)
+    });
+  }
+
+  // PROMOTE_MASTER: encrypt Wi-Fi credentials with pod's ephemeral Curve25519 public key
+  const detectingMasterId = String(b.detected_by_master_id || b.master_pod_id || disc?.detected_by_master_id || '').trim().slice(0, 32);
+  if (!detectingMasterId) {
+    throw httpError(400, 'detected_by_master_id is required to relay PROMOTE_MASTER over ESP-NOW');
+  }
+  const pubKeyHex = String(b.public_key || disc?.public_key || '').trim();
+  const serverUrl = String(b.server_url || `${req.protocol}://${req.get('host')}`).trim();
+
+  const encrypted = encryptPromoteMasterPayload(pubKeyHex, {
+    ssid: b.wifi_ssid || b.ssid,
+    password: b.wifi_password ?? b.password ?? '',
+    server_url: serverUrl,
+    pod_id: podId,
+    bay_name: bayName
+  });
+
+  await pool.query(
+    `INSERT INTO pods (pod_id, bay_name, mac_address, role, master_pod_id, zone_name, firmware_version, rssi, status, last_seen, last_seen_at)
+     VALUES (?, ?, ?, 'MASTER', NULL, ?, ?, ?, 'idle', NOW(), NOW())
+     ON DUPLICATE KEY UPDATE
+       bay_name = VALUES(bay_name),
+       mac_address = VALUES(mac_address),
+       role = 'MASTER',
+       master_pod_id = NULL,
+       zone_name = VALUES(zone_name),
+       firmware_version = COALESCE(VALUES(firmware_version), firmware_version),
+       rssi = COALESCE(VALUES(rssi), rssi)`,
+    [podId, bayName, mac, zoneName, disc?.firmware_version || null, disc?.rssi ?? null]
+  );
+
+  const payload = {
+    action: 'PROMOTE_MASTER',
+    target_mac: mac,
+    assigned_pod_id: podId,
+    assigned_bay_name: bayName,
+    ...encrypted
+  };
+  const [cmdRes] = await pool.query(
+    `INSERT INTO pod_commands (master_pod_id, target_pod_id, target_mac, command_type, payload_json, status)
+     VALUES (?, ?, ?, 'PROMOTE_MASTER', ?, 'pending')`,
+    [detectingMasterId, podId, mac, JSON.stringify(payload)]
+  );
+
+  await pool.query('DELETE FROM discovered_pods WHERE mac_address = ?', [mac]);
+  const [[pod]] = await pool.query(`${POD_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
+
+  res.status(201).json({
+    ok: true,
+    mode: 'PROMOTE_MASTER',
+    command_id: cmdRes.insertId,
+    routed_via_master_id: detectingMasterId,
+    encrypted_bytes: encrypted.ciphertext_hex.length / 2,
+    pod: decoratePod(pod)
+  });
+}
+
+router.post('/api/pods/adopt', wrap(handleAdoptPod));
+router.post('/api/pods/discovered/:mac/adopt', wrap(handleAdoptPod));
+
+/**
+ * Attempts a fast direct LAN push to a Master pod's local HTTP server (e.g. /identify or /tare).
+ * Skips loopback addresses (used in tests) and times out cleanly in 1500ms so the queued
+ * pod_commands fallback remains seamless.
+ */
+async function tryDirectPodPush(ipAddress, pathAndQuery) {
+  const ip = typeof ipAddress === 'string' ? ipAddress.trim().replace(/^::ffff:/, '') : '';
+  if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const resp = await fetch(`http://${ip}${pathAndQuery}`, { method: 'POST', signal: controller.signal });
+    clearTimeout(timer);
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+// ---- Pod Identify Command (10s OLED flash/invert for Master, Cluster Node, or Discovered Pod) ----
+router.post('/api/pods/:target/identify', wrap(async (req, res) => {
+  const rawTarget = String(req.params.target || '').trim();
+  const durationSec = Math.min(60, Math.max(1, Number(req.body?.duration_sec) || 10));
+  const maybeMac = normalizeMacAddress(rawTarget);
+
+  let pod = null;
+  if (maybeMac) {
+    const [[byMac]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE mac_address = ?', [maybeMac]);
+    pod = byMac || null;
+  }
+  if (!pod) {
+    const [[byId]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE pod_id = ?', [rawTarget]);
+    pod = byId || null;
+  }
+
+  let masterPodId = null;
+  let targetPodId = null;
+  let targetMac = maybeMac;
+  let masterIp = null;
+
+  if (pod) {
+    targetPodId = pod.pod_id;
+    targetMac = pod.mac_address || maybeMac;
+    masterPodId = pod.role === 'CLUSTER_NODE' ? (pod.master_pod_id || null) : pod.pod_id;
+    masterIp = pod.role === 'CLUSTER_NODE' ? null : (pod.ip_address || null);
+    if (!masterIp && masterPodId) {
+      const [[mRow]] = await pool.query('SELECT ip_address FROM pods WHERE pod_id = ?', [masterPodId]);
+      masterIp = mRow?.ip_address || null;
+    }
+  } else if (maybeMac) {
+    const [[disc]] = await pool.query('SELECT * FROM discovered_pods WHERE mac_address = ?', [maybeMac]);
+    if (!disc) throw httpError(404, `Pod or discovered MAC ${rawTarget} not found`);
+    masterPodId = disc.detected_by_master_id;
+    targetMac = disc.mac_address;
+  } else {
+    throw httpError(404, `Pod ${rawTarget} not found`);
+  }
+
+  const [cmdRes] = await pool.query(
+    `INSERT INTO pod_commands (master_pod_id, target_pod_id, target_mac, command_type, payload_json, status)
+     VALUES (?, ?, ?, 'IDENTIFY', ?, 'pending')`,
+    [masterPodId, targetPodId, targetMac, JSON.stringify({ duration_sec: durationSec, target_mac: targetMac })]
+  );
+
+  // Instant LAN push if the Master pod's IP is known; falls back to telemetry-response queue otherwise
+  let pushedDirectly = false;
+  if (masterIp) {
+    const qs = `?sec=${durationSec}&pod=${encodeURIComponent(targetPodId || '')}&mac=${encodeURIComponent(targetMac || '')}`;
+    pushedDirectly = await tryDirectPodPush(masterIp, `/identify${qs}`);
+    if (pushedDirectly) {
+      await pool.query("UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id = ?", [cmdRes.insertId]);
+    }
+  }
+
+  res.json({
+    ok: true,
+    command_id: cmdRes.insertId,
+    target_pod_id: targetPodId,
+    target_mac: targetMac,
+    routed_via_master_id: masterPodId,
+    duration_sec: durationSec,
+    pushed_directly: pushedDirectly
+  });
+}));
+
+// ---- Pod Remote Tare Command (zeros scale immediately via LAN push or on next telemetry sync) ----
+router.post('/api/pods/:target/remote-tare', wrap(async (req, res) => {
+  const rawTarget = String(req.params.target || '').trim();
+  const [[pod]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE pod_id = ?', [rawTarget]);
+  if (!pod) throw httpError(404, `Pod ${rawTarget} not found`);
+  const masterPodId = pod.role === 'CLUSTER_NODE' ? (pod.master_pod_id || null) : pod.pod_id;
+  let masterIp = pod.role === 'CLUSTER_NODE' ? null : (pod.ip_address || null);
+  if (!masterIp && masterPodId) {
+    const [[mRow]] = await pool.query('SELECT ip_address FROM pods WHERE pod_id = ?', [masterPodId]);
+    masterIp = mRow?.ip_address || null;
+  }
+
+  const [cmdRes] = await pool.query(
+    `INSERT INTO pod_commands (master_pod_id, target_pod_id, target_mac, command_type, payload_json, status)
+     VALUES (?, ?, ?, 'TARE', ?, 'pending')`,
+    [masterPodId, pod.pod_id, pod.mac_address || null, JSON.stringify({ target_pod_id: pod.pod_id })]
+  );
+
+  let pushedDirectly = false;
+  if (masterIp) {
+    const qs = `?pod=${encodeURIComponent(pod.pod_id)}&mac=${encodeURIComponent(pod.mac_address || '')}`;
+    pushedDirectly = await tryDirectPodPush(masterIp, `/remote-tare${qs}`);
+    if (pushedDirectly) {
+      await pool.query("UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id = ?", [cmdRes.insertId]);
+    }
+  }
+
+  res.json({ ok: true, command_id: cmdRes.insertId, target_pod_id: pod.pod_id, pushed_directly: pushedDirectly });
+}));
+
+// ---- Guided 2-Point Scale Calibration Push (Master Pod Direct LAN /calibrate?known_g=...) ----
+router.post('/api/pods/:target/calibrate-scale', wrap(async (req, res) => {
+  const rawTarget = String(req.params.target || '').trim();
+  const knownG = Number(req.body?.known_grams ?? req.body?.known_g);
+  if (!Number.isFinite(knownG) || knownG < 20 || knownG > 5000) {
+    throw httpError(400, 'known_grams must be a number between 20 and 5000');
+  }
+  const [[pod]] = await pool.query('SELECT pod_id, bay_name, ip_address, role FROM pods WHERE pod_id = ?', [rawTarget]);
+  if (!pod) throw httpError(404, `Pod ${rawTarget} not found`);
+  const ip = typeof pod.ip_address === 'string' ? pod.ip_address.trim().replace(/^::ffff:/, '') : '';
+  if (!ip || ip === '127.0.0.1' || ip === '::1') {
+    throw httpError(400, `Pod ${pod.bay_name} has no reachable LAN IP address yet. Wait for it to check in first.`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const resp = await fetch(`http://${ip}/calibrate?known_g=${encodeURIComponent(knownG.toFixed(1))}`, {
+      method: 'POST',
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body.ok) {
+      throw httpError(502, body.error || `Pod returned HTTP ${resp.status} during calibration (ensure firmware v8.0+)`);
+    }
+    res.json({
+      ok: true,
+      pod_id: pod.pod_id,
+      known_grams: knownG,
+      scale_factor: body.scale_factor,
+      measured_g: body.measured_g
+    });
+  } catch (e) {
+    clearTimeout(timer);
+    if (e.status) throw e;
+    throw httpError(502, `Could not reach pod at http://${ip}/calibrate: ${e.message}`);
+  }
+}));
+
+// ---- Master Pod Command Poll Endpoint (matches firmware TelemetryClient::pollMasterCommands) ----
+router.get('/api/pods/commands', wrap(async (req, res) => {
+  const masterPodId = String(req.query.master_pod_id || '').trim();
+  if (!masterPodId) throw httpError(400, 'master_pod_id query parameter is required');
+
+  const [rows] = await pool.query(
+    `SELECT * FROM pod_commands
+     WHERE master_pod_id = ? AND status = 'pending'
+     ORDER BY id ASC LIMIT 20`,
+    [masterPodId]
+  );
+
+  let identifySelfSec = 0;
+  const identifyNodes = [];
+  const provision = [];
+
+  if (rows.length) {
+    const ids = rows.map(r => r.id);
+    await pool.query(
+      `UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id IN (${ids.map(() => '?').join(',')})`,
+      ids
+    );
+
+    for (const row of rows) {
+      let parsed = {};
+      try { parsed = JSON.parse(row.payload_json || '{}'); } catch { /* ignore */ }
+      if (row.command_type === 'IDENTIFY') {
+        const dur = Number(parsed.duration_sec) || 10;
+        if (row.target_pod_id === masterPodId) {
+          identifySelfSec = Math.max(identifySelfSec, dur);
+        } else if (row.target_mac) {
+          identifyNodes.push({ mac: row.target_mac, duration_sec: dur });
+        }
+      } else if (row.command_type === 'JOIN_CLUSTER' || row.command_type === 'PROMOTE_MASTER') {
+        provision.push(parsed);
+      }
+    }
+  }
+
+  res.json({
+    ok: true,
+    master_pod_id: masterPodId,
+    identify_self: identifySelfSec > 0,
+    identify_self_seconds: identifySelfSec,
+    identify_nodes: identifyNodes,
+    provision
+  });
+}));
+
+// ---- Logical Zone Assignment & Bulk Zone Desiccant Refresh ----
+router.patch('/api/pods/:podId/zone', wrap(async (req, res) => {
+  const b = req.body || {};
+  const updates = [];
+  const params = [];
+
+  if (b.zone_name !== undefined) {
+    const z = String(b.zone_name || '').trim().slice(0, 64) || null;
+    updates.push('zone_name = ?');
+    params.push(z);
+  }
+  if (b.bay_name !== undefined && String(b.bay_name).trim()) {
+    updates.push('bay_name = ?');
+    params.push(String(b.bay_name).trim().slice(0, 64));
+  }
+  if (!updates.length) throw httpError(400, 'zone_name or bay_name is required');
+
+  params.push(req.params.podId);
+  const [r] = await pool.query(`UPDATE pods SET ${updates.join(', ')} WHERE pod_id = ?`, params);
+  if (!r.affectedRows) throw httpError(404, 'pod not found');
+  const [[pod]] = await pool.query(`${POD_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
+  res.json(decoratePod(pod));
+}));
+
+router.get('/api/zones', wrap(async (req, res) => {
+  const [rows] = await pool.query(
+    `SELECT COALESCE(NULLIF(TRIM(zone_name), ''), 'Unassigned') AS zone_name,
+            COUNT(*) AS pod_count,
+            SUM(CASE WHEN desiccant_alert = 1 OR status = 'RECHARGE_DESICCANT' THEN 1 ELSE 0 END) AS desiccant_alert_count
+     FROM pods
+     GROUP BY COALESCE(NULLIF(TRIM(zone_name), ''), 'Unassigned')
+     ORDER BY zone_name ASC`
+  );
+  res.json(rows.map(r => ({
+    zone_name: r.zone_name,
+    pod_count: Number(r.pod_count),
+    desiccant_alert_count: Number(r.desiccant_alert_count || 0)
+  })));
+}));
+
+async function handleZoneDesiccantRefresh(req, res) {
+  const rawZone = String(req.params.zoneName || req.body?.zone_name || '').trim();
+  if (!rawZone) throw httpError(400, 'zone_name is required');
+
+  const isUnassigned = rawZone.toLowerCase() === 'unassigned';
+  const whereClause = isUnassigned
+    ? "(zone_name IS NULL OR TRIM(zone_name) = '')"
+    : 'zone_name = ?';
+  const params = isUnassigned ? [] : [rawZone];
+
+  const [r] = await pool.query(
+    `UPDATE pods
+     SET desiccant_last_recharged_at = NOW(),
+         rh_exceeded_since = NULL,
+         desiccant_alert = 0,
+         status = IF(status = 'RECHARGE_DESICCANT', 'settled', status)
+     WHERE ${whereClause}`,
+    params
+  );
+
+  const [updatedPods] = await pool.query(
+    `${POD_SPOOL_JOIN_SQL} WHERE ${isUnassigned ? "(p.zone_name IS NULL OR TRIM(p.zone_name) = '')" : 'p.zone_name = ?'} ORDER BY p.pod_id`,
+    params
+  );
+
+  res.json({
+    ok: true,
+    zone_name: rawZone,
+    updated_count: r.affectedRows,
+    pods: updatedPods.map(decoratePod)
+  });
+}
+
+router.post('/api/zones/desiccant-refreshed', wrap(handleZoneDesiccantRefresh));
+router.post('/api/zones/:zoneName/desiccant-refreshed', wrap(handleZoneDesiccantRefresh));

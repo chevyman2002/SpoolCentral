@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "target_hardware": "esp32-c3",
+  "firmware_file": "firmware.bin",
+  "release_date": "2026-11-23T16:51:07.010Z",
+  "release_notes": "Initial ESP32-C3 Smart Drybox Pod firmware release."
+}
