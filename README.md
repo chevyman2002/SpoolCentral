@@ -132,9 +132,9 @@ SpoolSync/
 
 ## License & Commercial Use
 
-SpoolSync is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+SpoolSync — including **all source code, ESP32 firmware, OpenSCAD scripts, STL/3MF CAD files, and documentation in this repository** — is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
 
-- **Personal, hobby, educational, and noncommercial use:** Free to clone, fork, self-host, modify, and build DIY drybox pods.
-- **Commercial hardware & resale:** Commercial packaging, bundling with hardware for sale, or commercial distribution is reserved exclusively to the copyright holder.
-- **Official SpoolSync hardware buyers:** Purchasing official SpoolSync pods includes a commercial license for print-farm use.
+- **Personal, hobby, educational, and noncommercial use:** Free to clone, fork, self-host, modify, and 3D print enclosures / build DIY drybox pods.
+- **Commercial hardware & resale:** Commercial packaging, bundling with hardware for sale, selling printed enclosures/kits, or commercial redistribution is reserved exclusively to the copyright holder.
+- **Official SpoolSync hardware buyers:** Purchasing official SpoolSync hardware kits or assembled pods includes a commercial license for print-farm use.
 - **Contributions:** Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
