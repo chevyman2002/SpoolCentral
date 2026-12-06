@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactSensitivePayload } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const LOG_DIR = path.resolve(process.env.LOG_DIR || path.join(__dirname, '../logs'));
@@ -122,9 +123,11 @@ export function createRequestLoggerMiddleware({ logDir = LOG_DIR } = {}) {
 
       const rawIp = req.ip || req.socket?.remoteAddress || '';
       const clientIp = rawIp.replace(/^::ffff:/, '');
-      const rawBodyStr = typeof req.rawBody === 'string'
+      const rawBodyUnredacted = typeof req.rawBody === 'string'
         ? (req.rawBody.length > 4000 ? `${req.rawBody.slice(0, 4000)}…` : req.rawBody)
         : (req.body && Object.keys(req.body).length ? JSON.stringify(req.body).slice(0, 4000) : null);
+      const rawBodyStr = rawBodyUnredacted ? redactSensitivePayload(rawBodyUnredacted) : null;
+      const safeResponsePreview = responsePreview ? redactSensitivePayload(responsePreview) : null;
 
       writeLogEntry({
         level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
@@ -136,7 +139,7 @@ export function createRequestLoggerMiddleware({ logDir = LOG_DIR } = {}) {
         content_type: req.headers['content-type'] || null,
         user_agent: req.headers['user-agent'] || null,
         raw_body: rawBodyStr,
-        response: responsePreview
+        response: safeResponsePreview
       }, logDir);
     });
 
@@ -158,7 +161,7 @@ export function jsonErrorHandler(err, req, res, next) {
       url: req.originalUrl || req.url,
       status: 400,
       content_type: req.headers['content-type'] || null,
-      raw_body: typeof req.rawBody === 'string' ? req.rawBody.slice(0, 4000) : null,
+      raw_body: typeof req.rawBody === 'string' ? redactSensitivePayload(req.rawBody.slice(0, 4000)) : null,
       error: `Malformed JSON: ${err.message}`
     });
     return res.status(400).json({ error: `Invalid JSON payload: ${err.message}` });

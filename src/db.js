@@ -1,5 +1,5 @@
 import mysql from 'mysql2/promise';
-import 'dotenv/config';
+import './secrets.js';
 
 export const pool = mysql.createPool({
   host: process.env.DB_HOST || '127.0.0.1',
