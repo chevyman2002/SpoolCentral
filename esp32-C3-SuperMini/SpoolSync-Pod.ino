@@ -1,8 +1,8 @@
 // ============================================================================
-// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.2 FAST MESH WIFI BOOT)
+// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.3 LOCAL LAN PULL OTA)
 // Single Binary for Master Bridge + Slave Pods | ESP-NOW + SpoolSync HTTP
 // ============================================================================
-#define FW_VERSION "8.2"
+#define FW_VERSION "8.3"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -12,6 +12,7 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoOTA.h>
+#include <Update.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -161,6 +162,10 @@ float serverNetG = 0.0f;
 float serverPct = 0.0f;
 char serverSpoolLabel[24] = "";
 bool pendingRemoteTare = false;
+bool pendingOtaUpdate = false;
+char pendingOtaPath[64] = "/ota/firmware.bin";
+char pendingOtaVersion[24] = "";
+unsigned long lastOtaAttemptMs = 0;
 bool serverUnreachable = false;
 bool badTelemetryUrl = false;
 uint8_t consecutiveSyncFailures = 0;
@@ -1366,6 +1371,15 @@ void pushFleetToSpoolSync() {
             if (cfgChanged) saveConfig();
             if (doId) triggerIdentify(idSec);
             if (doTare) pendingRemoteTare = true;
+            bool doOta = item["ota_update"] | false;
+            const char *otaVer = item["ota_version"] | "";
+            const char *otaUrl = item["ota_url"] | "/ota/firmware.bin";
+            if (doOta && strlen(otaVer) > 0 && strcmp(otaVer, FW_VERSION) != 0) {
+              strlcpy(pendingOtaVersion, otaVer, sizeof(pendingOtaVersion));
+              strlcpy(pendingOtaPath, (strlen(otaUrl) > 0) ? otaUrl : "/ota/firmware.bin", sizeof(pendingOtaPath));
+              pendingOtaUpdate = true;
+              NET_LOG("OTA update queued: v%s -> v%s (%s)", FW_VERSION, pendingOtaVersion, pendingOtaPath);
+            }
           } else {
             for (auto &p : fleetPods) {
               if (strcasecmp(pid, p.pkt.podName) == 0) {
@@ -1394,6 +1408,167 @@ void pushFleetToSpoolSync() {
       snprintf(lastSyncStatus, sizeof(lastSyncStatus), "ERR %d: %s (%u/%u)", lastHttpCode, httpErrLabel(lastHttpCode), consecutiveSyncFailures, OFFLINE_FAIL_THRESHOLD);
     }
     NET_LOG("%s", lastSyncStatus);
+  }
+}
+
+void renderOtaProgressOled(const char *ver, int pct, const char *statusMsg) {
+  if (!hasOled) return;
+  if (oledSleeping) {
+    display.ssd1306_command(SSD1306_DISPLAYON);
+    oledSleeping = false;
+  }
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(0, 2);
+  display.printf("OTA UPDATE v%.10s", ver);
+  display.setCursor(0, 22);
+  display.print(statusMsg);
+  if (pct >= 0) {
+    display.drawRect(0, 38, 128, 10, SSD1306_WHITE);
+    int w = constrain((pct * 124) / 100, 0, 124);
+    if (w > 0) display.fillRect(2, 40, w, 6, SSD1306_WHITE);
+    display.setCursor(52, 52);
+    display.printf("%d%%", pct);
+  }
+  display.display();
+}
+
+// Pulls compiled firmware.bin over local LAN HTTP from SpoolSync /ota and flashes OTA partition
+void performHttpOtaUpdate() {
+  pendingOtaUpdate = false;
+  if (!cfg.isMaster || WiFi.status() != WL_CONNECTED) return;
+  if (lastOtaAttemptMs > 0 && (millis() - lastOtaAttemptMs) < 120000UL) return;
+  lastOtaAttemptMs = millis();
+
+  String host, dummyPath;
+  uint16_t port = 80;
+  if (!parseHttpUrl(cfg.spoolSyncUrl, host, port, dummyPath)) {
+    Serial.println("[OTA] Invalid SpoolSync URL; cannot derive OTA host");
+    return;
+  }
+
+  Serial.printf("[OTA] Pulling http://%s:%u%s (target v%s)...\n", host.c_str(), port, pendingOtaPath, pendingOtaVersion);
+  renderOtaProgressOled(pendingOtaVersion, 0, "Connecting...");
+
+  telemetryClient.stop();
+  if (!telemetryClient.connect(host.c_str(), port, 8000)) {
+    Serial.println("[OTA] Failed to connect to SpoolSync server");
+    renderOtaProgressOled(pendingOtaVersion, -1, "Connect failed");
+    delay(1500);
+    return;
+  }
+  telemetryClient.setNoDelay(true);
+  telemetryClient.setTimeout(10);
+
+  String req = "GET ";
+  req += pendingOtaPath;
+  req += " HTTP/1.1\r\nHost: ";
+  req += host;
+  if (port != 80) { req += ":"; req += String(port); }
+  req += "\r\nUser-Agent: SpoolSyncPod/" FW_VERSION;
+  req += "\r\nConnection: close\r\n\r\n";
+  telemetryClient.print(req);
+
+  unsigned long t0 = millis();
+  while (!telemetryClient.available()) {
+    if (!telemetryClient.connected() || (millis() - t0) > 10000UL) {
+      Serial.println("[OTA] Timed out waiting for HTTP headers");
+      telemetryClient.stop();
+      return;
+    }
+    delay(5);
+  }
+
+  String statusLine = telemetryClient.readStringUntil('\n');
+  statusLine.trim();
+  int sp1 = statusLine.indexOf(' ');
+  int code = (sp1 > 0) ? statusLine.substring(sp1 + 1).toInt() : 0;
+  if (code != 200) {
+    Serial.printf("[OTA] Server returned HTTP %d (expected 200)\n", code);
+    telemetryClient.stop();
+    return;
+  }
+
+  size_t contentLen = 0;
+  char expectedMd5[33] = "";
+  while (telemetryClient.connected() && (millis() - t0) < 15000UL) {
+    String hdr = telemetryClient.readStringUntil('\n');
+    hdr.trim();
+    if (hdr.length() == 0) break;
+    String low = hdr;
+    low.toLowerCase();
+    if (low.startsWith("content-length:")) {
+      contentLen = (size_t)hdr.substring(15).toInt();
+    } else if (low.startsWith("x-md5:")) {
+      String m = hdr.substring(6);
+      m.trim();
+      if (m.length() == 32) strlcpy(expectedMd5, m.c_str(), sizeof(expectedMd5));
+    }
+  }
+
+  if (contentLen < 10000) {
+    Serial.printf("[OTA] Aborted: firmware binary too small (%u bytes)\n", (unsigned int)contentLen);
+    telemetryClient.stop();
+    return;
+  }
+
+  if (!Update.begin(contentLen, U_FLASH)) {
+    Serial.printf("[OTA] Update.begin(%u) failed: %s\n", (unsigned int)contentLen, Update.errorString());
+    telemetryClient.stop();
+    return;
+  }
+  if (strlen(expectedMd5) == 32) {
+    Update.setMD5(expectedMd5);
+  }
+
+  uint8_t buf[1024];
+  size_t written = 0;
+  int lastPct = -1;
+  unsigned long lastByteMs = millis();
+  while (written < contentLen) {
+    int avail = telemetryClient.available();
+    if (avail > 0) {
+      size_t toRead = ((size_t)avail < sizeof(buf)) ? (size_t)avail : sizeof(buf);
+      size_t rem = contentLen - written;
+      if (toRead > rem) toRead = rem;
+      int n = telemetryClient.read(buf, toRead);
+      if (n > 0) {
+        size_t w = Update.write(buf, (size_t)n);
+        if (w != (size_t)n) {
+          Serial.printf("[OTA] Flash write error: %s\n", Update.errorString());
+          Update.abort();
+          telemetryClient.stop();
+          return;
+        }
+        written += w;
+        lastByteMs = millis();
+        int pct = (int)((written * 100UL) / contentLen);
+        if (pct >= lastPct + 5 || pct == 100) {
+          lastPct = pct;
+          renderOtaProgressOled(pendingOtaVersion, pct, "Flashing...");
+        }
+      }
+    } else if (!telemetryClient.connected() || (millis() - lastByteMs) > 15000UL) {
+      Serial.printf("[OTA] Download stalled at %u/%u bytes\n", (unsigned int)written, (unsigned int)contentLen);
+      Update.abort();
+      telemetryClient.stop();
+      return;
+    } else {
+      delay(2);
+    }
+  }
+  telemetryClient.stop();
+
+  if (Update.end(true)) {
+    Serial.printf("[OTA] Success! Flashed %u bytes -> rebooting into v%s...\n", (unsigned int)written, pendingOtaVersion);
+    renderOtaProgressOled(pendingOtaVersion, 100, "Done! Rebooting...");
+    delay(600);
+    ESP.restart();
+  } else {
+    Serial.printf("[OTA] Finalize/MD5 verify failed: %s\n", Update.errorString());
+    renderOtaProgressOled(pendingOtaVersion, -1, "Verify failed!");
+    delay(2000);
   }
 }
 
@@ -1598,6 +1773,11 @@ void loop() {
   if (pendingRemoteTare) {
     pendingRemoteTare = false;
     performTare();
+  }
+
+  // Pull local LAN HTTP OTA update when server queues a newer firmware (and scale is steady)
+  if (cfg.isMaster && pendingOtaUpdate && WiFi.status() == WL_CONNECTED && fabs(rawGrams - stableAnchorGrams) <= 2.0f) {
+    performHttpOtaUpdate();
   }
 
   // Keep OLED flash cadence responsive during active IDENTIFY

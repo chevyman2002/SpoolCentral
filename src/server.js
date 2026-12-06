@@ -16,6 +16,7 @@ import { router as printersRouter, loadPrintersWithSlots } from './printers.js';
 import { router as analyticsRouter, computeCostPerGram, checkOfflinePodsAndNotify } from './analytics.js';
 import { router as batchesRouter, hydrateBatches } from './batches.js';
 import { router as logsRouter, createRequestLoggerMiddleware, jsonErrorHandler, writeLogEntry, LOG_DIR, LOG_RETENTION_DAYS } from './logger.js';
+import { router as updaterRouter, startBackgroundUpdateWatcher } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -42,6 +43,7 @@ app.use(printersRouter);
 app.use(analyticsRouter);
 app.use(batchesRouter);
 app.use(logsRouter);
+app.use(updaterRouter);
 app.use('/vendor', express.static(path.join(__dirname, '../node_modules/html5-qrcode')));
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => { if (!e.status) console.error(e); res.status(e.status || 500).json({ error: e.message }); });
@@ -433,4 +435,6 @@ app.listen(port, '0.0.0.0', () => {
   writeLogEntry({ level: 'info', event: 'server_started', port, log_dir: LOG_DIR, retention_days: LOG_RETENTION_DAYS });
   // Lightweight pod-offline webhook watcher (no network scanning; DB timestamp check only)
   setInterval(() => checkOfflinePodsAndNotify(5).catch(() => {}), 60000).unref();
+  // Periodic GitHub release / main branch update checker (respects auto_update_web & auto_update_pods settings)
+  startBackgroundUpdateWatcher();
 });

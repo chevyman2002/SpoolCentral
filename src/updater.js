@@ -1,0 +1,471 @@
+import { Router } from 'express';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { pool } from './db.js';
+import { OTA_DIR, ensureOtaDirectory } from './ota.js';
+import { writeLogEntry } from './logger.js';
+
+const execFileAsync = promisify(execFile);
+
+export const router = Router();
+export const DEFAULT_GITHUB_REPO = process.env.GITHUB_REPO || 'chevyman2002/SpoolSync';
+
+const wrap = fn => (req, res) => fn(req, res).catch(e => {
+  if (!e.status) console.error('[updater]', e);
+  res.status(e.status || 500).json({ error: e.message });
+});
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+/**
+ * Compares dotted version strings (e.g. "8.3" vs "8.2", "1.10.0" vs "1.9.5").
+ * Returns >0 if a > b, <0 if a < b, 0 if equal.
+ */
+export function compareVersions(a, b) {
+  const parse = v => String(v || '')
+    .trim()
+    .replace(/^(fw-)?v/i, '')
+    .split('.')
+    .map(p => parseInt(p, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
+
+function defaultRunGit(args, cwd = process.cwd()) {
+  return execFileAsync('git', args, {
+    cwd,
+    timeout: 25000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+  }).then(r => String(r.stdout || '').trim());
+}
+
+function defaultRunNpm(args, cwd = process.cwd()) {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  return execFileAsync(npmCmd, args, {
+    cwd,
+    timeout: 120000,
+    shell: process.platform === 'win32'
+  }).then(r => String(r.stdout || '').trim());
+}
+
+function readLocalOtaManifest(otaDir = OTA_DIR) {
+  try {
+    const manifestPath = path.join(otaDir, 'manifest.json');
+    const fwPath = path.join(otaDir, 'firmware.bin');
+    const manifest = fs.existsSync(manifestPath)
+      ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      : null;
+    const sizeBytes = fs.existsSync(fwPath) ? fs.statSync(fwPath).size : 0;
+    return {
+      version: manifest?.version || null,
+      md5: manifest?.md5 || null,
+      size_bytes: sizeBytes,
+      is_real_binary: sizeBytes > 10000,
+      published_at: manifest?.published_at || manifest?.release_date || null,
+      release_notes: manifest?.release_notes || ''
+    };
+  } catch {
+    return { version: null, md5: null, size_bytes: 0, is_real_binary: false, published_at: null, release_notes: '' };
+  }
+}
+
+export async function getUpdaterSettings(dbPool = pool) {
+  try {
+    const [[row]] = await dbPool.query(
+      'SELECT auto_update_web, auto_update_pods, update_check_minutes FROM pod_config WHERE id = 1'
+    );
+    return {
+      auto_update_web: Boolean(Number(row?.auto_update_web ?? 0)),
+      auto_update_pods: Boolean(Number(row?.auto_update_pods ?? 0)),
+      update_check_minutes: Math.max(5, Math.min(1440, Number(row?.update_check_minutes ?? 30) || 30))
+    };
+  } catch {
+    return { auto_update_web: false, auto_update_pods: false, update_check_minutes: 30 };
+  }
+}
+
+let cachedStatus = null;
+let updateInProgress = false;
+
+function githubHeaders() {
+  const headers = {
+    'Accept': 'application/vnd.github+json',
+    'User-Agent': 'SpoolSync-Updater/1.0'
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return headers;
+}
+
+/**
+ * Checks GitHub for both newer SpoolSync web commits on origin/main and newer
+ * compiled ESP32-C3 firmware releases.
+ */
+export async function checkForUpdates({
+  repo = DEFAULT_GITHUB_REPO,
+  cwd = process.cwd(),
+  otaDir = OTA_DIR,
+  fetchImpl = globalThis.fetch,
+  runGit = defaultRunGit,
+  skipFetch = false
+} = {}) {
+  const settings = await getUpdaterSettings();
+  const checkedAt = new Date().toISOString();
+
+  // 1. Check Web App (Git origin/main)
+  const web = {
+    repo,
+    branch: null,
+    local_commit: null,
+    remote_commit: null,
+    behind_count: 0,
+    dirty: false,
+    update_available: false,
+    can_auto_apply: false,
+    commits: [],
+    error: null
+  };
+  try {
+    if (!skipFetch) {
+      await runGit(['fetch', 'origin', 'main', '--quiet'], cwd);
+    }
+    web.branch = await runGit(['branch', '--show-current'], cwd);
+    web.local_commit = await runGit(['rev-parse', '--short', 'HEAD'], cwd);
+    web.remote_commit = await runGit(['rev-parse', '--short', 'origin/main'], cwd);
+    const behindStr = await runGit(['rev-list', '--count', 'HEAD..origin/main'], cwd);
+    web.behind_count = Math.max(0, parseInt(behindStr, 10) || 0);
+    const dirtyOut = await runGit(['status', '--porcelain', '--untracked-files=no'], cwd);
+    web.dirty = dirtyOut.length > 0;
+    web.update_available = web.behind_count > 0;
+    web.can_auto_apply = web.update_available && !web.dirty && web.branch === 'main';
+    if (web.behind_count > 0) {
+      const logOut = await runGit(['log', 'HEAD..origin/main', '--pretty=format:%h|%s|%cr', '-n', '8'], cwd);
+      web.commits = logOut ? logOut.split('\n').filter(Boolean).map(line => {
+        const [hash, subject, when] = line.split('|');
+        return { hash, subject, when };
+      }) : [];
+    }
+  } catch (e) {
+    web.error = e.message;
+  }
+
+  // 2. Check ESP32-C3 Firmware Release on GitHub + compare with local /ota & connected pods
+  const localOta = readLocalOtaManifest(otaDir);
+  const firmware = {
+    local_version: localOta.version,
+    local_is_real_binary: localOta.is_real_binary,
+    local_size_bytes: localOta.size_bytes,
+    remote_version: null,
+    remote_tag: null,
+    remote_published_at: null,
+    remote_notes: '',
+    remote_bin_url: null,
+    remote_manifest_url: null,
+    release_update_available: false,
+    pods_needing_update: 0,
+    outdated_pods: [],
+    error: null
+  };
+
+  try {
+    const r = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: githubHeaders(),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (r.status === 404) {
+      firmware.error = null; // No releases published yet
+    } else if (!r.ok) {
+      firmware.error = `GitHub Releases HTTP ${r.status}`;
+    } else {
+      const rel = await r.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const binAsset = assets.find(a => a.name === 'firmware.bin');
+      const manAsset = assets.find(a => a.name === 'manifest.json');
+      const tagVer = String(rel.tag_name || '').replace(/^(fw-)?v/i, '').trim() || null;
+      firmware.remote_tag = rel.tag_name || null;
+      firmware.remote_version = tagVer;
+      firmware.remote_published_at = rel.published_at || null;
+      firmware.remote_notes = rel.body || '';
+      firmware.remote_bin_url = binAsset?.browser_download_url || null;
+      firmware.remote_manifest_url = manAsset?.browser_download_url || null;
+      if (firmware.remote_bin_url && firmware.remote_version) {
+        const newerThanLocal = !localOta.is_real_binary
+          || !localOta.version
+          || compareVersions(firmware.remote_version, localOta.version) > 0;
+        firmware.release_update_available = newerThanLocal;
+      }
+    }
+  } catch (e) {
+    firmware.error = e.message;
+  }
+
+  // Count connected pods running an older firmware than target version
+  const targetFwVer = (firmware.remote_bin_url && firmware.remote_version && (!localOta.version || compareVersions(firmware.remote_version, localOta.version) >= 0))
+    ? firmware.remote_version
+    : (localOta.is_real_binary ? localOta.version : null);
+  try {
+    const [podRows] = await pool.query('SELECT pod_id, bay_name, firmware_version, pending_ota_version FROM pods ORDER BY pod_id');
+    if (targetFwVer) {
+      firmware.outdated_pods = podRows
+        .filter(p => !p.firmware_version || compareVersions(targetFwVer, p.firmware_version) > 0)
+        .map(p => ({
+          pod_id: p.pod_id,
+          bay_name: p.bay_name,
+          current_version: p.firmware_version || 'unknown',
+          target_version: targetFwVer,
+          pending_ota_version: p.pending_ota_version || null
+        }));
+      firmware.pods_needing_update = firmware.outdated_pods.length;
+    }
+  } catch { /* ignore */ }
+
+  cachedStatus = {
+    checked_at: checkedAt,
+    updating: updateInProgress,
+    settings,
+    web,
+    firmware
+  };
+  return cachedStatus;
+}
+
+/**
+ * Downloads the latest GitHub Release firmware.bin + manifest.json into local /ota,
+ * verifies MD5 integrity, and optionally queues pending_ota_version rollout for outdated pods.
+ */
+export async function syncFirmwareFromRelease({
+  rollout = true,
+  repo = DEFAULT_GITHUB_REPO,
+  otaDir = OTA_DIR,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  ensureOtaDirectory();
+  const status = await checkForUpdates({ repo, otaDir, fetchImpl, skipFetch: true });
+  const fw = status.firmware;
+  if (!fw.remote_bin_url || !fw.remote_version) {
+    throw httpError(404, 'No compiled ESP32-C3 firmware release found on GitHub yet. Merge a PR to main so GitHub Actions builds firmware.bin.');
+  }
+
+  let remoteManifest = null;
+  if (fw.remote_manifest_url) {
+    const mr = await fetchImpl(fw.remote_manifest_url, { headers: githubHeaders(), signal: AbortSignal.timeout(15000) });
+    if (mr.ok) {
+      remoteManifest = await mr.json().catch(() => null);
+    }
+  }
+
+  const br = await fetchImpl(fw.remote_bin_url, { headers: githubHeaders(), signal: AbortSignal.timeout(30000) });
+  if (!br.ok) throw httpError(502, `Failed to download firmware.bin from GitHub (HTTP ${br.status})`);
+  const binBuf = Buffer.from(await br.arrayBuffer());
+  if (binBuf.length < 10000) {
+    throw httpError(502, `Downloaded firmware.bin is unexpectedly small (${binBuf.length} bytes) — aborting OTA update.`);
+  }
+  const actualMd5 = crypto.createHash('md5').update(binBuf).digest('hex');
+  if (remoteManifest?.md5 && remoteManifest.md5.toLowerCase() !== actualMd5.toLowerCase()) {
+    throw httpError(502, `firmware.bin MD5 mismatch (expected ${remoteManifest.md5}, got ${actualMd5})`);
+  }
+
+  const finalVersion = remoteManifest?.version || fw.remote_version;
+  const finalManifest = {
+    version: finalVersion,
+    target_hardware: 'esp32-c3',
+    filename: 'firmware.bin',
+    firmware_file: 'firmware.bin',
+    md5: actualMd5,
+    size_bytes: binBuf.length,
+    release_notes: remoteManifest?.release_notes || fw.remote_notes || `GitHub Release ${fw.remote_tag}`,
+    published_at: remoteManifest?.published_at || fw.remote_published_at || new Date().toISOString()
+  };
+
+  const tmpBin = path.join(otaDir, 'firmware.bin.tmp');
+  const tmpMan = path.join(otaDir, 'manifest.json.tmp');
+  await fs.promises.writeFile(tmpBin, binBuf);
+  await fs.promises.writeFile(tmpMan, JSON.stringify(finalManifest, null, 2), 'utf8');
+  await fs.promises.rename(tmpBin, path.join(otaDir, 'firmware.bin'));
+  await fs.promises.rename(tmpMan, path.join(otaDir, 'manifest.json'));
+
+  let queuedPods = 0;
+  let nextSeq = 1;
+  if (rollout) {
+    const [[cur]] = await pool.query('SELECT cfg_seq FROM pod_config WHERE id = 1').catch(() => [[null]]);
+    nextSeq = (cur?.cfg_seq || 1) + 1;
+    await pool.query('UPDATE pod_config SET cfg_seq = ? WHERE id = 1', [nextSeq]);
+    const [pods] = await pool.query('SELECT pod_id, firmware_version FROM pods');
+    for (const p of pods) {
+      if (!p.firmware_version || compareVersions(finalVersion, p.firmware_version) > 0) {
+        await pool.query('UPDATE pods SET pending_ota_version = ?, cfg_seq = ? WHERE pod_id = ?', [finalVersion, nextSeq, p.pod_id]);
+        queuedPods++;
+      }
+    }
+  }
+
+  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods });
+  await checkForUpdates({ repo, otaDir, fetchImpl, skipFetch: true });
+  return {
+    ok: true,
+    version: finalVersion,
+    size_bytes: binBuf.length,
+    md5: actualMd5,
+    cfg_seq: nextSeq,
+    queued_pods: queuedPods
+  };
+}
+
+/**
+ * Pulls latest origin/main cleanly via fast-forward, runs npm install if package files changed,
+ * and triggers a graceful exit so NSSM Windows Service restarts Node.js on the new code.
+ */
+export async function applyWebUpdate({
+  cwd = process.cwd(),
+  runGit = defaultRunGit,
+  runNpm = defaultRunNpm,
+  exitFn = code => setTimeout(() => process.exit(code), 900)
+} = {}) {
+  if (updateInProgress) throw httpError(409, 'An update is already in progress');
+  updateInProgress = true;
+  try {
+    await runGit(['fetch', 'origin', 'main', '--quiet'], cwd);
+    const branch = await runGit(['branch', '--show-current'], cwd);
+    if (branch !== 'main') {
+      throw httpError(409, `Cannot auto-update while checked out on branch "${branch}". Switch to "main" first.`);
+    }
+    const dirtyOut = await runGit(['status', '--porcelain', '--untracked-files=no'], cwd);
+    if (dirtyOut.length > 0) {
+      throw httpError(409, 'Local tracked files have uncommitted edits. Commit or stash changes before applying web update.');
+    }
+    const beforeSha = await runGit(['rev-parse', '--short', 'HEAD'], cwd);
+    const behind = parseInt(await runGit(['rev-list', '--count', 'HEAD..origin/main'], cwd), 10) || 0;
+    if (behind === 0) {
+      updateInProgress = false;
+      return { ok: true, updated: false, message: 'Already up to date on main.', commit: beforeSha };
+    }
+
+    const diffFiles = await runGit(['diff', '--name-only', 'HEAD..origin/main'], cwd);
+    const needsNpmInstall = /\bpackage(-lock)?\.json\b/.test(diffFiles);
+
+    await runGit(['pull', '--ff-only', 'origin', 'main'], cwd);
+    const afterSha = await runGit(['rev-parse', '--short', 'HEAD'], cwd);
+
+    if (needsNpmInstall) {
+      await runNpm(['install', '--omit=dev'], cwd);
+    }
+
+    writeLogEntry({ level: 'info', event: 'web_update_applied', from_commit: beforeSha, to_commit: afterSha, npm_install: needsNpmInstall });
+    if (typeof exitFn === 'function') exitFn(0);
+    return {
+      ok: true,
+      updated: true,
+      from_commit: beforeSha,
+      to_commit: afterSha,
+      npm_install: needsNpmInstall,
+      restarting: true
+    };
+  } catch (e) {
+    updateInProgress = false;
+    throw e;
+  }
+}
+
+async function runScheduledCheckAndAutoApply() {
+  try {
+    const status = await checkForUpdates();
+    if (status.settings.auto_update_pods && status.firmware.release_update_available) {
+      console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing pod rollout...`);
+      await syncFirmwareFromRelease({ rollout: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+    }
+    if (status.settings.auto_update_web && status.web.can_auto_apply) {
+      console.log(`[updater] Auto-applying SpoolSync web update (${status.web.local_commit} -> ${status.web.remote_commit})...`);
+      await applyWebUpdate().catch(e => console.error('[updater] Auto web update failed:', e.message));
+    }
+  } catch (e) {
+    console.error('[updater] Background update check error:', e.message);
+  }
+}
+
+let watcherTimer = null;
+export function startBackgroundUpdateWatcher() {
+  if (watcherTimer) return;
+  // Initial non-blocking check 20s after boot, then periodic checks
+  setTimeout(() => {
+    runScheduledCheckAndAutoApply();
+  }, 20000).unref();
+  watcherTimer = setInterval(async () => {
+    const cfg = await getUpdaterSettings();
+    const lastMs = cachedStatus?.checked_at ? Date.parse(cachedStatus.checked_at) : 0;
+    if (Date.now() - lastMs >= cfg.update_check_minutes * 60000) {
+      await runScheduledCheckAndAutoApply();
+    }
+  }, 60000);
+  watcherTimer.unref();
+}
+
+// ---- Express Routes ----
+
+router.get('/api/updater/status', wrap(async (req, res) => {
+  if (!cachedStatus) {
+    // Fast initial response without blocking on network fetch
+    const settings = await getUpdaterSettings();
+    const localOta = readLocalOtaManifest();
+    return res.json({
+      checked_at: null,
+      updating: updateInProgress,
+      settings,
+      web: { repo: DEFAULT_GITHUB_REPO, update_available: false, behind_count: 0, commits: [] },
+      firmware: { local_version: localOta.version, local_is_real_binary: localOta.is_real_binary, release_update_available: false, pods_needing_update: 0, outdated_pods: [] }
+    });
+  }
+  const settings = await getUpdaterSettings();
+  res.json({ ...cachedStatus, updating: updateInProgress, settings });
+}));
+
+router.post('/api/updater/check', wrap(async (req, res) => {
+  const status = await checkForUpdates();
+  res.json(status);
+}));
+
+router.post('/api/updater/settings', wrap(async (req, res) => {
+  const { auto_update_web, auto_update_pods, update_check_minutes } = req.body || {};
+  const cols = [];
+  const params = [];
+  if (auto_update_web !== undefined) {
+    cols.push('auto_update_web = ?');
+    params.push(auto_update_web ? 1 : 0);
+  }
+  if (auto_update_pods !== undefined) {
+    cols.push('auto_update_pods = ?');
+    params.push(auto_update_pods ? 1 : 0);
+  }
+  if (update_check_minutes !== undefined) {
+    const mins = Math.max(5, Math.min(1440, Math.round(Number(update_check_minutes) || 30)));
+    cols.push('update_check_minutes = ?');
+    params.push(mins);
+  }
+  if (cols.length) {
+    await pool.query('INSERT IGNORE INTO pod_config (id, target_tag_url, cfg_seq) VALUES (1, NULL, 1)');
+    await pool.query(`UPDATE pod_config SET ${cols.join(', ')} WHERE id = 1`, params);
+  }
+  const settings = await getUpdaterSettings();
+  if (cachedStatus) cachedStatus.settings = settings;
+  res.json({ ok: true, settings });
+}));
+
+router.post('/api/updater/apply-web', wrap(async (req, res) => {
+  const result = await applyWebUpdate();
+  res.json(result);
+}));
+
+router.post('/api/updater/sync-firmware', wrap(async (req, res) => {
+  const rollout = req.body?.rollout !== false;
+  const result = await syncFirmwareFromRelease({ rollout });
+  res.json(result);
+}));
