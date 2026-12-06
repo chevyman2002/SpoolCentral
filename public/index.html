@@ -357,8 +357,35 @@ async function viewDash() {
     </div>` : ''}
   </div>` : '';
 
+  const recUpd = updStatus?.recent_update || null;
+  const recentUpdateBanner = (recUpd && (recUpd.web || recUpd.firmware)) ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.13);flex-direction:column;align-items:stretch;gap:8px">
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <b>🎉 SpoolSync Updated${(recUpd.web?.automatic || recUpd.firmware?.automatic) ? ' Automatically' : ''}</b>
+        <span class="mute"> · ${recUpd.updated_at ? ago(recUpd.updated_at) : 'recently'}</span>
+      </div>
+      <button type="button" class="s btn-sm" id="dashDismissUpdNotice" title="Dismiss this update notification">✕ Dismiss</button>
+    </div>
+    ${recUpd.web ? `<div style="padding-top:6px;border-top:1px solid var(--line)">
+      <div class="row" style="flex-wrap:wrap;gap:6px">
+        <div><b>Web App:</b> Updated <code>${esc(recUpd.web.from_commit || 'prev')}</code> → <code>${esc(recUpd.web.to_commit || 'latest')}</code>${recUpd.web.commit_count ? ` (${recUpd.web.commit_count} commit${recUpd.web.commit_count > 1 ? 's' : ''})` : ''}</div>
+        ${recUpd.web.github_url ? `<a class="lnk" href="${esc(recUpd.web.github_url)}" target="_blank" rel="noopener">View Full Changes on GitHub ↗</a>` : ''}
+      </div>
+      ${Array.isArray(recUpd.web.changes) && recUpd.web.changes.length ? `<ul style="margin:6px 0 0 18px;padding:0;font-size:.86rem">${recUpd.web.changes.slice(0, 5).map(c =>
+        `<li>${c.hash ? `<code>${esc(c.hash)}</code> ` : ''}${esc(c.subject || '')}</li>`
+      ).join('')}</ul>` : ''}
+    </div>` : ''}
+    ${recUpd.firmware ? `<div class="row" style="flex-wrap:wrap;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
+      <div>
+        <b>ESP32-C3 Pod Firmware v${esc(recUpd.firmware.version)}</b> synced to local <code>/ota</code>${recUpd.firmware.queued_pods != null ? ` · ${recUpd.firmware.queued_pods} pod(s) queued for LAN OTA` : ''}
+        ${recUpd.firmware.summary ? `<div class="mute" style="font-size:.84rem;margin-top:2px">${esc(recUpd.firmware.summary)}</div>` : ''}
+      </div>
+      ${recUpd.firmware.github_url ? `<a class="lnk" href="${esc(recUpd.firmware.github_url)}" target="_blank" rel="noopener">View Release Notes on GitHub ↗</a>` : ''}
+    </div>` : ''}
+  </div>` : '';
+
   const unassigned = lastDashPods.filter(p => p.current_nfc_uid && !p.spool_id);
-  const banner = updateBanner + offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
+  const banner = recentUpdateBanner + updateBanner + offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
     <div>
       <b>⚠️ Unassigned NFC Tag Detected:</b> ${esc(unassigned.map(p => `${p.bay_name} (${p.current_nfc_uid})`).join(', '))}
       <div class="mute">NTAG215 tag placed on drybox scale. Link to an existing or new spool to enable live tracking.</div>
@@ -771,6 +798,11 @@ async function viewDash() {
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
   $('#dashSyncFwUpd')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), true));
   $('#dashPushLocalFw')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), false));
+  $('#dashDismissUpdNotice')?.addEventListener('click', async e => {
+    e.currentTarget.disabled = true;
+    try { await api('/api/updater/dismiss-notice', 'POST'); await viewDash(); }
+    catch (err) { alert(err.message); e.currentTarget.disabled = false; }
+  });
 
   // Bind Fleet OTA Upload & Rollout controls
   const btnOtaUpload = $('#otaUploadBtn');
