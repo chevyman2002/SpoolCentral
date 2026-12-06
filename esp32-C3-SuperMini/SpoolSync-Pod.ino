@@ -1,8 +1,8 @@
 // ============================================================================
-// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.3 LOCAL LAN PULL OTA)
+// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.4 OLED FW VERSION)
 // Single Binary for Master Bridge + Slave Pods | ESP-NOW + SpoolSync HTTP
 // ============================================================================
-#define FW_VERSION "8.3"
+#define FW_VERSION "8.4"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -713,11 +713,20 @@ void renderOled() {
   } else if (missingTag && showNetPage) {
     display.print("! NO TAG - IDENTIFY");
   } else if (showNetPage) {
+    display.setTextWrap(false);
     if (cfg.isMaster && WiFi.status() == WL_CONNECTED) {
-      display.printf("IP:%s", WiFi.localIP().toString().c_str());
+      display.print(WiFi.localIP().toString());
     } else {
       display.printf("CH:%d %s", cfg.wifiChannel, cfg.isMaster ? "NO-WIFI" : "ESPNOW");
     }
+    // Right-aligned firmware version in bottom-right corner (e.g. "v8.4")
+    char fwTag[12];
+    snprintf(fwTag, sizeof(fwTag), "v%s", FW_VERSION);
+    int fwX = 128 - ((int)strlen(fwTag) * 6);
+    if (fwX < 92) fwX = 92;
+    display.setCursor(fwX, 48);
+    display.print(fwTag);
+    display.setTextWrap(true);
   } else if (hasServerNet && strlen(serverSpoolLabel) > 0 && !linkLost) {
     display.printf("%.14s %3.0f%%", serverSpoolLabel, serverPct);
   } else {
