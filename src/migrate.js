@@ -556,6 +556,15 @@ export async function migrateRfidAndManualTracking() {
   );
 }
 
+/**
+ * Additive migration for automatic/confirmable web app & ESP32 OTA update settings.
+ */
+export async function migrateUpdaterSettings() {
+  await addColumn('pod_config', 'auto_update_web', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await addColumn('pod_config', 'auto_update_pods', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await addColumn('pod_config', 'update_check_minutes', 'INT NOT NULL DEFAULT 30');
+}
+
 export async function migrate() {
   await pool.query(`CREATE TABLE IF NOT EXISTS filament_types (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -615,6 +624,7 @@ export async function migrate() {
   await migrateTelemetryRefinement();
   await migrateProductionFeatures();
   await migrateRfidAndManualTracking();
+  await migrateUpdaterSettings();
   // Older builds named spools opened from stock like FIL-1001.1; give them standard SPOOL-#### codes.
   const [old] = await pool.query("SELECT id FROM spools WHERE qr_code_id REGEXP '^FIL-[0-9]+[.][0-9]+$' ORDER BY id");
   for (const { id } of old) {

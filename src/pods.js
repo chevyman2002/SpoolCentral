@@ -1185,7 +1185,7 @@ async function _processPodTelemetryOnce(connOrPool, body) {
     // Fetch the stored pod config sequence, linked printer slot, & thermal drift coefficient
     const [[podRow]] = await conn.query(
       `SELECT p.cfg_seq, p.bay_name, p.low_weight_alert_g, p.grams_per_deg_c,
-              p.max_rh_threshold, p.desiccant_last_recharged_at,
+              p.max_rh_threshold, p.desiccant_last_recharged_at, p.pending_ota_version,
               pr.name AS linked_printer_name, ps.slot_number AS linked_slot_number
        FROM pods p
        LEFT JOIN printer_slots ps ON ps.assigned_pod_id = p.pod_id
@@ -1274,6 +1274,9 @@ async function _processPodTelemetryOnce(connOrPool, body) {
       spool_identified: Boolean(matchedSpool),
       spool_label: matchedSpool ? `${matchedSpool.material || ''} ${matchedSpool.color_name || ''}`.trim().slice(0, 22) : '',
       remaining_meters: (matchedSpool && !swapPending) ? computeRemainingMeters(storedNet, matchedSpool.material) : null,
+      ota_update: Boolean(podRow?.pending_ota_version && podRow.pending_ota_version !== fwVersion),
+      ota_version: podRow?.pending_ota_version || null,
+      ota_url: '/ota/firmware.bin',
       bay_name: podRow?.bay_name || customBayName || podId,
       linked_printer_name: podRow?.linked_printer_name || '',
       linked_slot_number: podRow?.linked_slot_number != null ? Number(podRow.linked_slot_number) : null,
@@ -1357,6 +1360,9 @@ const handleTelemetryRequest = wrap(async (req, res) => {
         spool_identified: Boolean(r.spool_identified),
         spool_label: r.spool_label || '',
         remaining_meters: r.remaining_meters,
+        ota_update: Boolean(r.ota_update),
+        ota_version: r.ota_version || null,
+        ota_url: r.ota_update ? (r.ota_url || '/ota/firmware.bin') : null,
         ...formatTelemetryResponse(r)
       });
     }

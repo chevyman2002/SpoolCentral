@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import express from 'express';
+import { createServer } from 'node:http';
+import {
+  compareVersions,
+  checkForUpdates,
+  syncFirmwareFromRelease,
+  applyWebUpdate,
+  router as updaterRouter
+} from '../src/updater.js';
+import { migrateUpdaterSettings } from '../src/migrate.js';
+import { pool } from '../src/db.js';
+
+test('compareVersions compares dotted and prefixed firmware versions accurately', () => {
+  assert.ok(compareVersions('8.3', '8.2') > 0);
+  assert.ok(compareVersions('1.10.0', '1.9.9') > 0);
+  assert.equal(compareVersions('fw-v8.3', '8.3.0'), 0);
+  assert.ok(compareVersions('8.1', '8.2') < 0);
+});
+
+test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUpdate, and settings route', async () => {
+  await migrateUpdaterSettings();
+  const tmpOta = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolsync-ota-upd-'));
+  const fakeBin = Buffer.alloc(16384, 0x5A);
+  const fakeMd5 = crypto.createHash('md5').update(fakeBin).digest('hex');
+  const testPod = 'pod-upd-test-01';
+
+  const mockGit = async args => {
+    const cmd = args.join(' ');
+    if (cmd.startsWith('fetch')) return '';
+    if (cmd === 'branch --show-current') return 'main';
+    if (cmd === 'rev-parse --short HEAD') return 'aaa1111';
+    if (cmd === 'rev-parse --short origin/main') return 'bbb2222';
+    if (cmd === 'rev-list --count HEAD..origin/main') return '2';
+    if (cmd.startsWith('status --porcelain')) return '';
+    if (cmd.startsWith('log HEAD..origin/main')) return 'bbb2222|Add OTA pull|2 minutes ago';
+    if (cmd.startsWith('diff --name-only')) return 'package.json\nsrc/server.js';
+    if (cmd.startsWith('pull --ff-only')) return 'Fast-forward';
+    return '';
+  };
+
+  const mockFetch = async url => {
+    if (url.includes('/releases/latest')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'fw-v9.9',
+          published_at: '2026-12-06T18:00:00Z',
+          body: 'Test automated firmware release',
+          assets: [
+            { name: 'firmware.bin', browser_download_url: 'https://example.test/firmware.bin' },
+            { name: 'manifest.json', browser_download_url: 'https://example.test/manifest.json' }
+          ]
+        })
+      };
+    }
+    if (url.endsWith('/manifest.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ version: '9.9', md5: fakeMd5, size_bytes: fakeBin.length })
+      };
+    }
+    if (url.endsWith('/firmware.bin')) {
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => fakeBin.buffer.slice(fakeBin.byteOffset, fakeBin.byteOffset + fakeBin.byteLength)
+      };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const [[origCfg]] = await pool.query('SELECT auto_update_web, auto_update_pods, update_check_minutes, cfg_seq FROM pod_config WHERE id = 1');
+
+  try {
+    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPod]);
+    await pool.query(
+      "INSERT INTO pods (pod_id, bay_name, firmware_version, status) VALUES (?, 'Updater Test Pod', '8.2', 'idle')",
+      [testPod]
+    );
+
+    // 1. Detect web & firmware updates
+    const st = await checkForUpdates({ otaDir: tmpOta, fetchImpl: mockFetch, runGit: mockGit });
+    assert.equal(st.web.update_available, true);
+    assert.equal(st.web.behind_count, 2);
+    assert.equal(st.web.can_auto_apply, true);
+    assert.equal(st.firmware.remote_version, '9.9');
+    assert.equal(st.firmware.release_update_available, true);
+    assert.ok(st.firmware.outdated_pods.some(p => p.pod_id === testPod));
+
+    // 2. Sync firmware from release -> verifies MD5, writes to tmpOta, queues pod
+    const syncRes = await syncFirmwareFromRelease({ rollout: true, otaDir: tmpOta, fetchImpl: mockFetch });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.version, '9.9');
+    assert.equal(syncRes.md5, fakeMd5);
+    assert.equal(syncRes.size_bytes, fakeBin.length);
+    assert.ok(fs.existsSync(path.join(tmpOta, 'firmware.bin')));
+    const [[podAfter]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
+    assert.equal(podAfter.pending_ota_version, '9.9');
+
+    // 3. Apply web update (fast-forward + npm install + exit callback)
+    let npmCalled = false;
+    let exitCode = null;
+    const webRes = await applyWebUpdate({
+      runGit: mockGit,
+      runNpm: async () => { npmCalled = true; return ''; },
+      exitFn: code => { exitCode = code; }
+    });
+    assert.equal(webRes.ok, true);
+    assert.equal(webRes.updated, true);
+    assert.equal(npmCalled, true);
+    assert.equal(exitCode, 0);
+
+    // 4. Settings route toggles auto_update_web & auto_update_pods cleanly
+    const app = express();
+    app.use(express.json());
+    app.use(updaterRouter);
+    const srv = createServer(app);
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const rSet = await fetch(`${base}/api/updater/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_update_web: true, auto_update_pods: true, update_check_minutes: 15 })
+      });
+      assert.equal(rSet.status, 200);
+      const jSet = await rSet.json();
+      assert.equal(jSet.settings.auto_update_web, true);
+      assert.equal(jSet.settings.auto_update_pods, true);
+      assert.equal(jSet.settings.update_check_minutes, 15);
+    } finally {
+      srv.closeAllConnections();
+      await new Promise(r => srv.close(r));
+    }
+  } finally {
+    await pool.query(
+      'UPDATE pod_config SET auto_update_web = ?, auto_update_pods = ?, update_check_minutes = ?, cfg_seq = ? WHERE id = 1',
+      [origCfg?.auto_update_web ?? 0, origCfg?.auto_update_pods ?? 0, origCfg?.update_check_minutes ?? 30, origCfg?.cfg_seq ?? 1]
+    );
+    await pool.query('UPDATE pods SET pending_ota_version = NULL WHERE pending_ota_version = ?', ['9.9']);
+    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPod]);
+    fs.rmSync(tmpOta, { recursive: true, force: true });
+  }
+});
+
+test.after(async () => {
+  await pool.end();
+});

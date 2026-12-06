@@ -1,0 +1,104 @@
+name: Build & Release SpoolSync Firmware
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-web:
+    name: Verify Node.js & UI Syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Check JS & Frontend Syntax
+        run: |
+          node --check src/server.js
+          node -e "const fs=require('fs'); const html=fs.readFileSync('public/index.html','utf8'); new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]); console.log('Frontend JS OK');"
+
+  build-firmware:
+    name: Compile ESP32-C3 Pod Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core & Libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "Adafruit GFX Library" "Adafruit SSD1306" "Adafruit AHTX0" "Adafruit PN532" "HX711 Arduino Library" "ArduinoJson"
+
+      - name: Compile SpoolSync-Pod.ino for ESP32-C3
+        id: compile
+        run: |
+          mkdir -p /tmp/SpoolSync-Pod /tmp/ota-out
+          cp esp32-C3-SuperMini/SpoolSync-Pod.ino /tmp/SpoolSync-Pod/SpoolSync-Pod.ino
+          FW_VER=$(grep -E '^#define\s+FW_VERSION\s+"' esp32-C3-SuperMini/SpoolSync-Pod.ino | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
+          echo "fw_version=${FW_VER}" >> "$GITHUB_OUTPUT"
+          echo "Compiling SpoolSync-Pod v${FW_VER}..."
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc \
+            --output-dir /tmp/ota-out \
+            /tmp/SpoolSync-Pod
+          cp /tmp/ota-out/SpoolSync-Pod.ino.bin /tmp/ota-out/firmware.bin
+          MD5=$(md5sum /tmp/ota-out/firmware.bin | awk '{print $1}')
+          SIZE=$(stat -c%s /tmp/ota-out/firmware.bin)
+          echo "md5=${MD5}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          cat <<EOF > /tmp/ota-out/manifest.json
+          {
+            "version": "${FW_VER}",
+            "target_hardware": "esp32-c3",
+            "filename": "firmware.bin",
+            "md5": "${MD5}",
+            "size_bytes": ${SIZE},
+            "commit": "${GITHUB_SHA}",
+            "release_notes": "Automated GitHub build from commit ${GITHUB_SHA::7}",
+            "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cat /tmp/ota-out/manifest.json
+
+      - name: Upload Compiled Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: spoolsync-esp32c3-v${{ steps.compile.outputs.fw_version }}
+          path: |
+            /tmp/ota-out/firmware.bin
+            /tmp/ota-out/manifest.json
+
+      - name: Publish GitHub Firmware Release (on main)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="fw-v${{ steps.compile.outputs.fw_version }}"
+          NOTES="Automated ESP32-C3 Smart Drybox Pod firmware build **v${{ steps.compile.outputs.fw_version }}** from commit \`${GITHUB_SHA::7}\`.
+
+          - **Binary:** \`firmware.bin\` (${{ steps.compile.outputs.size }} bytes)
+          - **MD5:** \`${{ steps.compile.outputs.md5 }}\`
+          - SpoolSync servers pull this release into local \`/ota\` and roll it out to ESP32-C3 pods over local LAN."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json --clobber
+            gh release edit "$TAG" --title "SpoolSync Pod Firmware v${{ steps.compile.outputs.fw_version }}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json \
+              --title "SpoolSync Pod Firmware v${{ steps.compile.outputs.fw_version }}" \
+              --notes "$NOTES" \
+              --latest
+          fi

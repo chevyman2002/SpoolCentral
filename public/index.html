@@ -164,14 +164,72 @@ setInterval(() => {
 }, 5000);
 
 // ---------- Dashboard ----------
-async function viewDash() {
-  let d, podCfg, otaInfo, discovered;
+async function triggerWebUpdate(btn, msgEl) {
+  if (!confirm('Pull latest SpoolSync code from GitHub main and restart the SpoolSync service now?')) return;
+  const origTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Updating & restarting...'; }
+  if (msgEl) { msgEl.className = 'mute'; msgEl.textContent = 'Pulling latest commits from origin/main...'; }
   try {
-    [d, podCfg, otaInfo, discovered] = await Promise.all([
+    const r = await api('/api/updater/apply-web', 'POST');
+    if (!r.updated) {
+      if (msgEl) { msgEl.className = 'okmsg'; msgEl.textContent = r.message || 'Already up to date.'; }
+      if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+      return;
+    }
+    if (msgEl) { msgEl.className = 'okmsg'; msgEl.textContent = `Updated ${r.from_commit} → ${r.to_commit}! Service restarting — reconnecting automatically...`; }
+    // Poll until NSSM brings SpoolSync back up on the new code, then reload cleanly
+    let tries = 0;
+    const waitBack = setInterval(async () => {
+      tries++;
+      try {
+        const ping = await fetch('/api/pods/config', { cache: 'no-store' });
+        if (ping.ok) { clearInterval(waitBack); location.reload(); }
+      } catch { /* still restarting */ }
+      if (tries > 40) {
+        clearInterval(waitBack);
+        if (msgEl) { msgEl.className = 'err'; msgEl.textContent = 'Server is taking longer to come back — refresh manually or check Windows Service SpoolSync.'; }
+        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+      }
+    }, 1500);
+  } catch (e) {
+    if (msgEl) { msgEl.className = 'err'; msgEl.textContent = e.message; }
+    else alert(e.message);
+    if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+  }
+}
+
+async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true) {
+  const promptMsg = fromRelease
+    ? 'Download the latest compiled ESP32-C3 firmware from GitHub Release into /ota and push OTA updates to all outdated pods?'
+    : 'Queue local /ota/firmware.bin OTA update for all outdated ESP32-C3 pods?';
+  if (!confirm(promptMsg)) return;
+  const origTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing OTA...'; }
+  if (msgEl) { msgEl.className = 'mute'; msgEl.textContent = fromRelease ? 'Downloading firmware.bin & verifying MD5...' : 'Queuing pod OTA rollout...'; }
+  try {
+    const r = fromRelease
+      ? await api('/api/updater/sync-firmware', 'POST', { rollout: true })
+      : await api('/api/firmware/rollout', 'POST', { target: 'all' });
+    const text = `Firmware v${r.version} ready (${r.queued_pods ?? r.updated_pods ?? 0} pod(s) queued for local LAN OTA on next check-in).`;
+    if (msgEl) { msgEl.className = 'okmsg'; msgEl.textContent = text; }
+    else alert(text);
+    setTimeout(() => { if (tab === 'dash') viewDash(); else if (tab === 'settings') viewSettings(); }, 800);
+  } catch (e) {
+    if (msgEl) { msgEl.className = 'err'; msgEl.textContent = e.message; }
+    else alert(e.message);
+    if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+  }
+}
+
+async function viewDash() {
+  let d, podCfg, otaInfo, discovered, updStatus;
+  try {
+    [d, podCfg, otaInfo, discovered, updStatus] = await Promise.all([
       api('/api/dashboard'),
       api('/api/pods/config').catch(() => ({ cfg_seq: 1, target_tag_url: '' })),
       api('/api/firmware').catch(() => api('/api/ota/info').catch(() => ({ manifest: null, firmware_size_bytes: 0 }))),
       api('/api/pods/discovered').catch(() => []),
+      api('/api/updater/status').catch(() => null),
       loadTareProfiles(true)
     ]);
   } catch (e) { $('#dash').innerHTML = `<p class="err">Cannot reach server: ${esc(e.message)}</p>`; return; }
@@ -269,8 +327,38 @@ async function viewDash() {
     }).join('')}
   </div>` : '';
 
+  const webUpdAvail = Boolean(updStatus?.web?.update_available);
+  const fwReleaseAvail = Boolean(updStatus?.firmware?.release_update_available);
+  const fwLocalPodAvail = Boolean(updStatus?.firmware?.local_is_real_binary && (updStatus?.firmware?.pods_needing_update || 0) > 0);
+  const updateBanner = (webUpdAvail || fwReleaseAvail || fwLocalPodAvail) ? `<div class="alert-banner" style="border-color:var(--accent);background:rgba(11,110,95,0.13);flex-direction:column;align-items:stretch;gap:8px">
+    <div class="row" style="flex-wrap:wrap">
+      <b>⬆️ Updates Available</b>
+      <span id="dashUpdMsg" class="mute">Apply now or enable automatic updates in Settings.</span>
+    </div>
+    ${webUpdAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+      <div>
+        <b>SpoolSync Web App:</b> ${updStatus.web.behind_count} new commit(s) on <code>origin/main</code> (${esc(updStatus.web.local_commit)} → ${esc(updStatus.web.remote_commit)})
+        ${updStatus.web.commits?.[0] ? `<div class="mute">Latest: ${esc(updStatus.web.commits[0].subject)} (${esc(updStatus.web.commits[0].when)})</div>` : ''}
+      </div>
+      <button type="button" class="p btn-sm" id="dashApplyWebUpd">⬆️ Update &amp; Restart Web App</button>
+    </div>` : ''}
+    ${fwReleaseAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+      <div>
+        <b>ESP32-C3 Pod Firmware v${esc(updStatus.firmware.remote_version)}</b> ready on GitHub Releases
+        <div class="mute">Local /ota: ${updStatus.firmware.local_is_real_binary ? `v${esc(updStatus.firmware.local_version)}` : 'not synced yet'} · ${updStatus.firmware.pods_needing_update || 0} pod(s) eligible for LAN OTA</div>
+      </div>
+      <button type="button" class="p btn-sm" id="dashSyncFwUpd">⬆️ Download &amp; Push OTA to Pods</button>
+    </div>` : fwLocalPodAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+      <div>
+        <b>ESP32-C3 Pod OTA Ready (v${esc(updStatus.firmware.local_version)}):</b> ${updStatus.firmware.pods_needing_update} pod(s) running older firmware
+        <div class="mute">Pods will pull firmware locally from <code>/ota/firmware.bin</code> on next check-in.</div>
+      </div>
+      <button type="button" class="p btn-sm" id="dashPushLocalFw">⬆️ Push Local OTA to Pods</button>
+    </div>` : ''}
+  </div>` : '';
+
   const unassigned = lastDashPods.filter(p => p.current_nfc_uid && !p.spool_id);
-  const banner = offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
+  const banner = updateBanner + offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
     <div>
       <b>⚠️ Unassigned NFC Tag Detected:</b> ${esc(unassigned.map(p => `${p.bay_name} (${p.current_nfc_uid})`).join(', '))}
       <div class="mute">NTAG215 tag placed on drybox scale. Link to an existing or new spool to enable live tracking.</div>
@@ -680,6 +768,9 @@ async function viewDash() {
   $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Pods</h2>${zoneFilterBar}<div class="pods-grid">${podCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Pods">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${preflightCard}${podConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
+  $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
+  $('#dashSyncFwUpd')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), true));
+  $('#dashPushLocalFw')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), false));
 
   // Bind Fleet OTA Upload & Rollout controls
   const btnOtaUpload = $('#otaUploadBtn');
@@ -3110,12 +3201,14 @@ async function viewSquare() {
 
 // ---------- Printer & Webhook Settings ----------
 async function viewSettings() {
-  const [ps, webhooks, logData, podCfg] = await Promise.all([
+  const [ps, webhooks, logData, podCfg, updStatus] = await Promise.all([
     api('/api/printers'),
     api('/api/webhooks').catch(() => []),
     api('/api/logs?limit=100').catch(() => ({ entries: [], files: [], retention_days: 7, log_dir: 'logs' })),
-    api('/api/pods/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 }))
+    api('/api/pods/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
+    api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_pods: false, update_check_minutes: 30 }, web: {}, firmware: {} }))
   ]);
+  const updSet = updStatus?.settings || { auto_update_web: false, auto_update_pods: false, update_check_minutes: 30 };
   if (podCfg?.temp_unit === 'C' || podCfg?.temp_unit === 'F') tempUnit = podCfg.temp_unit;
   if (typeof podCfg?.rfid_enabled === 'boolean') rfidEnabled = podCfg.rfid_enabled;
   const renderLogRows = entries => entries.length
@@ -3162,6 +3255,46 @@ async function viewSettings() {
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <a class="s btn-sm" style="text-decoration:none;border:1px solid var(--accent);border-radius:7px" href="/api/backup/export">💾 Download Full Backup (.json)</a>
           <button type="button" class="p btn-sm" id="saveUnitsBtn">Save Pod &amp; Display Settings</button>
+        </div>
+      </div>
+    </div>
+    <div class="row"><h2>Automatic Software &amp; ESP32 OTA Updates</h2><span class="mute">GitHub <code>${esc(updStatus?.web?.repo || 'chevyman2002/SpoolSync')}</code> · checked ${updStatus?.checked_at ? ago(updStatus.checked_at) : 'not yet'}</span></div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="two">
+        <div>
+          <label>SpoolSync Web App Updates (<code>origin/main</code>)</label>
+          <select id="setAutoWeb">
+            <option value="false"${!updSet.auto_update_web ? ' selected' : ''}>Notify &amp; Confirm Button (Recommended)</option>
+            <option value="true"${updSet.auto_update_web ? ' selected' : ''}>Automatic (Pull &amp; Restart Service Automatically)</option>
+          </select>
+          <div class="mute" style="font-size:.78rem;margin-top:3px">
+            Current: <code>${esc(updStatus?.web?.branch || 'main')} @ ${esc(updStatus?.web?.local_commit || '—')}</code>
+            ${updStatus?.web?.update_available ? ` · <b style="color:var(--accent)">${updStatus.web.behind_count} update(s) available (${esc(updStatus.web.remote_commit)})</b>` : ' · Up to date'}
+          </div>
+        </div>
+        <div>
+          <label>ESP32-C3 Pod OTA Updates (GitHub Releases → Local <code>/ota</code>)</label>
+          <select id="setAutoPods">
+            <option value="false"${!updSet.auto_update_pods ? ' selected' : ''}>Notify &amp; Confirm Button (Recommended)</option>
+            <option value="true"${updSet.auto_update_pods ? ' selected' : ''}>Automatic (Download to /ota &amp; Roll Out Automatically)</option>
+          </select>
+          <div class="mute" style="font-size:.78rem;margin-top:3px">
+            Local /ota: <b>${updStatus?.firmware?.local_is_real_binary ? `v${esc(updStatus.firmware.local_version)}` : 'not synced'}</b>
+            ${updStatus?.firmware?.remote_version ? ` · GitHub Release: <b>v${esc(updStatus.firmware.remote_version)}</b>` : ' · No GitHub Release published yet'}
+          </div>
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <label style="margin:0">Check every (min)</label>
+          <input id="setUpdMins" type="number" min="5" max="1440" value="${Number(updSet.update_check_minutes || 30)}" style="width:82px;margin:0">
+          <span id="setUpdMsg" class="mute"></span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="s btn-sm" id="checkUpdatesNowBtn">🔍 Check Now</button>
+          ${updStatus?.web?.update_available ? `<button type="button" class="p btn-sm" id="setApplyWebBtn">⬆️ Update Web App</button>` : ''}
+          ${updStatus?.firmware?.release_update_available ? `<button type="button" class="p btn-sm" id="setSyncFwBtn">⬆️ Sync &amp; Push Pod OTA</button>` : ''}
+          <button type="button" class="p btn-sm" id="saveUpdSettingsBtn">Save Update Settings</button>
         </div>
       </div>
     </div>
@@ -3241,6 +3374,38 @@ async function viewSettings() {
       $('#setUnitMsg').textContent = e.message;
     }
   };
+  $('#saveUpdSettingsBtn').onclick = async () => {
+    try {
+      const res = await api('/api/updater/settings', 'POST', {
+        auto_update_web: $('#setAutoWeb').value === 'true',
+        auto_update_pods: $('#setAutoPods').value === 'true',
+        update_check_minutes: Number($('#setUpdMins').value || 30)
+      });
+      $('#setUpdMsg').className = 'okmsg';
+      $('#setUpdMsg').textContent = `Saved! Web: ${res.settings.auto_update_web ? 'Auto' : 'Confirm'} · Pods: ${res.settings.auto_update_pods ? 'Auto' : 'Confirm'} (every ${res.settings.update_check_minutes}m)`;
+    } catch (e) {
+      $('#setUpdMsg').className = 'err';
+      $('#setUpdMsg').textContent = e.message;
+    }
+  };
+  $('#checkUpdatesNowBtn').onclick = async e => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = 'Checking...';
+    $('#setUpdMsg').className = 'mute';
+    $('#setUpdMsg').textContent = 'Checking GitHub origin/main & Releases...';
+    try {
+      await api('/api/updater/check', 'POST');
+      await viewSettings();
+    } catch (err) {
+      $('#setUpdMsg').className = 'err';
+      $('#setUpdMsg').textContent = err.message;
+      b.disabled = false;
+      b.textContent = '🔍 Check Now';
+    }
+  };
+  $('#setApplyWebBtn')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#setUpdMsg')));
+  $('#setSyncFwBtn')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#setUpdMsg'), true));
   $('#addP').onclick = () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewSettings);
   const reloadLogs = async () => {
     const dt = $('#logDateSel')?.value || '';
