@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest a new feature, hardware integration, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the print-farm, drybox, or filament-tracking workflow you want to improve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How would you like this to work in the web UI or pod firmware?
+    validations:
+      required: true
