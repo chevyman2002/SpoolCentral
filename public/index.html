@@ -198,19 +198,21 @@ async function triggerWebUpdate(btn, msgEl) {
   }
 }
 
-async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true) {
-  const promptMsg = fromRelease
-    ? 'Download the latest compiled ESP32-C3 firmware from GitHub Release into /ota and push OTA updates to all outdated pods?'
-    : 'Queue local /ota/firmware.bin OTA update for all outdated ESP32-C3 pods?';
+async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true, tag = null) {
+  const promptMsg = tag
+    ? `Download ESP32-C3 firmware release ${tag} into local /ota and push it (upgrade or rollback) to all pods not currently on that version?`
+    : fromRelease
+      ? 'Download the latest compiled ESP32-C3 firmware from GitHub Release into /ota and push OTA updates to all outdated pods?'
+      : 'Queue local /ota/firmware.bin OTA update for all outdated ESP32-C3 pods?';
   if (!confirm(promptMsg)) return;
   const origTxt = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Syncing OTA...'; }
   if (msgEl) { msgEl.className = 'mute'; msgEl.textContent = fromRelease ? 'Downloading firmware.bin & verifying MD5...' : 'Queuing pod OTA rollout...'; }
   try {
     const r = fromRelease
-      ? await api('/api/updater/sync-firmware', 'POST', { rollout: true })
+      ? await api('/api/updater/sync-firmware', 'POST', { rollout: true, ...(tag ? { tag } : {}) })
       : await api('/api/firmware/rollout', 'POST', { target: 'all' });
-    const text = `Firmware v${r.version} ready (${r.queued_pods ?? r.updated_pods ?? 0} pod(s) queued for local LAN OTA on next check-in).`;
+    const text = `Firmware v${r.version}${r.rollback ? ' (rollback)' : ''} ready (${r.queued_pods ?? r.updated_pods ?? 0} pod(s) queued for local LAN OTA on next check-in).`;
     if (msgEl) { msgEl.className = 'okmsg'; msgEl.textContent = text; }
     else alert(text);
     setTimeout(() => { if (tab === 'dash') viewDash(); else if (tab === 'settings') viewSettings(); }, 800);
@@ -3301,8 +3303,9 @@ async function viewSettings() {
           </select>
           <div class="mute" style="font-size:.78rem;margin-top:3px">
             Current: <code>${esc(updStatus?.web?.branch || 'main')} @ ${esc(updStatus?.web?.local_commit || '—')}</code>
-            ${updStatus?.web?.update_available ? ` · <b style="color:var(--accent)">${updStatus.web.behind_count} update(s) available (${esc(updStatus.web.remote_commit)})</b>` : ' · Up to date'}
+            ${updStatus?.web?.update_available ? ` · <b style="color:var(--accent)">${updStatus.web.behind_count} update(s) available (${esc(updStatus.web.remote_commit)})</b>` : updStatus?.web?.error ? '' : ' · Up to date'}
           </div>
+          ${updStatus?.web?.error ? `<div class="err" style="font-size:.78rem;margin-top:3px">${esc(updStatus.web.error)}</div>` : ''}
         </div>
         <div>
           <label>ESP32-C3 Pod OTA Updates (GitHub Releases → Local <code>/ota</code>)</label>
@@ -3312,10 +3315,24 @@ async function viewSettings() {
           </select>
           <div class="mute" style="font-size:.78rem;margin-top:3px">
             Local /ota: <b>${updStatus?.firmware?.local_is_real_binary ? `v${esc(updStatus.firmware.local_version)}` : 'not synced'}</b>
-            ${updStatus?.firmware?.remote_version ? ` · GitHub Release: <b>v${esc(updStatus.firmware.remote_version)}</b>` : ' · No GitHub Release published yet'}
+            ${updStatus?.firmware?.remote_version ? ` · Latest Release: <b>v${esc(updStatus.firmware.remote_version)}</b>` : updStatus?.firmware?.error ? '' : ' · No GitHub Release published yet'}
           </div>
+          ${updStatus?.firmware?.error ? `<div class="err" style="font-size:.78rem;margin-top:3px">${esc(updStatus.firmware.error)}</div>` : ''}
         </div>
       </div>
+      ${(updStatus?.firmware?.available_releases || []).length ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+        <label>Install or Roll Back ESP32-C3 Pod Firmware Release</label>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <select id="setFwReleaseSel" style="flex:1;min-width:220px;margin:0">
+            ${(updStatus.firmware.available_releases || []).slice(0, 5).map((rel, idx) => {
+              const isLocal = updStatus.firmware.local_is_real_binary && updStatus.firmware.local_version === rel.version;
+              const dt = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '';
+              return `<option value="${esc(rel.tag)}">v${esc(rel.version)}${idx === 0 ? ' (Latest)' : ''}${isLocal ? ' — Currently in /ota' : ''}${dt ? ` · ${dt}` : ''}</option>`;
+            }).join('')}
+          </select>
+          <button type="button" class="s btn-sm" id="installSelectedFwBtn">⬇️ Install / Rollback to Pods</button>
+        </div>
+      </div>` : ''}
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <label style="margin:0">Check every (min)</label>
@@ -3438,6 +3455,10 @@ async function viewSettings() {
   };
   $('#setApplyWebBtn')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#setUpdMsg')));
   $('#setSyncFwBtn')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#setUpdMsg'), true));
+  $('#installSelectedFwBtn')?.addEventListener('click', e => {
+    const tag = $('#setFwReleaseSel')?.value || null;
+    if (tag) triggerFirmwareSyncAndRollout(e.currentTarget, $('#setUpdMsg'), true, tag);
+  });
   $('#addP').onclick = () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewSettings);
   const reloadLogs = async () => {
     const dt = $('#logDateSel')?.value || '';
