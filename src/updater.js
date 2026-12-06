@@ -93,6 +93,57 @@ export async function getUpdaterSettings(dbPool = pool) {
   }
 }
 
+export async function getRecentUpdateNotice(dbPool = pool) {
+  try {
+    const [[row]] = await dbPool.query('SELECT last_applied_update_json FROM pod_config WHERE id = 1');
+    if (!row?.last_applied_update_json) return null;
+    const parsed = JSON.parse(row.last_applied_update_json);
+    if (!parsed || parsed.dismissed) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordAppliedUpdate(kind, details, dbPool = pool) {
+  try {
+    let existing = null;
+    const [[row]] = await dbPool.query('SELECT last_applied_update_json FROM pod_config WHERE id = 1');
+    if (row?.last_applied_update_json) {
+      try {
+        const p = JSON.parse(row.last_applied_update_json);
+        if (p && !p.dismissed) existing = p;
+      } catch { /* ignore */ }
+    }
+    const nowIso = new Date().toISOString();
+    const next = {
+      ...(existing || {}),
+      [kind]: { ...details, applied_at: nowIso },
+      updated_at: nowIso,
+      dismissed: false
+    };
+    await dbPool.query('INSERT IGNORE INTO pod_config (id, target_tag_url, cfg_seq) VALUES (1, NULL, 1)');
+    await dbPool.query('UPDATE pod_config SET last_applied_update_json = ? WHERE id = 1', [JSON.stringify(next)]);
+    return next;
+  } catch (e) {
+    console.error('[updater] recordAppliedUpdate failed:', e.message);
+    return null;
+  }
+}
+
+export async function dismissRecentUpdateNotice(dbPool = pool) {
+  try {
+    const [[row]] = await dbPool.query('SELECT last_applied_update_json FROM pod_config WHERE id = 1');
+    let next = { dismissed: true, dismissed_at: new Date().toISOString() };
+    if (row?.last_applied_update_json) {
+      try {
+        next = { ...JSON.parse(row.last_applied_update_json), dismissed: true, dismissed_at: new Date().toISOString() };
+      } catch { /* ignore */ }
+    }
+    await dbPool.query('UPDATE pod_config SET last_applied_update_json = ? WHERE id = 1', [JSON.stringify(next)]);
+  } catch { /* ignore */ }
+}
+
 let cachedStatus = null;
 let updateInProgress = false;
 
@@ -245,6 +296,7 @@ export async function checkForUpdates({
  */
 export async function syncFirmwareFromRelease({
   rollout = true,
+  automatic = false,
   repo = DEFAULT_GITHUB_REPO,
   otaDir = OTA_DIR,
   fetchImpl = globalThis.fetch
@@ -309,7 +361,17 @@ export async function syncFirmwareFromRelease({
     }
   }
 
-  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods });
+  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods, automatic });
+  const releaseTag = fw.remote_tag || `fw-v${finalVersion}`;
+  const notesFirstLine = String(finalManifest.release_notes || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || `ESP32-C3 pod firmware v${finalVersion}`;
+  await recordAppliedUpdate('firmware', {
+    version: finalVersion,
+    tag: releaseTag,
+    queued_pods: queuedPods,
+    automatic: Boolean(automatic),
+    summary: notesFirstLine.slice(0, 220),
+    github_url: `https://github.com/${repo}/releases/tag/${encodeURIComponent(releaseTag)}`
+  });
   await checkForUpdates({ repo, otaDir, fetchImpl, skipFetch: true });
   return {
     ok: true,
@@ -323,9 +385,11 @@ export async function syncFirmwareFromRelease({
 
 /**
  * Pulls latest origin/main cleanly via fast-forward, runs npm install if package files changed,
- * and triggers a graceful exit so NSSM Windows Service restarts Node.js on the new code.
+ * persists a changelog banner for the web UI, and triggers a graceful exit so NSSM restarts Node.js.
  */
 export async function applyWebUpdate({
+  automatic = false,
+  repo = DEFAULT_GITHUB_REPO,
   cwd = process.cwd(),
   runGit = defaultRunGit,
   runNpm = defaultRunNpm,
@@ -352,6 +416,13 @@ export async function applyWebUpdate({
 
     const diffFiles = await runGit(['diff', '--name-only', 'HEAD..origin/main'], cwd);
     const needsNpmInstall = /\bpackage(-lock)?\.json\b/.test(diffFiles);
+    const rawLog = await runGit(['log', 'HEAD..origin/main', '--pretty=format:%h|%s', '-n', '6'], cwd).catch(() => '');
+    const changes = rawLog
+      ? rawLog.split('\n').filter(Boolean).map(l => {
+        const idx = l.indexOf('|');
+        return idx >= 0 ? { hash: l.slice(0, idx), subject: l.slice(idx + 1) } : { hash: '', subject: l };
+      })
+      : [];
 
     await runGit(['pull', '--ff-only', 'origin', 'main'], cwd);
     const afterSha = await runGit(['rev-parse', '--short', 'HEAD'], cwd);
@@ -360,13 +431,27 @@ export async function applyWebUpdate({
       await runNpm(['install', '--omit=dev'], cwd);
     }
 
-    writeLogEntry({ level: 'info', event: 'web_update_applied', from_commit: beforeSha, to_commit: afterSha, npm_install: needsNpmInstall });
+    const githubUrl = (beforeSha && afterSha && beforeSha !== afterSha)
+      ? `https://github.com/${repo}/compare/${beforeSha}...${afterSha}`
+      : `https://github.com/${repo}/commits/main`;
+    await recordAppliedUpdate('web', {
+      from_commit: beforeSha,
+      to_commit: afterSha,
+      commit_count: behind,
+      automatic: Boolean(automatic),
+      changes,
+      github_url: githubUrl
+    });
+
+    writeLogEntry({ level: 'info', event: 'web_update_applied', from_commit: beforeSha, to_commit: afterSha, npm_install: needsNpmInstall, automatic });
     if (typeof exitFn === 'function') exitFn(0);
     return {
       ok: true,
       updated: true,
       from_commit: beforeSha,
       to_commit: afterSha,
+      changes,
+      github_url: githubUrl,
       npm_install: needsNpmInstall,
       restarting: true
     };
@@ -381,11 +466,11 @@ async function runScheduledCheckAndAutoApply() {
     const status = await checkForUpdates();
     if (status.settings.auto_update_pods && status.firmware.release_update_available) {
       console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing pod rollout...`);
-      await syncFirmwareFromRelease({ rollout: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+      await syncFirmwareFromRelease({ rollout: true, automatic: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
     }
     if (status.settings.auto_update_web && status.web.can_auto_apply) {
       console.log(`[updater] Auto-applying SpoolSync web update (${status.web.local_commit} -> ${status.web.remote_commit})...`);
-      await applyWebUpdate().catch(e => console.error('[updater] Auto web update failed:', e.message));
+      await applyWebUpdate({ automatic: true }).catch(e => console.error('[updater] Auto web update failed:', e.message));
     }
   } catch (e) {
     console.error('[updater] Background update check error:', e.message);
@@ -412,25 +497,30 @@ export function startBackgroundUpdateWatcher() {
 // ---- Express Routes ----
 
 router.get('/api/updater/status', wrap(async (req, res) => {
+  const [settings, recent_update] = await Promise.all([getUpdaterSettings(), getRecentUpdateNotice()]);
   if (!cachedStatus) {
     // Fast initial response without blocking on network fetch
-    const settings = await getUpdaterSettings();
     const localOta = readLocalOtaManifest();
     return res.json({
       checked_at: null,
       updating: updateInProgress,
       settings,
+      recent_update,
       web: { repo: DEFAULT_GITHUB_REPO, update_available: false, behind_count: 0, commits: [] },
       firmware: { local_version: localOta.version, local_is_real_binary: localOta.is_real_binary, release_update_available: false, pods_needing_update: 0, outdated_pods: [] }
     });
   }
-  const settings = await getUpdaterSettings();
-  res.json({ ...cachedStatus, updating: updateInProgress, settings });
+  res.json({ ...cachedStatus, updating: updateInProgress, settings, recent_update });
 }));
 
 router.post('/api/updater/check', wrap(async (req, res) => {
-  const status = await checkForUpdates();
-  res.json(status);
+  const [status, recent_update] = await Promise.all([checkForUpdates(), getRecentUpdateNotice()]);
+  res.json({ ...status, recent_update });
+}));
+
+router.post('/api/updater/dismiss-notice', wrap(async (req, res) => {
+  await dismissRecentUpdateNotice();
+  res.json({ ok: true });
 }));
 
 router.post('/api/updater/settings', wrap(async (req, res) => {

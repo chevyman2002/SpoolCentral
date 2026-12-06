@@ -563,6 +563,7 @@ export async function migrateUpdaterSettings() {
   await addColumn('pod_config', 'auto_update_web', 'TINYINT(1) NOT NULL DEFAULT 0');
   await addColumn('pod_config', 'auto_update_pods', 'TINYINT(1) NOT NULL DEFAULT 0');
   await addColumn('pod_config', 'update_check_minutes', 'INT NOT NULL DEFAULT 30');
+  await addColumn('pod_config', 'last_applied_update_json', 'TEXT NULL');
 }
 
 export async function migrate() {

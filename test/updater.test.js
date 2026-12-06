@@ -77,7 +77,7 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     return { ok: false, status: 404 };
   };
 
-  const [[origCfg]] = await pool.query('SELECT auto_update_web, auto_update_pods, update_check_minutes, cfg_seq FROM pod_config WHERE id = 1');
+  const [[origCfg]] = await pool.query('SELECT auto_update_web, auto_update_pods, update_check_minutes, cfg_seq, last_applied_update_json FROM pod_config WHERE id = 1');
 
   try {
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPod]);
@@ -95,8 +95,8 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     assert.equal(st.firmware.release_update_available, true);
     assert.ok(st.firmware.outdated_pods.some(p => p.pod_id === testPod));
 
-    // 2. Sync firmware from release -> verifies MD5, writes to tmpOta, queues pod
-    const syncRes = await syncFirmwareFromRelease({ rollout: true, otaDir: tmpOta, fetchImpl: mockFetch });
+    // 2. Sync firmware from release (automatic) -> verifies MD5, writes to tmpOta, queues pod, records update notice
+    const syncRes = await syncFirmwareFromRelease({ rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
     assert.equal(syncRes.ok, true);
     assert.equal(syncRes.version, '9.9');
     assert.equal(syncRes.md5, fakeMd5);
@@ -105,10 +105,11 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     const [[podAfter]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
     assert.equal(podAfter.pending_ota_version, '9.9');
 
-    // 3. Apply web update (fast-forward + npm install + exit callback)
+    // 3. Apply web update (automatic, fast-forward + npm install + exit callback + changelog notice)
     let npmCalled = false;
     let exitCode = null;
     const webRes = await applyWebUpdate({
+      automatic: true,
       runGit: mockGit,
       runNpm: async () => { npmCalled = true; return ''; },
       exitFn: code => { exitCode = code; }
@@ -117,8 +118,9 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     assert.equal(webRes.updated, true);
     assert.equal(npmCalled, true);
     assert.equal(exitCode, 0);
+    assert.ok(webRes.changes.some(c => c.subject.includes('Add OTA pull')));
 
-    // 4. Settings route toggles auto_update_web & auto_update_pods cleanly
+    // 4. Settings route, GET /api/updater/status recent_update notice, and POST /api/updater/dismiss-notice
     const app = express();
     app.use(express.json());
     app.use(updaterRouter);
@@ -126,6 +128,18 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     await new Promise(r => srv.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${srv.address().port}`;
     try {
+      const rStat = await (await fetch(`${base}/api/updater/status`)).json();
+      assert.ok(rStat.recent_update, 'Expected persisted recent_update notice');
+      assert.equal(rStat.recent_update.web.automatic, true);
+      assert.ok(rStat.recent_update.web.github_url.includes('github.com/'));
+      assert.equal(rStat.recent_update.firmware.version, '9.9');
+      assert.ok(rStat.recent_update.firmware.github_url.includes('/releases/tag/fw-v9.9'));
+
+      const rDismiss = await fetch(`${base}/api/updater/dismiss-notice`, { method: 'POST' });
+      assert.equal(rDismiss.status, 200);
+      const rStatAfter = await (await fetch(`${base}/api/updater/status`)).json();
+      assert.equal(rStatAfter.recent_update, null, 'Expected recent_update to be null after dismiss');
+
       const rSet = await fetch(`${base}/api/updater/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -142,8 +156,8 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     }
   } finally {
     await pool.query(
-      'UPDATE pod_config SET auto_update_web = ?, auto_update_pods = ?, update_check_minutes = ?, cfg_seq = ? WHERE id = 1',
-      [origCfg?.auto_update_web ?? 0, origCfg?.auto_update_pods ?? 0, origCfg?.update_check_minutes ?? 30, origCfg?.cfg_seq ?? 1]
+      'UPDATE pod_config SET auto_update_web = ?, auto_update_pods = ?, update_check_minutes = ?, cfg_seq = ?, last_applied_update_json = ? WHERE id = 1',
+      [origCfg?.auto_update_web ?? 0, origCfg?.auto_update_pods ?? 0, origCfg?.update_check_minutes ?? 30, origCfg?.cfg_seq ?? 1, origCfg?.last_applied_update_json ?? null]
     );
     await pool.query('UPDATE pods SET pending_ota_version = NULL WHERE pending_ota_version = ?', ['9.9']);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPod]);
