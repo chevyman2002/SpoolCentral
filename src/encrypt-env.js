@@ -6,7 +6,7 @@ import { DPAPI_PREFIX, SECRET_ENV_KEYS, encryptSecret, decryptSecret } from './s
 const envPath = path.resolve(process.cwd(), '.env');
 
 if (!fs.existsSync(envPath)) {
-  console.error('No .env file found at', envPath);
+  console.error('[SpoolCentral] No .env file found at', envPath);
   process.exit(1);
 }
 
@@ -36,9 +36,9 @@ const updatedLines = lines.map(line => {
 
 if (encryptedKeys.length) {
   fs.writeFileSync(envPath, updatedLines.join('\n'), 'utf8');
-  console.log(`Encrypted ${encryptedKeys.length} secret(s) in .env using Windows DPAPI: ${encryptedKeys.join(', ')}`);
+  console.log(`[SpoolCentral] Encrypted ${encryptedKeys.length} secret(s) in .env using Windows DPAPI: ${encryptedKeys.join(', ')}`);
 } else {
-  console.log('All non-empty secrets in .env are already DPAPI-encrypted.');
+  console.log('[SpoolCentral] All non-empty secrets in .env are already DPAPI-encrypted.');
 }
 
 // Tighten NTFS permissions on .env (SYSTEM, Administrators, and current user only)

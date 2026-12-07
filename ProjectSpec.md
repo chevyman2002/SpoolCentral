@@ -1,11 +1,11 @@
-# SpoolSync - Standalone Filament & Print Inventory System
+# SpoolCentral - Standalone Filament & Print Inventory System
 
 ## 1. Overview
-SpoolSync is a lightweight, single-process web application designed for Windows host environments (Node.js + MySQL via XAMPP). It provides a mobile-first QR scanner for managing 3D printer filament spools, polls the PrusaLink APIs for a Prusa Core One+ and a Prusa MK4S (equipped with an MMU3), and automatically increments finished item stock counts in Square upon print completion.
+SpoolCentral is a lightweight, single-process web application designed for Windows host environments (Node.js + MySQL via XAMPP). It provides a mobile-first QR scanner for managing 3D printer filament spools, polls the PrusaLink APIs for a Prusa Core One+ and a Prusa MK4S (equipped with an MMU3), and automatically increments finished item stock counts in Square upon print completion.
 
 ## 2. Technical Stack
 - **Backend:** Node.js (Express), ES Modules
-- **Database:** MySQL 8.0+ (XAMPP default port 3306, DB name: `spoolsync_db`)
+- **Database:** MySQL 8.0+ (XAMPP default port 3306, DB name: `spoolcentral_db`)
 - **Frontend:** Vanilla HTML5, CSS3, JavaScript (Mobile-first, responsive)
 - **Dependencies:** 
   - `express`: Web server & API routing
@@ -16,7 +16,7 @@ SpoolSync is a lightweight, single-process web application designed for Windows 
   - `square`: Official Square Web API SDK
   - `dotenv`: Environment configuration
 
-## 3. Database Schema (`spoolsync_db`)
+## 3. Database Schema (`spoolcentral_db`)
 
 ### `printers`
 - `id` (VARCHAR(50), PK) — e.g., 'core_one', 'mk4s'
@@ -100,7 +100,7 @@ Inventory distinguishes shared-label unopened quantities from individual opened 
 - At completion, scales G-code totals by the reported completion percentage (100% for a successful finish), then atomically deducts usage and cost only for known spool assignments and records the result in `print_jobs`. Total-only estimates with multiple loaded spools are recorded as print usage without guessing which spool to deduct from. Cancelled/interrupted jobs are settled at their last reported progress.
 - `printer_state` persists the last observed job ID/state so a completion seen after a computer sleep or app restart can still be processed. An unfinished log is retried if the file prefix cannot be read or parsed.
 - This proportional estimate assumes filament use follows overall progress; tool changes and print geometry can make actual consumption differ. Missing estimates are kept out of the dashboard rather than shown as tracking errors.
-- Print claims allow actual grams to be entered for completed and cancelled prints, including jobs SpoolSync missed.
+- Print claims allow actual grams to be entered for completed and cancelled prints, including jobs SpoolCentral missed.
 
 ### C. Square Inventory Sync
 - When a job transitions from `PRINTING` to `FINISHED`:
@@ -111,7 +111,7 @@ Inventory distinguishes shared-label unopened quantities from individual opened 
 ### D. Offline Print Claims and Filament Corrections
 - The Print jobs tab allows each recorded print to be reviewed/claimed separately and supports older history pagination. Missed jobs are recorded by entering the print name manually.
 - The user selects finished or cancelled and records or corrects the grams assigned to each spool. Existing live deductions are not applied twice; correcting a claim reverses its prior spool deductions before applying the edited amounts.
-- PrusaLink does not provide print-event history or measured extrusion telemetry; the G-code header provides planned totals, which SpoolSync scales by reported progress.
+- PrusaLink does not provide print-event history or measured extrusion telemetry; the G-code header provides planned totals, which SpoolCentral scales by reported progress.
 - Claims update spool weights and costs and apply Square mappings only for completed prints.
 - Correcting an already-finished claim does not change Square inventory; a finished job cannot be changed to cancelled.
 - Inventory edits are available for both shared stock filament labels and individual opened spools. Editing a shared stock type also updates descriptive fields and fills in purchase prices on linked spools where the price was unknown. Editing an opened spool does not change its remaining weight; use Set weight for that.

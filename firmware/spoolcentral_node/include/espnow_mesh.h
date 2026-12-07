@@ -7,7 +7,7 @@
 #include "telemetry_client.h"
 
 // ============================================================================
-// SpoolSync ESP-NOW Binary Wire Protocol (v1, <= 250 bytes per ESP-NOW frame)
+// SpoolCentral ESP-NOW Binary Wire Protocol (v1, <= 250 bytes per ESP-NOW frame)
 // ============================================================================
 constexpr uint16_t ESPNOW_PROTO_MAGIC        = 0x5350; // "SP"
 constexpr uint8_t  ESPNOW_PROTO_VERSION      = 1;
@@ -17,12 +17,12 @@ constexpr size_t   ESPNOW_TARGET_URL_MAX     = 84;
 
 enum class EspNowMsgType : uint8_t {
   BEACON          = 0x01, // UNPROVISIONED -> Broadcast: MAC + FW + Curve25519 pubkey
-  JOIN_CLUSTER    = 0x02, // MASTER_POD -> UNPROVISIONED: channel + cluster AES-128 key + IDs
-  PROMOTE_MASTER  = 0x03, // MASTER_POD -> UNPROVISIONED: ECDH-encrypted Wi-Fi & server URL
-  PROVISION_ACK   = 0x04, // UNPROVISIONED -> MASTER_POD: ACK before saving/rebooting
-  TELEMETRY_ENC   = 0x10, // CLUSTER_NODE -> MASTER_POD: AES-128-GCM encrypted telemetry
-  TELEMETRY_ACK   = 0x11, // MASTER_POD -> CLUSTER_NODE: AES-128-GCM encrypted downlink sync
-  IDENTIFY_CMD    = 0x20  // MASTER_POD -> CLUSTER_NODE: AES-128-GCM authenticated 10s OLED flash
+  JOIN_CLUSTER    = 0x02, // HUB_NODE -> UNPROVISIONED: channel + cluster AES-128 key + IDs
+  PROMOTE_HUB     = 0x03, // HUB_NODE -> UNPROVISIONED: ECDH-encrypted Wi-Fi & server URL
+  PROVISION_ACK   = 0x04, // UNPROVISIONED -> HUB_NODE: ACK before saving/rebooting
+  TELEMETRY_ENC   = 0x10, // CLUSTER_NODE -> HUB_NODE: AES-128-GCM encrypted telemetry
+  TELEMETRY_ACK   = 0x11, // HUB_NODE -> CLUSTER_NODE: AES-128-GCM encrypted downlink sync
+  IDENTIFY_CMD    = 0x20  // HUB_NODE -> CLUSTER_NODE: AES-128-GCM authenticated 10s OLED flash
 };
 
 #pragma pack(push, 1)
@@ -44,15 +44,15 @@ struct EspNowBeaconFrame {
 
 struct EspNowJoinClusterFrame {
   EspNowHeader hdr;
-  uint8_t      master_mac[6];
+  uint8_t      hub_mac[6];
   uint8_t      channel;
   uint8_t      reserved;
   uint8_t      cluster_key[16]; // Shared AES-128-GCM cluster key
-  char         assigned_pod_id[20];
+  char         assigned_node_id[20];
   char         assigned_bay_name[28];
 };
 
-struct EspNowPromoteMasterFrame {
+struct EspNowPromoteHubFrame {
   EspNowHeader hdr;
   uint8_t      sender_ecdh_pub[32]; // Backend ephemeral Curve25519 public key
   uint8_t      nonce[12];           // AES-128-GCM nonce
@@ -70,7 +70,7 @@ struct EspNowProvisionAckFrame {
 
 // Plaintext telemetry struct encrypted inside TELEMETRY_ENC (150 bytes)
 struct ClusterTelemetryPlain {
-  char     pod_id[20];
+  char     node_id[20];
   char     bay_name[24];
   char     fw_version[12];
   float    gross_weight_g;
@@ -129,7 +129,7 @@ struct EspNowIdentifyFrame {
 
 static_assert(sizeof(EspNowBeaconFrame)       <= ESPNOW_MAX_FRAME_BYTES, "Beacon frame exceeds 250B ESP-NOW MTU");
 static_assert(sizeof(EspNowJoinClusterFrame)  <= ESPNOW_MAX_FRAME_BYTES, "JoinCluster frame exceeds 250B ESP-NOW MTU");
-static_assert(sizeof(EspNowPromoteMasterFrame)<= ESPNOW_MAX_FRAME_BYTES, "PromoteMaster frame exceeds 250B ESP-NOW MTU");
+static_assert(sizeof(EspNowPromoteHubFrame)   <= ESPNOW_MAX_FRAME_BYTES, "PromoteHub frame exceeds 250B ESP-NOW MTU");
 static_assert(sizeof(EspNowTelemetryEncFrame) <= ESPNOW_MAX_FRAME_BYTES, "TelemetryEnc frame exceeds 250B ESP-NOW MTU");
 static_assert(sizeof(EspNowTelemetryAckFrame) <= ESPNOW_MAX_FRAME_BYTES, "TelemetryAck frame exceeds 250B ESP-NOW MTU");
 static_assert(sizeof(EspNowIdentifyFrame)     <= ESPNOW_MAX_FRAME_BYTES, "Identify frame exceeds 250B ESP-NOW MTU");
@@ -144,25 +144,25 @@ struct DecodedBeacon {
 };
 
 struct DecodedJoinCluster {
-  uint8_t master_mac[6];
+  uint8_t hub_mac[6];
   uint8_t channel = 1;
   uint8_t cluster_key[16];
-  String  pod_id;
+  String  node_id;
   String  bay_name;
 };
 
-struct DecodedPromoteMaster {
+struct DecodedPromoteHub {
   String ssid;
   String password;
   String server_url;
-  String pod_id;
+  String node_id;
   String bay_name;
 };
 
 struct DecodedClusterTelemetry {
   uint8_t               src_mac[6];
-  PodTelemetryPayload   payload;
-  String                pod_id_buf;
+  NodeTelemetryPayload  payload;
+  String                node_id_buf;
   String                bay_name_buf;
   String                fw_buf;
   String                status_buf;
@@ -172,7 +172,7 @@ enum class EspNowEventKind : uint8_t {
   NONE = 0,
   BEACON,
   JOIN_CLUSTER,
-  PROMOTE_MASTER,
+  PROMOTE_HUB,
   CLUSTER_TELEMETRY,
   TELEMETRY_ACK,
   IDENTIFY
@@ -182,9 +182,9 @@ struct EspNowEvent {
   EspNowEventKind         kind = EspNowEventKind::NONE;
   DecodedBeacon           beacon;
   DecodedJoinCluster      join;
-  DecodedPromoteMaster    promote;
+  DecodedPromoteHub       promote;
   DecodedClusterTelemetry telemetry;
-  PodTelemetryResponse    ack;
+  NodeTelemetryResponse   ack;
   uint8_t                 identify_sec = 0;
 };
 
@@ -193,11 +193,11 @@ class EspNowMesh {
   /** Starts ESP-NOW in UNPROVISIONED beacon-sweep mode (generates ephemeral Curve25519 keypair). */
   bool beginUnprovisioned();
 
-  /** Starts ESP-NOW in CLUSTER_NODE mode paired to masterMac on channel with AES-128 clusterKey. */
-  bool beginClusterNode(const uint8_t masterMac[6], uint8_t channel, const uint8_t clusterKey[16]);
+  /** Starts ESP-NOW in CLUSTER_NODE mode paired to hubMac on channel with AES-128 clusterKey. */
+  bool beginClusterNode(const uint8_t hubMac[6], uint8_t channel, const uint8_t clusterKey[16]);
 
-  /** Starts ESP-NOW in MASTER_POD relay mode on the active Wi-Fi STA channel. */
-  bool beginMasterRelay(const uint8_t clusterKey[16]);
+  /** Starts ESP-NOW in HUB_NODE relay mode on the active Wi-Fi STA channel. */
+  bool beginHubRelay(const uint8_t clusterKey[16]);
 
   void stop();
   bool isActive() const { return active_; }
@@ -206,29 +206,29 @@ class EspNowMesh {
   uint8_t tickBeaconSweep(uint32_t nowMs, const char* fwVersion);
   uint8_t currentChannel() const { return currentChannel_; }
 
-  /** CLUSTER_NODE: encrypts & sends telemetry unicast to Master pod. */
-  bool sendEncryptedTelemetry(const PodTelemetryPayload& payload);
+  /** CLUSTER_NODE: encrypts & sends telemetry unicast to Hub node. */
+  bool sendEncryptedTelemetry(const NodeTelemetryPayload& payload);
 
-  /** MASTER_POD: sends encrypted telemetry ACK back to Cluster node. */
-  bool sendTelemetryAck(const uint8_t nodeMac[6], const PodTelemetryResponse& resp, uint8_t identifySec = 0);
+  /** HUB_NODE: sends encrypted telemetry ACK back to Cluster node. */
+  bool sendTelemetryAck(const uint8_t nodeMac[6], const NodeTelemetryResponse& resp, uint8_t identifySec = 0);
 
-  /** MASTER_POD: sends authenticated IDENTIFY command (default 10s) to Cluster node. */
+  /** HUB_NODE: sends authenticated IDENTIFY command (default 10s) to Cluster node. */
   bool sendIdentify(const uint8_t nodeMac[6], uint8_t durationSec = 10);
 
-  /** MASTER_POD: sends JOIN_CLUSTER provisioning frame to an unprovisioned pod. */
+  /** HUB_NODE: sends JOIN_CLUSTER provisioning frame to an unprovisioned node. */
   bool sendJoinCluster(const uint8_t targetMac[6],
                        uint8_t channel,
                        const uint8_t clusterKey[16],
-                       const String& podId,
+                       const String& nodeId,
                        const String& bayName);
 
-  /** MASTER_POD: forwards ECDH-encrypted PROMOTE_MASTER payload to an unprovisioned pod. */
-  bool sendPromoteMaster(const uint8_t targetMac[6],
-                         const uint8_t senderEcdhPub[32],
-                         const uint8_t nonce[12],
-                         const uint8_t tag[16],
-                         const uint8_t* ciphertext,
-                         uint16_t ciphertextLen);
+  /** HUB_NODE: forwards ECDH-encrypted PROMOTE_HUB payload to an unprovisioned node. */
+  bool sendPromoteHub(const uint8_t targetMac[6],
+                      const uint8_t senderEcdhPub[32],
+                      const uint8_t nonce[12],
+                      const uint8_t tag[16],
+                      const uint8_t* ciphertext,
+                      uint16_t ciphertextLen);
 
   /** Drains one received packet from the ISR-safe FreeRTOS queue and decodes/decrypts it. */
   bool pollEvent(EspNowEvent& outEvent);
@@ -244,7 +244,7 @@ class EspNowMesh {
   bool initCommon(uint8_t channel);
   bool ensurePeer(const uint8_t mac[6], uint8_t channel);
   bool generateEphemeralCurve25519();
-  bool decryptPromotePayload(const EspNowPromoteMasterFrame& frame, DecodedPromoteMaster& out);
+  bool decryptPromotePayload(const EspNowPromoteHubFrame& frame, DecodedPromoteHub& out);
   bool aesGcmEncrypt(const uint8_t key[16], const uint8_t nonce[12],
                      const uint8_t* aad, size_t aadLen,
                      const uint8_t* plain, size_t len,
@@ -265,7 +265,7 @@ class EspNowMesh {
   bool     hasEcdhKey_         = false;
   uint8_t  currentChannel_     = 1;
   uint8_t  selfMac_[6]         = {0};
-  uint8_t  masterMac_[6]       = {0};
+  uint8_t  hubMac_[6]          = {0};
   uint8_t  clusterKey_[16]     = {0};
   uint8_t  ecdhPriv_[32]       = {0};
   uint8_t  ecdhPub_[32]        = {0};

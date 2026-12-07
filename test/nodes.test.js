@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeNfcUid, resolveTargetTagUrl, processPodTelemetry } from '../src/pods.js';
+import { normalizeNfcUid, resolveTargetTagUrl, processNodeTelemetry, normalizeNodeRole } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 test('normalizeNfcUid strips delimiters, ignores NONE/short sentinels, and converts to uppercase hex', () => {
@@ -30,15 +30,23 @@ test('resolveTargetTagUrl formats URL based on environment or returns null', () 
   }
 });
 
-test('processPodTelemetry rejects missing or invalid pod_id', async () => {
-  await assert.rejects(processPodTelemetry(pool, {}), { status: 400 });
-  await assert.rejects(processPodTelemetry(pool, { pod_id: '   ' }), { status: 400 });
+test('normalizeNodeRole maps legacy master/slave/cluster_node roles to hub/node', () => {
+  assert.equal(normalizeNodeRole('MASTER'), 'hub');
+  assert.equal(normalizeNodeRole('hub'), 'hub');
+  assert.equal(normalizeNodeRole('SLAVE'), 'node');
+  assert.equal(normalizeNodeRole('CLUSTER_NODE'), 'node');
+  assert.equal(normalizeNodeRole('node'), 'node');
 });
 
-test('processPodTelemetry handles pod with no NFC tag (empty bay)', async () => {
+test('processNodeTelemetry rejects missing or invalid node_id / pod_id', async () => {
+  await assert.rejects(processNodeTelemetry(pool, {}), { status: 400 });
+  await assert.rejects(processNodeTelemetry(pool, { node_id: '   ' }), { status: 400 });
+});
+
+test('processNodeTelemetry handles node with no NFC tag (empty bay)', async () => {
   try {
-    const res = await processPodTelemetry(pool, {
-      pod_id: 'pod-test-empty',
+    const res = await processNodeTelemetry(pool, {
+      node_id: 'pod-test-empty',
       bay_name: 'Test Bay Empty',
       gross_weight_g: 0,
       humidity_pct: 15.2,
@@ -66,11 +74,11 @@ test('processPodTelemetry handles pod with no NFC tag (empty bay)', async () => 
   }
 });
 
-test('processPodTelemetry flags unknown NFC tag with unknown_uid: true', async () => {
+test('processNodeTelemetry flags unknown NFC tag with unknown_uid: true', async () => {
   const unknownUid = '04FFEEDDCCBBAA';
   try {
-    const res = await processPodTelemetry(pool, {
-      pod_id: 'pod-test-unknown',
+    const res = await processNodeTelemetry(pool, {
+      node_id: 'pod-test-unknown',
       nfc_uid: unknownUid,
       gross_weight_g: 950.0,
       status: 'settled',
@@ -90,7 +98,7 @@ test('processPodTelemetry flags unknown NFC tag with unknown_uid: true', async (
   }
 });
 
-test('processPodTelemetry settled telemetry: calculates net, enforces 2.0g deadband, records events', async () => {
+test('processNodeTelemetry settled telemetry: calculates net, enforces 2.0g deadband, records events', async () => {
   const testUid = '04A1B2C3D4E5F6';
   // Clean up any test records
   await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [testUid]);
@@ -109,8 +117,8 @@ test('processPodTelemetry settled telemetry: calculates net, enforces 2.0g deadb
     // Net = 999.00 - 200.00 = 799.00 g.
     // Difference from remaining (800.00) is 1.00 g (< 2.0 g deadband).
     // Should NOT update spool remaining weight and should NOT insert an event.
-    const res1 = await processPodTelemetry(pool, {
-      pod_id: 'pod-test-active',
+    const res1 = await processNodeTelemetry(pool, {
+      node_id: 'pod-test-active',
       nfc_uid: testUid,
       gross_weight_g: 999.0,
       humidity_pct: 17.5,
@@ -134,8 +142,8 @@ test('processPodTelemetry settled telemetry: calculates net, enforces 2.0g deadb
     // 2. Send unsettled (e.g. 'reading') telemetry with gross_weight_g = 950.00 (Net = 750.00)
     // Diff is 50.0g, but status is NOT settled.
     // Should NOT update spool remaining weight.
-    const res2 = await processPodTelemetry(pool, {
-      pod_id: 'pod-test-active',
+    const res2 = await processNodeTelemetry(pool, {
+      node_id: 'pod-test-active',
       nfc_uid: testUid,
       gross_weight_g: 950.0,
       status: 'reading'
@@ -148,8 +156,8 @@ test('processPodTelemetry settled telemetry: calculates net, enforces 2.0g deadb
     // Net = 950.00 - 200.00 = 750.00 g.
     // Diff = |750 - 800| = 50.00 g >= 2.0 g deadband.
     // MUST update spool remaining weight to 750.00 g and insert spool_usage_events row.
-    const res3 = await processPodTelemetry(pool, {
-      pod_id: 'pod-test-active',
+    const res3 = await processNodeTelemetry(pool, {
+      node_id: 'pod-test-active',
       nfc_uid: testUid,
       gross_weight_g: 950.0,
       status: 'settled'

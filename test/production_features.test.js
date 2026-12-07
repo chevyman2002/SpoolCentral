@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createServer } from 'node:http';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { router as printersRouter } from '../src/printers.js';
 import { router as batchesRouter } from '../src/batches.js';
 import { router as inventoryRouter } from '../src/inventory.js';
@@ -14,7 +14,7 @@ async function withServer(run) {
   app.use(express.json());
   app.use(inventoryRouter);
   app.use(printersRouter);
-  app.use(podsRouter);
+  app.use(nodesRouter);
   app.use(batchesRouter);
 
   const server = createServer(app);

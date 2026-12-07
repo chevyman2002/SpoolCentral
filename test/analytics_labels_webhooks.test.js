@@ -9,9 +9,9 @@ import {
   detectLotBatchMismatches,
   formatWebhookPayload,
   dispatchWebhookEvent,
-  checkOfflinePodsAndNotify
+  checkOfflineNodesAndNotify
 } from '../src/analytics.js';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { router as printersRouter } from '../src/printers.js';
 import { router as preflightRouter } from '../src/preflight.js';
 import { pool } from '../src/db.js';
@@ -19,7 +19,7 @@ import { pool } from '../src/db.js';
 async function withServer(run) {
   const app = express();
   app.use(express.json());
-  app.use(podsRouter);
+  app.use(nodesRouter);
   app.use(printersRouter);
   app.use(preflightRouter);
   app.use(analyticsRouter);
@@ -50,16 +50,21 @@ test('computeCostPerGram, detectLotBatchMismatches, and webhook payload formatte
   assert.deepEqual(mismatches[0].lots, ['LOT-A1', 'LOT-B2']);
   assert.match(mismatches[0].message, /LOT-A1.*LOT-B2/);
 
-  const disc = formatWebhookPayload('discord', 'low_filament', { pod_id: 'pod-1', bay_name: 'Bay 1', net_filament_grams: 22 });
-  assert.equal(disc.username, 'SpoolSync');
+  const disc = formatWebhookPayload('discord', 'low_filament', { node_id: 'node-1', bay_name: 'Bay 1', net_filament_grams: 22 });
+  assert.equal(disc.username, 'SpoolCentral');
   assert.equal(disc.embeds.length, 1);
 
-  const slack = formatWebhookPayload('slack', 'desiccant_recharge', { pod_id: 'pod-1', humidity_pct: 28 });
+  const slack = formatWebhookPayload('slack', 'desiccant_recharge', { node_id: 'node-1', humidity_pct: 28 });
   assert.ok(Array.isArray(slack.blocks));
 
-  const ha = formatWebhookPayload('home_assistant', 'pod_offline', { pod_id: 'pod-1' });
-  assert.equal(ha.event, 'spoolsync_alert');
-  assert.equal(ha.event_type, 'pod_offline');
+  const ha = formatWebhookPayload('home_assistant', 'node_offline', { node_id: 'node-1' });
+  assert.equal(ha.event, 'spoolcentral_alert');
+  assert.equal(ha.event_type, 'node_offline');
+
+  // Legacy 'pod_offline' event alias normalizes cleanly to 'node_offline'
+  const haLegacy = formatWebhookPayload('home_assistant', 'pod_offline', { pod_id: 'pod-1' });
+  assert.equal(haLegacy.event, 'spoolcentral_alert');
+  assert.equal(haLegacy.event_type, 'node_offline');
 });
 
 test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumption Ledger, Thermal Labels, CSV Export, and Outbound Webhooks', async () => {
@@ -175,7 +180,7 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
           name: 'Local Discord Mock',
           url: hookUrl,
           format: 'discord',
-          events: ['low_filament', 'desiccant_recharge', 'pod_offline']
+          events: ['low_filament', 'desiccant_recharge', 'node_offline']
         })
       });
       assert.equal(whRes.status, 201);
@@ -226,18 +231,18 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       const conCsv = await conCsvRes.text();
       assert.match(conCsv, /SPOOL-LOT-1.*100\.00.*3\.0000/);
 
-      // 8. Outbound webhook delivery test (test endpoint + pod_offline sweep)
+      // 8. Outbound webhook delivery test (test endpoint + node_offline sweep)
       const testWhRes = await fetch(`${baseUrl}/api/webhooks/${webhookId}/test`, { method: 'POST' });
       assert.equal(testWhRes.status, 200);
       const testWhBody = await testWhRes.json();
       assert.equal(testWhBody.ok, true);
-      assert.ok(receivedHooks.some(h => h.username === 'SpoolSync' && h.embeds?.[0]?.title.includes('Test')));
+      assert.ok(receivedHooks.some(h => h.username === 'SpoolCentral' && h.embeds?.[0]?.title.includes('Test')));
 
-      // Mark pod2 stale (15m ago) and trigger pod_offline webhook check
+      // Mark pod2 stale (15m ago) and trigger node_offline webhook check
       await pool.query('UPDATE pods SET last_seen = DATE_SUB(NOW(), INTERVAL 15 MINUTE), offline_alerted_at = NULL WHERE pod_id = ?', [pod2]);
-      const offlineAlerts = await checkOfflinePodsAndNotify(5);
-      assert.ok(offlineAlerts.some(a => a.pod_id === pod2));
-      assert.ok(receivedHooks.some(h => h.embeds?.[0]?.title.includes('Pod Offline')));
+      const offlineAlerts = await checkOfflineNodesAndNotify(5);
+      assert.ok(offlineAlerts.some(a => a.node_id === pod2 && a.pod_id === pod2));
+      assert.ok(receivedHooks.some(h => h.embeds?.[0]?.title.includes('Node Offline')));
     });
   } finally {
     await cleanup();

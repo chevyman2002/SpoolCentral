@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { router as otaRouter, OTA_DIR } from '../src/ota.js';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 async function withOtaServer(run) {
   const app = express();
   app.use(express.json());
   app.use(otaRouter);
-  app.use(podsRouter);
+  app.use(nodesRouter);
 
   const server = createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

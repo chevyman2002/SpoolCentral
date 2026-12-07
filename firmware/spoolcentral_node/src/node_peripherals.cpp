@@ -1,9 +1,9 @@
-#include "pod_peripherals.h"
+#include "node_peripherals.h"
 #include "config.h"
 #include <math.h>
 #include <stdio.h>
 
-bool PodPeripherals::begin() {
+bool NodePeripherals::begin() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.setClock(400000);
 
@@ -13,7 +13,7 @@ bool PodPeripherals::begin() {
     oled_.setTextColor(SSD1306_WHITE);
     oled_.setTextSize(1);
     oled_.setCursor(0, 0);
-    oled_.println(F("SpoolSync Pod"));
+    oled_.println(F("SpoolCentral Node"));
     oled_.println(F("Initializing..."));
     oled_.display();
   }
@@ -33,7 +33,7 @@ bool PodPeripherals::begin() {
   return hasAht_ || hasNfc_ || hasOled_;
 }
 
-bool PodPeripherals::pollAht20(uint32_t nowMs) {
+bool NodePeripherals::pollAht20(uint32_t nowMs) {
   if (!hasAht_) return false;
   if (lastAhtPollMs_ != 0 && (nowMs - lastAhtPollMs_) < AHT20_POLL_INTERVAL_MS) {
     return false;
@@ -52,7 +52,7 @@ bool PodPeripherals::pollAht20(uint32_t nowMs) {
   return false;
 }
 
-bool PodPeripherals::pollNfc(uint32_t nowMs) {
+bool NodePeripherals::pollNfc(uint32_t nowMs) {
   if (!hasNfc_) return false;
   if (lastNfcPollMs_ != 0 && (nowMs - lastNfcPollMs_) < PN532_POLL_INTERVAL_MS) {
     return false;
@@ -119,7 +119,7 @@ bool PodPeripherals::pollNfc(uint32_t nowMs) {
   return false;
 }
 
-bool PodPeripherals::readNtagPages(uint8_t startPage, uint8_t* outBuf, size_t pages) {
+bool NodePeripherals::readNtagPages(uint8_t startPage, uint8_t* outBuf, size_t pages) {
   for (size_t i = 0; i < pages; ++i) {
     if (!nfcReader_.ntag2xx_ReadPage(static_cast<uint8_t>(startPage + i), outBuf + (i * 4))) {
       return false;
@@ -128,7 +128,7 @@ bool PodPeripherals::readNtagPages(uint8_t startPage, uint8_t* outBuf, size_t pa
   return true;
 }
 
-bool PodPeripherals::isTagBlankOrMatchingPrefix(const uint8_t* userMem, size_t len, const char* prefix) {
+bool NodePeripherals::isTagBlankOrMatchingPrefix(const uint8_t* userMem, size_t len, const char* prefix) {
   // Blank / factory NTAG215: page 4 starts with 0x00 or empty NDEF TLV (0x03 0x00)
   if (len < 8) return false;
   if (userMem[0] == 0x00 || (userMem[0] == 0x03 && userMem[1] == 0x00)) {
@@ -148,11 +148,11 @@ bool PodPeripherals::isTagBlankOrMatchingPrefix(const uint8_t* userMem, size_t l
   return cleanPrefix.length() > 0 && existing.indexOf(cleanPrefix) >= 0;
 }
 
-bool PodPeripherals::verifyAndWriteNdefUrl(const String& targetUrl) {
+bool NodePeripherals::verifyAndWriteNdefUrl(const String& targetUrl) {
   if (!hasNfc_ || !nfc_.present || nfc_.tag_type != RfidTagType::NTAG21X || nfc_.ndef_synced || targetUrl.length() == 0) {
     return false;
   }
-  if (!targetUrl.startsWith(SPOOLSYNC_STORE_DOMAIN_PREFIX)) {
+  if (!targetUrl.startsWith(SPOOLCENTRAL_STORE_DOMAIN_PREFIX)) {
     return false;
   }
 
@@ -161,7 +161,7 @@ bool PodPeripherals::verifyAndWriteNdefUrl(const String& targetUrl) {
   if (!readNtagPages(4, existingMem, 12)) {
     return false;
   }
-  if (!isTagBlankOrMatchingPrefix(existingMem, sizeof(existingMem), SPOOLSYNC_STORE_DOMAIN_PREFIX)) {
+  if (!isTagBlankOrMatchingPrefix(existingMem, sizeof(existingMem), SPOOLCENTRAL_STORE_DOMAIN_PREFIX)) {
     // Never overwrite third-party tags
     nfc_.ndef_synced = true;
     return false;
@@ -206,7 +206,7 @@ bool PodPeripherals::verifyAndWriteNdefUrl(const String& targetUrl) {
   return true;
 }
 
-void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool force) {
+void NodePeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool force) {
   if (!hasOled_) return;
 
   // Handle hardware OLED invert flash immediately during 10-second IDENTIFY command
@@ -234,7 +234,7 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
   const bool dirty = force ||
                      vm.toast_message != nullptr ||
                      vm.motion_state != lastDispState_ ||
-                     (vm.motion_state == PodMotionState::IDLE_SETTLED ? (vm.idle_grams != lastDispIntG_) : (deciG != lastDispDeciG_)) ||
+                     (vm.motion_state == NodeMotionState::IDLE_SETTLED ? (vm.idle_grams != lastDispIntG_) : (deciG != lastDispDeciG_)) ||
                      dispT != lastDispTemp_ ||
                      dispH != lastDispRh_ ||
                      vm.nfc.uid_hex != lastDispUid_ ||
@@ -256,7 +256,7 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
   oled_.clearDisplay();
   oled_.setTextColor(SSD1306_WHITE);
 
-  // 1. IDENTIFY screen (flashes/inverts OLED for 10s so operator can physically locate pod)
+  // 1. IDENTIFY screen (flashes/inverts OLED for 10s so operator can physically locate node)
   if (vm.identify_active) {
     oled_.drawRect(0, 0, OLED_WIDTH, OLED_HEIGHT, SSD1306_WHITE);
     oled_.drawRect(2, 2, OLED_WIDTH - 4, OLED_HEIGHT - 4, SSD1306_WHITE);
@@ -267,34 +267,34 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
     oled_.setCursor(10, 34);
     oled_.print(vm.bay_name);
     oled_.setCursor(10, 48);
-    oled_.printf("MAC ID: %s (%s)", vm.short_mac_id, podRoleToString(vm.role));
+    oled_.printf("MAC ID: %s (%s)", vm.short_mac_id, nodeRoleToString(vm.role));
     oled_.display();
     return;
   }
 
-  // 2. Captive Portal SoftAP commissioning screen ("SpoolSync-Setup")
+  // 2. Captive Portal SoftAP commissioning screen ("SpoolCentral-Setup")
   if (vm.portal_active) {
     oled_.setTextSize(1);
     oled_.setCursor(0, 0);
-    oled_.print(F("MASTER SETUP AP"));
+    oled_.print(F("HUB SETUP AP"));
     oled_.setCursor(0, 16);
     oled_.print(F("WiFi:"));
     oled_.setTextSize(1);
     oled_.setCursor(0, 26);
-    oled_.print(F(SPOOLSYNC_SETUP_AP_SSID));
+    oled_.print(F(SPOOLCENTRAL_SETUP_AP_SSID));
     oled_.setCursor(0, 40);
     oled_.print(F("Open: 192.168.4.1"));
     oled_.setCursor(0, 54);
-    oled_.printf("Pod ID: %s", vm.short_mac_id);
+    oled_.printf("Node ID: %s", vm.short_mac_id);
     oled_.display();
     return;
   }
 
   // 3. UNPROVISIONED zero-config pairing screen ("Ready to Pair" + short MAC ID)
-  if (vm.role == PodRole::UNPROVISIONED) {
+  if (vm.role == NodeRole::UNPROVISIONED) {
     oled_.setTextSize(1);
     oled_.setCursor(0, 0);
-    oled_.print(F("SpoolSync Pod"));
+    oled_.print(F("SpoolCentral Node"));
     oled_.setCursor(90, 0);
     oled_.printf("Ch:%02u", vm.sweep_channel);
     oled_.setTextSize(2);
@@ -309,7 +309,7 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
     return;
   }
 
-  // 4. Active MASTER_POD / CLUSTER_NODE operational screen
+  // 4. Active HUB_NODE / CLUSTER_NODE operational screen
   oled_.setTextSize(1);
   oled_.setCursor(0, 0);
   oled_.print(vm.bay_name);
@@ -323,8 +323,8 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
     oled_.setTextColor(SSD1306_WHITE);
   } else {
     const char* badge = vm.swap_pending ? "SWAP" :
-                        (vm.motion_state == PodMotionState::ACTIVE_CONSUMPTION ? "PRINT" :
-                        (vm.motion_state == PodMotionState::WARMING_UP ? "INIT" : "IDLE"));
+                        (vm.motion_state == NodeMotionState::ACTIVE_CONSUMPTION ? "PRINT" :
+                        (vm.motion_state == NodeMotionState::WARMING_UP ? "INIT" : "IDLE"));
     oled_.setCursor(96, 0);
     oled_.print(badge);
   }
@@ -335,10 +335,10 @@ void PodPeripherals::renderOled(const OledViewModel& vm, uint32_t nowMs, bool fo
   if (vm.toast_message != nullptr) {
     oled_.setTextSize(2);
     oled_.print(vm.toast_message);
-  } else if (vm.motion_state == PodMotionState::WARMING_UP) {
+  } else if (vm.motion_state == NodeMotionState::WARMING_UP) {
     oled_.setTextSize(2);
     oled_.print(F("Settling.."));
-  } else if (vm.motion_state == PodMotionState::IDLE_SETTLED) {
+  } else if (vm.motion_state == NodeMotionState::IDLE_SETTLED) {
     oled_.printf("%ld g", static_cast<long>(vm.idle_grams));
   } else {
     const float clamped = vm.active_grams < 0.0f ? 0.0f : vm.active_grams;

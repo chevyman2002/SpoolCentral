@@ -13,7 +13,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const VALID_WEBHOOK_FORMATS = ['discord', 'slack', 'home_assistant', 'generic'];
-export const VALID_WEBHOOK_EVENTS = ['low_filament', 'desiccant_recharge', 'pod_offline'];
+export const VALID_WEBHOOK_EVENTS = ['low_filament', 'desiccant_recharge', 'node_offline'];
 
 // ============================================================================
 // Costing & Lot/Batch Mismatch Helpers
@@ -127,38 +127,41 @@ export async function generateThermalLabelSvg(spool, deepLinkUrl, sizeKey = '2x1
 // ============================================================================
 export function formatWebhookPayload(format, eventType, data = {}) {
   const ts = new Date().toISOString();
+  const normEvent = eventType === 'pod_offline' ? 'node_offline' : eventType;
+  const nodeLabel = data.bay_name || data.node_id || data.pod_id || 'Node';
+  const nodeId = data.node_id || data.pod_id || null;
   const titleMap = {
-    low_filament: `⚠️ Low Filament Alert: ${data.bay_name || data.pod_id || 'Pod'}`,
-    desiccant_recharge: `💧 Recharge Desiccant Needed: ${data.bay_name || data.pod_id || 'Pod'}`,
-    pod_offline: `🔴 Pod Offline: ${data.bay_name || data.pod_id || 'Pod'}`,
-    test: `✅ SpoolSync Webhook Test`
+    low_filament: `⚠️ Low Filament Alert: ${nodeLabel}`,
+    desiccant_recharge: `💧 Recharge Desiccant Needed: ${nodeLabel}`,
+    node_offline: `🔴 Node Offline: ${nodeLabel}`,
+    test: `✅ SpoolCentral Webhook Test`
   };
-  const title = titleMap[eventType] || `SpoolSync Alert: ${eventType}`;
+  const title = titleMap[normEvent] || `SpoolCentral Alert: ${normEvent}`;
   const summary = data.message || (
-    eventType === 'low_filament'
+    normEvent === 'low_filament'
       ? `${data.brand || ''} ${data.color_name || ''} ${data.material || ''} has ${data.net_filament_grams ?? '--'}g left (threshold ${data.effective_alert_g ?? '--'}g).`.trim()
-      : eventType === 'desiccant_recharge'
+      : normEvent === 'desiccant_recharge'
         ? `Sustained humidity ${data.humidity_pct ?? '--'}% RH exceeded ${data.effective_max_rh_threshold ?? 20}% threshold for >30m.`
-        : eventType === 'pod_offline'
-          ? `No telemetry received from ${data.bay_name || data.pod_id} since ${data.last_seen || 'unknown'}.`
-          : 'SpoolSync outbound webhook connectivity verified.'
+        : normEvent === 'node_offline'
+          ? `No telemetry received from ${nodeLabel} since ${data.last_seen || 'unknown'}.`
+          : 'SpoolCentral outbound webhook connectivity verified.'
   );
 
   if (format === 'discord') {
-    const colorMap = { low_filament: 0xE8A04A, desiccant_recharge: 0xD32F2F, pod_offline: 0x8E24AA, test: 0x2F8F4E };
+    const colorMap = { low_filament: 0xE8A04A, desiccant_recharge: 0xD32F2F, node_offline: 0x8E24AA, test: 0x2F8F4E };
     const fields = [];
-    if (data.pod_id) fields.push({ name: 'Pod', value: `${data.bay_name || data.pod_id} (${data.pod_id})`, inline: true });
+    if (nodeId) fields.push({ name: 'Node', value: `${data.bay_name || nodeId} (${nodeId})`, inline: true });
     if (data.net_filament_grams != null) fields.push({ name: 'Net Filament', value: `${Number(data.net_filament_grams).toFixed(1)} g`, inline: true });
     if (data.humidity_pct != null) fields.push({ name: 'Humidity', value: `${Number(data.humidity_pct).toFixed(1)}% RH`, inline: true });
     return {
-      username: 'SpoolSync',
-      embeds: [{ title, description: summary, color: colorMap[eventType] || 0x0B6E5F, fields, timestamp: ts }]
+      username: 'SpoolCentral',
+      embeds: [{ title, description: summary, color: colorMap[normEvent] || 0x0B6E5F, fields, timestamp: ts }]
     };
   }
 
   if (format === 'slack') {
     const fields = [];
-    if (data.pod_id) fields.push({ type: 'mrkdwn', text: `*Pod:*\n${data.bay_name || data.pod_id}` });
+    if (nodeId) fields.push({ type: 'mrkdwn', text: `*Node:*\n${data.bay_name || nodeId}` });
     if (data.net_filament_grams != null) fields.push({ type: 'mrkdwn', text: `*Net Filament:*\n${Number(data.net_filament_grams).toFixed(1)} g` });
     if (data.humidity_pct != null) fields.push({ type: 'mrkdwn', text: `*Humidity:*\n${Number(data.humidity_pct).toFixed(1)}% RH` });
     const blocks = [
@@ -171,8 +174,8 @@ export function formatWebhookPayload(format, eventType, data = {}) {
 
   if (format === 'home_assistant') {
     return {
-      event: 'spoolsync_alert',
-      event_type: eventType,
+      event: 'spoolcentral_alert',
+      event_type: normEvent,
       title,
       message: summary,
       timestamp: ts,
@@ -181,8 +184,8 @@ export function formatWebhookPayload(format, eventType, data = {}) {
   }
 
   return {
-    source: 'spoolsync',
-    event_type: eventType,
+    source: 'spoolcentral',
+    event_type: normEvent,
     title,
     message: summary,
     timestamp: ts,
@@ -191,6 +194,7 @@ export function formatWebhookPayload(format, eventType, data = {}) {
 }
 
 export async function dispatchWebhookEvent(eventType, data, { fetchImpl = globalThis.fetch, connOrPool = pool } = {}) {
+  const normEvent = eventType === 'pod_offline' ? 'node_offline' : eventType;
   let hooks = [];
   try {
     const [rows] = await connOrPool.query('SELECT * FROM webhook_endpoints WHERE enabled = 1');
@@ -201,10 +205,14 @@ export async function dispatchWebhookEvent(eventType, data, { fetchImpl = global
 
   const results = [];
   for (const hook of hooks) {
-    const allowedEvents = String(hook.events || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (eventType !== 'test' && !allowedEvents.includes(eventType)) continue;
+    const allowedEvents = String(hook.events || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean)
+      .map(e => (e === 'pod_offline' ? 'node_offline' : e));
+    if (normEvent !== 'test' && !allowedEvents.includes(normEvent)) continue;
 
-    const payload = formatWebhookPayload(hook.format, eventType, data);
+    const payload = formatWebhookPayload(hook.format, normEvent, data);
     let statusCode = 0;
     let ok = false;
     let errMsg = null;
@@ -213,7 +221,7 @@ export async function dispatchWebhookEvent(eventType, data, { fetchImpl = global
       const t = setTimeout(() => controller.abort(), 4000);
       const r = await fetchImpl(hook.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'SpoolSync-Webhook/1.0' },
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'SpoolCentral-Webhook/1.0' },
         body: JSON.stringify(payload),
         signal: controller.signal
       });
@@ -236,10 +244,10 @@ export async function dispatchWebhookEvent(eventType, data, { fetchImpl = global
 }
 
 /**
- * Checks for pods that have gone offline (> offlineMinutes without telemetry) and dispatches
- * 'pod_offline' webhooks once per outage until the pod comes back online.
+ * Checks for nodes that have gone offline (> offlineMinutes without telemetry) and dispatches
+ * 'node_offline' webhooks once per outage until the node comes back online.
  */
-export async function checkOfflinePodsAndNotify(offlineMinutes = 5, { fetchImpl = globalThis.fetch } = {}) {
+export async function checkOfflineNodesAndNotify(offlineMinutes = 5, { fetchImpl = globalThis.fetch } = {}) {
   let stale = [];
   try {
     const [rows] = await pool.query(
@@ -260,16 +268,18 @@ export async function checkOfflinePodsAndNotify(offlineMinutes = 5, { fetchImpl 
   const dispatched = [];
   for (const pod of stale) {
     await pool.query('UPDATE pods SET offline_alerted_at = NOW() WHERE pod_id = ?', [pod.pod_id]);
-    const res = await dispatchWebhookEvent('pod_offline', {
+    const res = await dispatchWebhookEvent('node_offline', {
+      node_id: pod.pod_id,
       pod_id: pod.pod_id,
       bay_name: pod.bay_name,
       zone_name: pod.zone_name,
       last_seen: pod.last_seen instanceof Date ? pod.last_seen.toISOString() : String(pod.last_seen)
     }, { fetchImpl });
-    dispatched.push({ pod_id: pod.pod_id, webhooks: res });
+    dispatched.push({ node_id: pod.pod_id, pod_id: pod.pod_id, webhooks: res });
   }
   return dispatched;
 }
+export const checkOfflinePodsAndNotify = checkOfflineNodesAndNotify;
 
 // ============================================================================
 // Routes: Analytics & Consumption Ledger
@@ -319,7 +329,7 @@ router.get('/api/analytics/consumption', wrap(async (req, res) => {
 
   const [byPrinter] = await pool.query(
     `SELECT COALESCE(cl.printer_id, 'unassigned') AS printer_id,
-            COALESCE(pr.name, IF(cl.printer_id IS NULL, 'Unassigned / Pod Only', cl.printer_id)) AS printer_name,
+            COALESCE(pr.name, IF(cl.printer_id IS NULL, 'Unassigned / Node Only', cl.printer_id)) AS printer_name,
             COUNT(*) AS event_count,
             ROUND(SUM(cl.grams_used), 2) AS total_grams,
             ROUND(SUM(cl.estimated_cost), 4) AS total_cost
@@ -467,7 +477,7 @@ router.get('/api/export/inventory.csv', wrap(async (req, res) => {
   });
   res.set({
     'Content-Type': 'text/csv; charset=utf-8',
-    'Content-Disposition': 'attachment; filename="spoolsync-inventory.csv"'
+    'Content-Disposition': 'attachment; filename="spoolcentral-inventory.csv"'
   });
   res.send(toCsv(headers, csvRows));
 }));
@@ -502,7 +512,7 @@ router.get('/api/export/consumption.csv', wrap(async (req, res) => {
   ]);
   res.set({
     'Content-Type': 'text/csv; charset=utf-8',
-    'Content-Disposition': 'attachment; filename="spoolsync-consumption.csv"'
+    'Content-Disposition': 'attachment; filename="spoolcentral-consumption.csv"'
   });
   res.send(toCsv(headers, csvRows));
 }));
@@ -512,7 +522,12 @@ router.get('/api/export/consumption.csv', wrap(async (req, res) => {
 // ============================================================================
 function normalizeEvents(raw) {
   const arr = Array.isArray(raw) ? raw : String(raw || '').split(',');
-  const cleaned = [...new Set(arr.map(s => String(s).trim().toLowerCase()).filter(e => VALID_WEBHOOK_EVENTS.includes(e)))];
+  const cleaned = [...new Set(
+    arr
+      .map(s => String(s).trim().toLowerCase())
+      .map(e => (e === 'pod_offline' ? 'node_offline' : e))
+      .filter(e => VALID_WEBHOOK_EVENTS.includes(e))
+  )];
   return cleaned.length ? cleaned.join(',') : VALID_WEBHOOK_EVENTS.join(',');
 }
 
@@ -579,11 +594,12 @@ router.post('/api/webhooks/:id/test', wrap(async (req, res) => {
   const [[hook]] = await pool.query('SELECT * FROM webhook_endpoints WHERE id = ?', [req.params.id]);
   if (!hook) throw httpError(404, 'webhook not found');
   const payload = formatWebhookPayload(hook.format, 'test', {
-    pod_id: 'pod-test',
-    bay_name: 'SpoolSync Test Bay',
+    node_id: 'node-test',
+    pod_id: 'node-test',
+    bay_name: 'SpoolCentral Test Bay',
     net_filament_grams: 42.5,
     humidity_pct: 18.2,
-    message: 'Test alert from SpoolSync webhook configuration.'
+    message: 'Test alert from SpoolCentral webhook configuration.'
   });
   let statusCode = 0;
   let ok = false;
@@ -593,7 +609,7 @@ router.post('/api/webhooks/:id/test', wrap(async (req, res) => {
     const t = setTimeout(() => controller.abort(), 4000);
     const r = await fetch(hook.url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'SpoolSync-Webhook/1.0' },
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'SpoolCentral-Webhook/1.0' },
       body: JSON.stringify(payload),
       signal: controller.signal
     });
@@ -609,8 +625,8 @@ router.post('/api/webhooks/:id/test', wrap(async (req, res) => {
 
 router.post('/api/webhooks/check-offline', wrap(async (req, res) => {
   const mins = Number(req.body?.offline_minutes ?? req.query.offline_minutes ?? 5);
-  const dispatched = await checkOfflinePodsAndNotify(mins);
-  res.json({ ok: true, offline_minutes: mins, alerted_pods: dispatched });
+  const dispatched = await checkOfflineNodesAndNotify(mins);
+  res.json({ ok: true, offline_minutes: mins, alerted_nodes: dispatched, alerted_pods: dispatched });
 }));
 
 // ============================================================================
@@ -752,18 +768,19 @@ router.get('/api/backup/export', wrap(async (req, res) => {
   const stamp = new Date().toISOString().slice(0, 10);
   res.set({
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Disposition': `attachment; filename="spoolsync-backup-${stamp}.json"`,
+    'Content-Disposition': `attachment; filename="spoolcentral-backup-${stamp}.json"`,
     'Cache-Control': 'no-cache'
   });
   res.send(JSON.stringify({
     exported_at: new Date().toISOString(),
-    app: 'SpoolSync',
+    app: 'SpoolCentral',
     schema_version: 1,
     counts: {
       spools: spools.length,
       bulk_stock: bulk_stock.length,
       storage_locations: storage_locations.length,
       printers: printers.length,
+      nodes: pods.length,
       pods: pods.length,
       tare_profiles: spool_tare_profiles.length,
       batches: production_batches.length

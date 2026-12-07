@@ -1,5 +1,5 @@
-// SMART PASSIVE DESICCANT DRYBOX - NON-OVERLAPPING LABELED EDITION (v9.17 - ALL-PLA)
-// part = "chip_test_fit" -> Test swatches for ESP32, AHT20, HX711, PN532, OLED & single JST-SM snap mount
+// SPOOLCENTRAL NODE - SMART PASSIVE DESICCANT DRYBOX ENCLOSURE (v9.17 - ALL-PLA)
+// Non-Overlapping Labeled Edition | part = "chip_test_fit" -> Test swatches for ESP32, AHT20, HX711, PN532, OLED & single JST-SM snap mount
 // Also supports: "all" | "plate1" | "plate2" | "test_fit" | "assembled" | single part names
 part = "chip_test_fit";
 

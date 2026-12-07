@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in the SpoolSync web app, API, or ESP32-C3 pod firmware
+description: Report a bug in the SpoolCentral web app, API, or ESP32-C3 node firmware
 labels: ["bug"]
 body:
   - type: dropdown
@@ -9,7 +9,7 @@ body:
       options:
         - Web UI / Dashboard
         - Node.js Backend / MariaDB
-        - ESP32-C3 Pod Firmware
+        - ESP32-C3 Node Firmware
         - OTA / Auto-Updater
         - OpenSCAD / Enclosure CAD
     validations:
@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Firmware Version / Commit
-      placeholder: e.g. Pod v8.4, main @ 47fe748
+      placeholder: e.g. Node v8.4, main @ 47fe748
   - type: textarea
     id: description
     attributes:
@@ -30,4 +30,4 @@ body:
     id: repro
     attributes:
       label: Steps to Reproduce & Logs
-      description: Include Serial Monitor output (press 'd' for debug) or SpoolSync Settings log lines if applicable.
+      description: Include Serial Monitor output (press 'd' for debug) or SpoolCentral Settings log lines if applicable.

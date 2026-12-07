@@ -1,9 +1,9 @@
 #include "weight_stabilizer.h"
 #include <math.h>
 
-void WeightStabilizer::begin(const PodCalibrationData& cal) {
+void WeightStabilizer::begin(const NodeCalibrationData& cal) {
   cal_                 = cal;
-  state_               = PodMotionState::WARMING_UP;
+  state_               = NodeMotionState::WARMING_UP;
   ringIdx_             = 0;
   ringCount_           = 0;
   initialized_         = false;
@@ -77,7 +77,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
     stableSinceMs_       = nowMs;
     settledSinceMs_      = nowMs;
     displayedIntG_       = static_cast<int32_t>(lroundf(emaG_ < 0.0f ? 0.0f : emaG_));
-    state_               = PodMotionState::IDLE_SETTLED;
+    state_               = NodeMotionState::IDLE_SETTLED;
     lastReportMs_        = nowMs;
     return TelemetryTrigger::SETTLED_COMMIT;
   }
@@ -94,7 +94,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
     }
   } else {
     stepConfirmCount_ = 0;
-    const float alpha = (state_ == PodMotionState::ACTIVE_CONSUMPTION) ? EMA_ALPHA_ACTIVE : EMA_ALPHA_IDLE;
+    const float alpha = (state_ == NodeMotionState::ACTIVE_CONSUMPTION) ? EMA_ALPHA_ACTIVE : EMA_ALPHA_IDLE;
     emaG_ = alpha * compensatedG_ + (1.0f - alpha) * emaG_;
   }
 
@@ -103,10 +103,10 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
   // 4. State machine: Idle Deadband & Print-State Debouncing
   const float deltaFromReported = emaG_ - lastReportedWeightG_;
 
-  if (state_ == PodMotionState::IDLE_SETTLED) {
+  if (state_ == NodeMotionState::IDLE_SETTLED) {
     // Immediate trigger on large step change (>= 25g: spool inserted/removed)
     if (confirmedStep || fabsf(deltaFromReported) >= STEP_CHANGE_G) {
-      state_         = PodMotionState::ACTIVE_CONSUMPTION;
+      state_         = NodeMotionState::ACTIVE_CONSUMPTION;
       dropStartMs_   = 0;
       stableAnchorG_ = emaG_;
       stableSinceMs_ = nowMs;
@@ -125,7 +125,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
       if (dropStartMs_ == 0) {
         dropStartMs_ = nowMs;
       } else if ((nowMs - dropStartMs_) >= CONSUMPTION_SUSTAIN_MS) {
-        state_         = PodMotionState::ACTIVE_CONSUMPTION;
+        state_         = NodeMotionState::ACTIVE_CONSUMPTION;
         dropStartMs_   = 0;
         stableAnchorG_ = emaG_;
         stableSinceMs_ = nowMs;
@@ -139,7 +139,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
     return TelemetryTrigger::NONE;
   }
 
-  // state_ == PodMotionState::ACTIVE_CONSUMPTION
+  // state_ == NodeMotionState::ACTIVE_CONSUMPTION
   if (confirmedStep) {
     stableAnchorG_ = emaG_;
     stableSinceMs_ = nowMs;
@@ -150,7 +150,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
   // Check if weight has settled within +/-0.5g for at least SETTLED_HOLD_MS (5s)
   if (fabsf(emaG_ - stableAnchorG_) <= IDLE_DEADBAND_G) {
     if ((nowMs - stableSinceMs_) >= SETTLED_HOLD_MS) {
-      state_               = PodMotionState::IDLE_SETTLED;
+      state_               = NodeMotionState::IDLE_SETTLED;
       lastReportedWeightG_ = emaG_;
       settledSinceMs_      = nowMs;
       lastReportMs_        = nowMs;
@@ -173,7 +173,7 @@ TelemetryTrigger WeightStabilizer::pushRawSample(int32_t rawAdc, float liveTempC
 
 TelemetryTrigger WeightStabilizer::notifyTagEvent(uint32_t nowMs) {
   if (!initialized_) return TelemetryTrigger::NONE;
-  state_         = PodMotionState::ACTIVE_CONSUMPTION;
+  state_         = NodeMotionState::ACTIVE_CONSUMPTION;
   dropStartMs_   = 0;
   stableAnchorG_ = emaG_;
   stableSinceMs_ = nowMs;
@@ -183,7 +183,7 @@ TelemetryTrigger WeightStabilizer::notifyTagEvent(uint32_t nowMs) {
 
 TelemetryTrigger WeightStabilizer::tick(uint32_t nowMs) {
   if (!initialized_) return TelemetryTrigger::NONE;
-  if (state_ == PodMotionState::IDLE_SETTLED && (nowMs - lastReportMs_) >= IDLE_HEARTBEAT_MS) {
+  if (state_ == NodeMotionState::IDLE_SETTLED && (nowMs - lastReportMs_) >= IDLE_HEARTBEAT_MS) {
     lastReportMs_ = nowMs;
     return TelemetryTrigger::IDLE_HEARTBEAT;
   }
@@ -204,7 +204,7 @@ bool WeightStabilizer::captureTare(float liveTempC, uint32_t nowMs, int32_t* out
   stableSinceMs_       = nowMs;
   settledSinceMs_      = nowMs;
   dropStartMs_         = 0;
-  state_               = PodMotionState::IDLE_SETTLED;
+  state_               = NodeMotionState::IDLE_SETTLED;
   if (outRawAdc) *outRawAdc = medianRaw_;
   return true;
 }
@@ -231,7 +231,7 @@ void WeightStabilizer::setDriftCoeff(float gramsPerDegC) {
 }
 
 float WeightStabilizer::telemetryWeightGrams() const {
-  const float w = (state_ == PodMotionState::IDLE_SETTLED) ? lastReportedWeightG_ : emaG_;
+  const float w = (state_ == NodeMotionState::IDLE_SETTLED) ? lastReportedWeightG_ : emaG_;
   return w < 0.0f ? 0.0f : w;
 }
 
@@ -241,11 +241,11 @@ const char* WeightStabilizer::telemetryStatusString(TelemetryTrigger trigger) co
   if (trigger == TelemetryTrigger::STEP_CHANGE_DETECTED || trigger == TelemetryTrigger::TAG_EVENT_DETECTED) {
     return "reading";
   }
-  return (state_ == PodMotionState::ACTIVE_CONSUMPTION) ? "printing" : "idle";
+  return (state_ == NodeMotionState::ACTIVE_CONSUMPTION) ? "printing" : "idle";
 }
 
 bool WeightStabilizer::isSafeForNdefWrite(uint32_t nowMs) const {
   return initialized_ &&
-         state_ == PodMotionState::IDLE_SETTLED &&
+         state_ == NodeMotionState::IDLE_SETTLED &&
          (nowMs - settledSinceMs_) >= SETTLED_HOLD_MS;
 }

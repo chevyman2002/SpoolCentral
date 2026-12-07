@@ -5,7 +5,9 @@
 
 # Local printer notes & personal database dumps
 PL-*.txt
+setup/spoolcentral_db.sql
 setup/spoolsync_db.sql
+spoolcentral-backup-*.json
 spoolsync-backup-*.json
 
 # Dependencies & runtime logs

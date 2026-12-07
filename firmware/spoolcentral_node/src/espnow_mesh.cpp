@@ -253,7 +253,7 @@ bool EspNowMesh::aesGcmDecrypt(const uint8_t key[16], const uint8_t nonce[12],
   return ok;
 }
 
-bool EspNowMesh::decryptPromotePayload(const EspNowPromoteMasterFrame& frame, DecodedPromoteMaster& out) {
+bool EspNowMesh::decryptPromotePayload(const EspNowPromoteHubFrame& frame, DecodedPromoteHub& out) {
   if (!hasEcdhKey_ || frame.ciphertext_len == 0 || frame.ciphertext_len > ESPNOW_PROMOTE_MAX_CIPHER) {
     return false;
   }
@@ -285,7 +285,7 @@ bool EspNowMesh::decryptPromotePayload(const EspNowPromoteMasterFrame& frame, De
   if (!ecdhOk) return false;
 
   // 2. Derive AES-128-GCM key via HKDF-SHA256
-  static const char INFO[] = "SpoolSync-Promote-v1";
+  static const char INFO[] = "SpoolCentral-Promote-v1";
   uint8_t aesKey[16] = {0};
   if (!hkdfSha256(sharedSecret, sizeof(sharedSecret),
                   ecdhPub_, sizeof(ecdhPub_),
@@ -294,8 +294,8 @@ bool EspNowMesh::decryptPromotePayload(const EspNowPromoteMasterFrame& frame, De
     return false;
   }
 
-  // 3. Decrypt null-delimited fields: ssid\0password\0server_url\0pod_id\0bay_name\0
-  //    AAD is the 32-byte backend sender_ecdh_pub (independent of Master relay header seq).
+  // 3. Decrypt null-delimited fields: ssid\0password\0server_url\0node_id\0bay_name\0
+  //    AAD is the 32-byte backend sender_ecdh_pub (independent of Hub relay header seq).
   uint8_t plain[ESPNOW_PROMOTE_MAX_CIPHER + 1] = {0};
   if (!aesGcmDecrypt(aesKey, frame.nonce,
                      frame.sender_ecdh_pub, sizeof(frame.sender_ecdh_pub),
@@ -317,7 +317,7 @@ bool EspNowMesh::decryptPromotePayload(const EspNowPromoteMasterFrame& frame, De
   out.ssid       = nextField();
   out.password   = nextField();
   out.server_url = nextField();
-  out.pod_id     = nextField();
+  out.node_id    = nextField();
   out.bay_name   = nextField();
   return out.ssid.length() > 0;
 }
@@ -393,7 +393,7 @@ bool EspNowMesh::beginUnprovisioned() {
   return true;
 }
 
-bool EspNowMesh::beginClusterNode(const uint8_t masterMac[6], uint8_t channel, const uint8_t clusterKey[16]) {
+bool EspNowMesh::beginClusterNode(const uint8_t hubMac[6], uint8_t channel, const uint8_t clusterKey[16]) {
   stop();
   if (channel < BEACON_MIN_CHANNEL || channel > BEACON_MAX_CHANNEL) channel = 1;
   WiFi.mode(WIFI_STA);
@@ -403,15 +403,15 @@ bool EspNowMesh::beginClusterNode(const uint8_t masterMac[6], uint8_t channel, c
   esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
   esp_wifi_set_promiscuous(false);
 
-  memcpy(masterMac_, masterMac, 6);
+  memcpy(hubMac_, hubMac, 6);
   memcpy(clusterKey_, clusterKey, 16);
   hasClusterKey_ = true;
 
   if (!initCommon(channel)) return false;
-  return ensurePeer(masterMac_, channel);
+  return ensurePeer(hubMac_, channel);
 }
 
-bool EspNowMesh::beginMasterRelay(const uint8_t clusterKey[16]) {
+bool EspNowMesh::beginHubRelay(const uint8_t clusterKey[16]) {
   uint8_t primaryChan = 1;
   wifi_second_chan_t secondChan = WIFI_SECOND_CHAN_NONE;
   esp_wifi_get_channel(&primaryChan, &secondChan);
@@ -468,11 +468,11 @@ uint8_t EspNowMesh::tickBeaconSweep(uint32_t nowMs, const char* fwVersion) {
   return currentChannel_;
 }
 
-bool EspNowMesh::sendEncryptedTelemetry(const PodTelemetryPayload& payload) {
+bool EspNowMesh::sendEncryptedTelemetry(const NodeTelemetryPayload& payload) {
   if (!active_ || !hasClusterKey_) return false;
 
   ClusterTelemetryPlain plain = {};
-  copyStr(plain.pod_id, sizeof(plain.pod_id), payload.pod_id);
+  copyStr(plain.node_id, sizeof(plain.node_id), payload.node_id);
   copyStr(plain.bay_name, sizeof(plain.bay_name), payload.bay_name);
   copyStr(plain.fw_version, sizeof(plain.fw_version), payload.firmware_version);
   plain.gross_weight_g = payload.gross_weight_g;
@@ -508,11 +508,11 @@ bool EspNowMesh::sendEncryptedTelemetry(const PodTelemetryPayload& payload) {
     return false;
   }
 
-  ensurePeer(masterMac_, currentChannel_);
-  return esp_now_send(masterMac_, reinterpret_cast<const uint8_t*>(&frame), sizeof(frame)) == ESP_OK;
+  ensurePeer(hubMac_, currentChannel_);
+  return esp_now_send(hubMac_, reinterpret_cast<const uint8_t*>(&frame), sizeof(frame)) == ESP_OK;
 }
 
-bool EspNowMesh::sendTelemetryAck(const uint8_t nodeMac[6], const PodTelemetryResponse& resp, uint8_t identifySec) {
+bool EspNowMesh::sendTelemetryAck(const uint8_t nodeMac[6], const NodeTelemetryResponse& resp, uint8_t identifySec) {
   if (!active_ || !hasClusterKey_) return false;
 
   ClusterAckPlain plain = {};
@@ -573,7 +573,7 @@ bool EspNowMesh::sendIdentify(const uint8_t nodeMac[6], uint8_t durationSec) {
 bool EspNowMesh::sendJoinCluster(const uint8_t targetMac[6],
                                  uint8_t channel,
                                  const uint8_t clusterKey[16],
-                                 const String& podId,
+                                 const String& nodeId,
                                  const String& bayName) {
   if (!active_) return false;
   EspNowJoinClusterFrame frame = {};
@@ -581,29 +581,29 @@ bool EspNowMesh::sendJoinCluster(const uint8_t targetMac[6],
   frame.hdr.version = ESPNOW_PROTO_VERSION;
   frame.hdr.type    = static_cast<uint8_t>(EspNowMsgType::JOIN_CLUSTER);
   frame.hdr.seq     = txSeq_++;
-  memcpy(frame.master_mac, selfMac_, 6);
+  memcpy(frame.hub_mac, selfMac_, 6);
   frame.channel     = channel;
   memcpy(frame.cluster_key, clusterKey, 16);
-  copyStr(frame.assigned_pod_id, sizeof(frame.assigned_pod_id), podId.c_str());
+  copyStr(frame.assigned_node_id, sizeof(frame.assigned_node_id), nodeId.c_str());
   copyStr(frame.assigned_bay_name, sizeof(frame.assigned_bay_name), bayName.c_str());
 
   ensurePeer(targetMac, channel);
   return esp_now_send(targetMac, reinterpret_cast<const uint8_t*>(&frame), sizeof(frame)) == ESP_OK;
 }
 
-bool EspNowMesh::sendPromoteMaster(const uint8_t targetMac[6],
-                                   const uint8_t senderEcdhPub[32],
-                                   const uint8_t nonce[12],
-                                   const uint8_t tag[16],
-                                   const uint8_t* ciphertext,
-                                   uint16_t ciphertextLen) {
+bool EspNowMesh::sendPromoteHub(const uint8_t targetMac[6],
+                                const uint8_t senderEcdhPub[32],
+                                const uint8_t nonce[12],
+                                const uint8_t tag[16],
+                                const uint8_t* ciphertext,
+                                uint16_t ciphertextLen) {
   if (!active_ || !ciphertext || ciphertextLen == 0 || ciphertextLen > ESPNOW_PROMOTE_MAX_CIPHER) {
     return false;
   }
-  EspNowPromoteMasterFrame frame = {};
+  EspNowPromoteHubFrame frame = {};
   frame.hdr.magic      = ESPNOW_PROTO_MAGIC;
   frame.hdr.version    = ESPNOW_PROTO_VERSION;
-  frame.hdr.type       = static_cast<uint8_t>(EspNowMsgType::PROMOTE_MASTER);
+  frame.hdr.type       = static_cast<uint8_t>(EspNowMsgType::PROMOTE_HUB);
   frame.hdr.seq        = txSeq_++;
   memcpy(frame.sender_ecdh_pub, senderEcdhPub, 32);
   memcpy(frame.nonce, nonce, 12);
@@ -663,23 +663,23 @@ bool EspNowMesh::pollEvent(EspNowEvent& outEvent) {
     memcpy(&f, pkt.data, sizeof(f));
     sendProvisionAck(pkt.src_mac, EspNowMsgType::JOIN_CLUSTER, true);
     outEvent.kind = EspNowEventKind::JOIN_CLUSTER;
-    memcpy(outEvent.join.master_mac, f.master_mac, 6);
+    memcpy(outEvent.join.hub_mac, f.hub_mac, 6);
     outEvent.join.channel = f.channel;
     memcpy(outEvent.join.cluster_key, f.cluster_key, 16);
-    outEvent.join.pod_id   = String(f.assigned_pod_id);
+    outEvent.join.node_id  = String(f.assigned_node_id);
     outEvent.join.bay_name = String(f.assigned_bay_name);
     return true;
   }
 
-  if (type == EspNowMsgType::PROMOTE_MASTER && pkt.len >= sizeof(EspNowPromoteMasterFrame)) {
-    EspNowPromoteMasterFrame f;
+  if (type == EspNowMsgType::PROMOTE_HUB && pkt.len >= sizeof(EspNowPromoteHubFrame)) {
+    EspNowPromoteHubFrame f;
     memcpy(&f, pkt.data, sizeof(f));
     if (decryptPromotePayload(f, outEvent.promote)) {
-      sendProvisionAck(pkt.src_mac, EspNowMsgType::PROMOTE_MASTER, true);
-      outEvent.kind = EspNowEventKind::PROMOTE_MASTER;
+      sendProvisionAck(pkt.src_mac, EspNowMsgType::PROMOTE_HUB, true);
+      outEvent.kind = EspNowEventKind::PROMOTE_HUB;
       return true;
     }
-    sendProvisionAck(pkt.src_mac, EspNowMsgType::PROMOTE_MASTER, false);
+    sendProvisionAck(pkt.src_mac, EspNowMsgType::PROMOTE_HUB, false);
     return false;
   }
 
@@ -695,13 +695,13 @@ bool EspNowMesh::pollEvent(EspNowEvent& outEvent) {
     }
     outEvent.kind = EspNowEventKind::CLUSTER_TELEMETRY;
     memcpy(outEvent.telemetry.src_mac, pkt.src_mac, 6);
-    outEvent.telemetry.pod_id_buf   = String(plain.pod_id);
+    outEvent.telemetry.node_id_buf  = String(plain.node_id);
     outEvent.telemetry.bay_name_buf = String(plain.bay_name);
     outEvent.telemetry.fw_buf       = String(plain.fw_version);
     outEvent.telemetry.status_buf   = String(decodeStatus(plain.status_code));
 
     auto& pl = outEvent.telemetry.payload;
-    pl.pod_id           = outEvent.telemetry.pod_id_buf.c_str();
+    pl.node_id          = outEvent.telemetry.node_id_buf.c_str();
     pl.bay_name         = outEvent.telemetry.bay_name_buf.c_str();
     pl.firmware_version = outEvent.telemetry.fw_buf.c_str();
     pl.status           = outEvent.telemetry.status_buf.c_str();

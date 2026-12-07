@@ -15,8 +15,8 @@ bool parseProvisionObject(JsonObjectConst obj, BackendProvisionCmd& out) {
   const char* act = obj["action"] | "";
   if (strcmp(act, "JOIN_CLUSTER") == 0) {
     out.action = BackendProvisionCmd::Action::JOIN_CLUSTER;
-  } else if (strcmp(act, "PROMOTE_MASTER") == 0) {
-    out.action = BackendProvisionCmd::Action::PROMOTE_MASTER;
+  } else if (strcmp(act, "PROMOTE_HUB") == 0 || strcmp(act, "PROMOTE_MASTER") == 0) {
+    out.action = BackendProvisionCmd::Action::PROMOTE_HUB;
   } else {
     return false;
   }
@@ -25,10 +25,10 @@ bool parseProvisionObject(JsonObjectConst obj, BackendProvisionCmd& out) {
   if (strlen(macStr) > 0 && !EspNowMesh::parseMac(String(macStr), out.target_mac)) {
     return false;
   }
-  out.assigned_pod_id   = String(obj["assigned_pod_id"] | (obj["pod_id"] | ""));
+  out.assigned_node_id  = String(obj["assigned_node_id"] | (obj["node_id"] | (obj["assigned_pod_id"] | (obj["pod_id"] | ""))));
   out.assigned_bay_name = String(obj["assigned_bay_name"] | (obj["bay_name"] | ""));
 
-  if (out.action == BackendProvisionCmd::Action::PROMOTE_MASTER) {
+  if (out.action == BackendProvisionCmd::Action::PROMOTE_HUB) {
     size_t pubLen = 0, nonceLen = 0, tagLen = 0, ctLen = 0;
     const String pubHex   = String(obj["sender_ecdh_pub_hex"] | "");
     const String nonceHex = String(obj["nonce_hex"] | "");
@@ -51,7 +51,7 @@ bool parseProvisionObject(JsonObjectConst obj, BackendProvisionCmd& out) {
 void TelemetryClient::begin(const String& wifiSsid, const String& wifiPass, const String& serverBaseUrl) {
   wifiSsid_  = wifiSsid;
   wifiPass_  = wifiPass;
-  serverUrl_ = serverBaseUrl.length() > 0 ? serverBaseUrl : String(SPOOLSYNC_SERVER_URL);
+  serverUrl_ = serverBaseUrl.length() > 0 ? serverBaseUrl : String(SPOOLCENTRAL_SERVER_URL);
   while (serverUrl_.endsWith("/")) serverUrl_.remove(serverUrl_.length() - 1);
 
   WiFi.mode(WIFI_STA);
@@ -81,18 +81,19 @@ uint8_t TelemetryClient::wifiChannel() const {
   return (primary >= BEACON_MIN_CHANNEL && primary <= BEACON_MAX_CHANNEL) ? primary : 1;
 }
 
-bool TelemetryClient::sendTelemetry(const PodTelemetryPayload& payload, PodTelemetryResponse& outResp) {
+bool TelemetryClient::sendTelemetry(const NodeTelemetryPayload& payload, NodeTelemetryResponse& outResp) {
   if (!isConnected() || serverUrl_.length() == 0) return false;
 
   JsonDocument doc;
-  doc["pod_id"]           = payload.pod_id;
+  doc["node_id"]          = payload.node_id;
+  doc["pod_id"]           = payload.node_id;
   doc["bay_name"]         = payload.bay_name;
   doc["gross_weight_g"]   = roundf(payload.gross_weight_g * 100.0f) / 100.0f;
   doc["status"]           = payload.status;
   doc["firmware_version"] = payload.firmware_version;
   doc["cfg_seq"]          = payload.cfg_seq;
-  if (payload.relayed_by_pod_id.length() > 0) {
-    doc["relayed_by"] = payload.relayed_by_pod_id;
+  if (payload.relayed_by_node_id.length() > 0) {
+    doc["relayed_by"] = payload.relayed_by_node_id;
   }
   if (payload.node_mac.length() > 0) {
     doc["mac"] = payload.node_mac;
@@ -124,7 +125,7 @@ bool TelemetryClient::sendTelemetry(const PodTelemetryPayload& payload, PodTelem
 
   WiFiClient client;
   HTTPClient http;
-  String endpoint = serverUrl_ + "/api/pods/telemetry";
+  String endpoint = serverUrl_ + "/api/nodes/telemetry";
   http.setTimeout(2500);
   if (!http.begin(client, endpoint)) return false;
   http.addHeader("Content-Type", "application/json");
@@ -173,8 +174,8 @@ bool TelemetryClient::forwardDiscoveredBeacon(const uint8_t beaconMac[6],
                                               const char* fwVersion,
                                               const uint8_t ecdhPub[32],
                                               int8_t rssi,
-                                              const String& masterPodId,
-                                              uint8_t masterChannel,
+                                              const String& hubNodeId,
+                                              uint8_t hubChannel,
                                               BackendProvisionCmd& outImmediateCmd) {
   outImmediateCmd = BackendProvisionCmd{};
   if (!isConnected() || serverUrl_.length() == 0) return false;
@@ -190,8 +191,8 @@ bool TelemetryClient::forwardDiscoveredBeacon(const uint8_t beaconMac[6],
   doc["firmware_version"]    = fwVersion ? fwVersion : "";
   doc["ecdh_public_key_hex"] = EspNowMesh::bytesToHex(ecdhPub, 32);
   doc["rssi"]                = rssi;
-  doc["discovered_by"]       = masterPodId;
-  doc["master_channel"]      = masterChannel;
+  doc["discovered_by"]       = hubNodeId;
+  doc["hub_channel"]         = hubChannel;
 
   String jsonBody;
   serializeJson(doc, jsonBody);
@@ -199,7 +200,7 @@ bool TelemetryClient::forwardDiscoveredBeacon(const uint8_t beaconMac[6],
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(2500);
-  if (!http.begin(client, serverUrl_ + "/api/pods/discovered")) return false;
+  if (!http.begin(client, serverUrl_ + "/api/nodes/discovered")) return false;
   http.addHeader("Content-Type", "application/json");
   const int code = http.POST(jsonBody);
   if (code != HTTP_CODE_OK && code != HTTP_CODE_CREATED) {
@@ -222,17 +223,17 @@ bool TelemetryClient::forwardDiscoveredBeacon(const uint8_t beaconMac[6],
   return true;
 }
 
-bool TelemetryClient::pollMasterCommands(const String& masterPodId,
-                                         uint8_t masterChannel,
-                                         MasterCommandBatch& outBatch) {
-  outBatch = MasterCommandBatch{};
+bool TelemetryClient::pollHubCommands(const String& hubNodeId,
+                                      uint8_t hubChannel,
+                                      HubCommandBatch& outBatch) {
+  outBatch = HubCommandBatch{};
   if (!isConnected() || serverUrl_.length() == 0) return false;
 
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(2000);
-  String url = serverUrl_ + "/api/pods/commands?master_pod_id=" + masterPodId +
-               "&channel=" + String(masterChannel);
+  String url = serverUrl_ + "/api/nodes/commands?hub_node_id=" + hubNodeId +
+               "&channel=" + String(hubChannel);
   if (!http.begin(client, url)) return false;
 
   const int code = http.GET();
@@ -255,7 +256,7 @@ bool TelemetryClient::pollMasterCommands(const String& masterPodId,
 
   if (doc["identify_nodes"].is<JsonArrayConst>()) {
     for (JsonObjectConst item : doc["identify_nodes"].as<JsonArrayConst>()) {
-      if (outBatch.identify_count >= MasterCommandBatch::MAX_IDENTIFY) break;
+      if (outBatch.identify_count >= HubCommandBatch::MAX_IDENTIFY) break;
       const char* macStr = item["mac"] | (item["target_mac"] | "");
       uint8_t mac[6] = {0};
       if (EspNowMesh::parseMac(String(macStr), mac)) {
@@ -268,7 +269,7 @@ bool TelemetryClient::pollMasterCommands(const String& masterPodId,
 
   if (doc["provision"].is<JsonArrayConst>()) {
     for (JsonObjectConst item : doc["provision"].as<JsonArrayConst>()) {
-      if (outBatch.provision_count >= MasterCommandBatch::MAX_PROVISION) break;
+      if (outBatch.provision_count >= HubCommandBatch::MAX_PROVISION) break;
       BackendProvisionCmd cmd;
       if (parseProvisionObject(item, cmd)) {
         outBatch.provisions[outBatch.provision_count++] = cmd;

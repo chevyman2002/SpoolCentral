@@ -1,8 +1,8 @@
 // ============================================================================
-// SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.4 OLED FW VERSION)
-// Single Binary for Master Bridge + Slave Pods | ESP-NOW + SpoolSync HTTP
+// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.5)
+// Single Binary for Hub Bridge + Nodes | ESP-NOW + SpoolCentral HTTP
 // ============================================================================
-#define FW_VERSION "8.4"
+#define FW_VERSION "8.5"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -31,8 +31,8 @@
 #define PIN_LED       8
 
 // --- Universal Setup Portal Credentials ---
-#define SETUP_AP_SSID "SpoolSync-Setup"
-#define SETUP_AP_PASS "spoolsync123"   // Must be >= 8 characters
+#define SETUP_AP_SSID "SpoolCentral-Setup"
+#define SETUP_AP_PASS "spoolcentral"   // Must be >= 8 characters
 
 // --- Hardware Objects ---
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
@@ -45,27 +45,27 @@ DNSServer dnsServer;
 WiFiClient telemetryClient; // Reusable client explicitly stopped after every POST
 
 // --- Persistent Configuration ---
-struct PodConfig {
-  bool isMaster;
+struct NodeConfig {
+  bool isHub;
   uint8_t wifiChannel;
   float scaleFactor;
   long scaleOffset;
-  char podName[24];      // Stable Pod ID (defaults to "SpoolSync-XXXX" from MAC)
-  char displayName[24];  // Friendly display name (editable at setup or from SpoolSync web UI)
-  char printerName[24];  // Optional assigned printer name (empty until linked on web UI)
+  char nodeName[24];       // Stable Node ID (defaults to "SpoolCentral-XXXX" from MAC)
+  char displayName[24];    // Friendly display name (editable at setup or from SpoolCentral web UI)
+  char printerName[24];    // Optional assigned printer name (empty until linked on web UI)
   uint8_t bayNum;
   char wifiSsid[33];
   char wifiPass[65];
-  char spoolSyncUrl[96]; // e.g. "http://<server-ip>:3000/api/pods/telemetry"
-  bool useFahrenheit;    // true = °F (default), false = °C (synced with SpoolSync Settings)
-  bool rfidEnabled;      // true = scan NFC tags & alert on missing tag; false = scale-only mode
+  char spoolCentralUrl[96];// e.g. "http://<server-ip>:3000/api/nodes/telemetry"
+  bool useFahrenheit;      // true = °F (default), false = °C (synced with SpoolCentral Settings)
+  bool rfidEnabled;        // true = scan NFC tags & alert on missing tag; false = scale-only mode
 } cfg;
 
 // --- ESP-NOW Telemetry Packet (<= 250 bytes) ---
 typedef struct __attribute__((packed)) {
   uint8_t msgType;          // 1 = Telemetry
   uint8_t mac[6];
-  char podName[24];
+  char nodeName[24];
   char printerName[24];
   uint8_t bayNum;
   float rawGrams;
@@ -76,15 +76,15 @@ typedef struct __attribute__((packed)) {
   char spoolMeta[48];       // Optional NDEF "Brand|Material|Color|Tare"
 } DryboxPacket;
 
-// --- ESP-NOW Master -> Slave Command Packet ---
+// --- ESP-NOW Hub -> Node Command Packet ---
 typedef struct __attribute__((packed)) {
   uint8_t msgType;          // 2 = Command
-  uint8_t targetMac[6];     // Specific slave MAC or FF:FF:FF:FF:FF:FF
+  uint8_t targetMac[6];     // Specific node MAC or FF:FF:FF:FF:FF:FF
   uint8_t cmdType;          // 1 = IDENTIFY (flash OLED), 2 = TARE
   uint8_t param;            // Duration in seconds for IDENTIFY
 } DryboxCmdPacket;
 
-struct PodRecord {
+struct NodeRecord {
   DryboxPacket pkt;
   unsigned long lastSeenMs;
 };
@@ -95,7 +95,7 @@ struct ScannedNet {
   bool encrypted;
 };
 
-std::vector<PodRecord> fleetPods;
+std::vector<NodeRecord> fleetNodes;
 std::vector<ScannedNet> scannedNets;
 bool setupPortalActive = false;
 unsigned long setupPortalStartedMs = 0;
@@ -181,7 +181,7 @@ bool wifiPsApplied = false;
 #define WIFI_OFFLINE_GRACE_MS   30000UL  // Wi-Fi disconnected continuously >= 30s
 
 bool isProlongedOutage() {
-  if (!cfg.isMaster || setupPortalActive) return false;
+  if (!cfg.isHub || setupPortalActive) return false;
   unsigned long now = millis();
   if (WiFi.status() != WL_CONNECTED) {
     if (wifiDownSinceMs == 0) wifiDownSinceMs = now;
@@ -225,8 +225,8 @@ void formatMacStr(const uint8_t *mac, char *out, size_t outSize) {
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
-void sendSlaveCommand(const uint8_t *targetMac, uint8_t cmdType, uint8_t param) {
-  if (!cfg.isMaster) return;
+void sendNodeCommand(const uint8_t *targetMac, uint8_t cmdType, uint8_t param) {
+  if (!cfg.isHub) return;
   DryboxCmdPacket cmd = {};
   cmd.msgType = 2;
   memcpy(cmd.targetMac, targetMac, 6);
@@ -234,19 +234,19 @@ void sendSlaveCommand(const uint8_t *targetMac, uint8_t cmdType, uint8_t param) 
   cmd.param = param;
   uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
   esp_now_send(bcast, (uint8_t *)&cmd, sizeof(cmd));
-  NET_LOG("ESP-NOW cmd=%u param=%u forwarded to slave", cmdType, param);
+  NET_LOG("ESP-NOW cmd=%u param=%u forwarded to node", cmdType, param);
 }
 
 void printNetDiagnostics() {
-  Serial.println("=== SpoolSync Network Diagnostics ===");
+  Serial.println("=== SpoolCentral Network Diagnostics ===");
   Serial.printf("Debug Output : %s (send 'debug' or 'd' to toggle)\n", netDebugEnabled ? "ON" : "OFF");
-  Serial.printf("Role         : %s | Portal: %s\n", cfg.isMaster ? "MASTER" : "SLAVE", setupPortalActive ? "ACTIVE" : "OFF");
+  Serial.printf("Role         : %s | Portal: %s\n", cfg.isHub ? "HUB" : "NODE", setupPortalActive ? "ACTIVE" : "OFF");
   Serial.printf("Wi-Fi Mode   : %d | Status: %d | Ch: %d\n", WiFi.getMode(), WiFi.status(), WiFi.channel());
   Serial.printf("SSID         : '%s'\n", cfg.wifiSsid);
   Serial.printf("STA IP       : %s | AP IP: %s\n", WiFi.localIP().toString().c_str(), WiFi.softAPIP().toString().c_str());
-  Serial.printf("Sync URL     : '%s'\n", cfg.spoolSyncUrl);
+  Serial.printf("Sync URL     : '%s'\n", cfg.spoolCentralUrl);
   Serial.printf("Last Sync    : %s (code=%d)\n", lastSyncStatus, lastHttpCode);
-  Serial.println("=====================================");
+  Serial.println("========================================");
 }
 
 void handleSerialCommands() {
@@ -278,13 +278,13 @@ void handleSerialCommands() {
 }
 
 // ============================================================================
-// ESP-NOW RECEIVE CALLBACK (Master Collects Telemetry / Slaves Receive Commands)
+// ESP-NOW RECEIVE CALLBACK (Hub Collects Telemetry / Nodes Receive Commands)
 // ============================================================================
 void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (len <= 0 || !data) return;
 
-  // Slave Pod receiving Master command (IDENTIFY / TARE)
-  if (!cfg.isMaster && len == sizeof(DryboxCmdPacket) && data[0] == 2) {
+  // Regular Node receiving Hub command (IDENTIFY / TARE)
+  if (!cfg.isHub && len == sizeof(DryboxCmdPacket) && data[0] == 2) {
     DryboxCmdPacket cmd;
     memcpy(&cmd, data, sizeof(DryboxCmdPacket));
     uint8_t myMac[6] = {0};
@@ -298,73 +298,83 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
     return;
   }
 
-  if (!cfg.isMaster || len != sizeof(DryboxPacket)) return;
+  if (!cfg.isHub || len != sizeof(DryboxPacket)) return;
   DryboxPacket incoming;
   memcpy(&incoming, data, sizeof(DryboxPacket));
   if (incoming.msgType != 1) return;
 
-  NET_LOG("ESP-NOW rx pod='%s' bay=%u weight=%.1fg RH=%.0f%%",
-          incoming.podName, incoming.bayNum, incoming.settledGrams, incoming.humidity);
+  NET_LOG("ESP-NOW rx node='%s' bay=%u weight=%.1fg RH=%.0f%%",
+          incoming.nodeName, incoming.bayNum, incoming.settledGrams, incoming.humidity);
 
-  for (auto &pod : fleetPods) {
-    if (memcmp(pod.pkt.mac, incoming.mac, 6) == 0) {
-      pod.pkt = incoming;
-      pod.lastSeenMs = millis();
+  for (auto &node : fleetNodes) {
+    if (memcmp(node.pkt.mac, incoming.mac, 6) == 0) {
+      node.pkt = incoming;
+      node.lastSeenMs = millis();
       return;
     }
   }
-  PodRecord rec;
+  NodeRecord rec;
   rec.pkt = incoming;
   rec.lastSeenMs = millis();
-  fleetPods.push_back(rec);
+  fleetNodes.push_back(rec);
 }
 
 // ============================================================================
 // PREFERENCES LOAD / SAVE (Brand-Agnostic MAC-Based Default Naming)
+// NOTE: NVS namespace "drybox" and existing key names ("isMaster", "pod", etc.)
+//       are preserved unchanged so live v8.4 nodes retain Wi-Fi, calibration,
+//       and identity across LAN OTA upgrades to v8.5.
 // ============================================================================
-void buildDefaultPodName(char *out, size_t outSize) {
+void buildDefaultNodeName(char *out, size_t outSize) {
   uint8_t mac[6] = {0};
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
-  snprintf(out, outSize, "SpoolSync-%02X%02X", mac[4], mac[5]);
+  snprintf(out, outSize, "SpoolCentral-%02X%02X", mac[4], mac[5]);
 }
 
 void loadConfig() {
-  char defaultPod[24];
-  buildDefaultPodName(defaultPod, sizeof(defaultPod));
+  char defaultNode[24];
+  buildDefaultNodeName(defaultNode, sizeof(defaultNode));
 
   prefs.begin("drybox", true);
-  cfg.isMaster    = prefs.getBool("isMaster", false);
+  cfg.isHub       = prefs.getBool("isMaster", false);
   cfg.wifiChannel = prefs.getUChar("chan", 1);
   cfg.scaleFactor = prefs.getFloat("calFac", 420.0f);
   cfg.scaleOffset = prefs.getLong("calOff", 0);
   cfg.bayNum      = prefs.getUChar("bay", 1);
-  strlcpy(cfg.podName,      prefs.getString("pod", defaultPod).c_str(), sizeof(cfg.podName));
-  strlcpy(cfg.displayName,  prefs.getString("disp", cfg.podName).c_str(), sizeof(cfg.displayName));
-  strlcpy(cfg.printerName,  prefs.getString("prn", "").c_str(), sizeof(cfg.printerName));
-  strlcpy(cfg.wifiSsid,     prefs.getString("ssid", "").c_str(), sizeof(cfg.wifiSsid));
-  strlcpy(cfg.wifiPass,     prefs.getString("pass", "").c_str(), sizeof(cfg.wifiPass));
-  strlcpy(cfg.spoolSyncUrl, prefs.getString("sync", "http://192.168.4.204:3000/api/pods/telemetry").c_str(), sizeof(cfg.spoolSyncUrl));
+  strlcpy(cfg.nodeName,        prefs.getString("pod", defaultNode).c_str(), sizeof(cfg.nodeName));
+  strlcpy(cfg.displayName,     prefs.getString("disp", cfg.nodeName).c_str(), sizeof(cfg.displayName));
+  strlcpy(cfg.printerName,     prefs.getString("prn", "").c_str(), sizeof(cfg.printerName));
+  strlcpy(cfg.wifiSsid,        prefs.getString("ssid", "").c_str(), sizeof(cfg.wifiSsid));
+  strlcpy(cfg.wifiPass,        prefs.getString("pass", "").c_str(), sizeof(cfg.wifiPass));
+  strlcpy(cfg.spoolCentralUrl, prefs.getString("sync", "http://192.168.1.100:3000/api/nodes/telemetry").c_str(), sizeof(cfg.spoolCentralUrl));
   cfg.useFahrenheit = prefs.getBool("useF", true);
   cfg.rfidEnabled   = prefs.getBool("rfid", true);
   prefs.end();
 
-  if (strlen(cfg.podName) == 0) strlcpy(cfg.podName, defaultPod, sizeof(cfg.podName));
-  if (strlen(cfg.displayName) == 0) strlcpy(cfg.displayName, cfg.podName, sizeof(cfg.displayName));
+  if (strlen(cfg.nodeName) == 0) strlcpy(cfg.nodeName, defaultNode, sizeof(cfg.nodeName));
+  if (strlen(cfg.displayName) == 0) strlcpy(cfg.displayName, cfg.nodeName, sizeof(cfg.displayName));
+
+  // Smoothly migrate legacy /api/pods/telemetry URLs in memory while preserving NVS compatibility
+  String loadedUrl(cfg.spoolCentralUrl);
+  if (loadedUrl.endsWith("/api/pods/telemetry")) {
+    loadedUrl.replace("/api/pods/telemetry", "/api/nodes/telemetry");
+    strlcpy(cfg.spoolCentralUrl, loadedUrl.c_str(), sizeof(cfg.spoolCentralUrl));
+  }
 }
 
 void saveConfig() {
   prefs.begin("drybox", false);
-  prefs.putBool("isMaster", cfg.isMaster);
+  prefs.putBool("isMaster", cfg.isHub);
   prefs.putUChar("chan", cfg.wifiChannel);
   prefs.putFloat("calFac", cfg.scaleFactor);
   prefs.putLong("calOff", cfg.scaleOffset);
   prefs.putUChar("bay", cfg.bayNum);
-  prefs.putString("pod", cfg.podName);
+  prefs.putString("pod", cfg.nodeName);
   prefs.putString("disp", cfg.displayName);
   prefs.putString("prn", cfg.printerName);
   prefs.putString("ssid", cfg.wifiSsid);
   prefs.putString("pass", cfg.wifiPass);
-  prefs.putString("sync", cfg.spoolSyncUrl);
+  prefs.putString("sync", cfg.spoolCentralUrl);
   prefs.putBool("useF", cfg.useFahrenheit);
   prefs.putBool("rfid", cfg.rfidEnabled);
   prefs.end();
@@ -397,7 +407,7 @@ void scanNfcTag() {
       latchedWeightG = 0.0f;
       if (changed) {
         lastActivityMs = now;
-        if (cfg.isMaster) lastSyncMs = 0;
+        if (cfg.isHub) lastSyncMs = 0;
       }
     }
   } else {
@@ -411,7 +421,7 @@ void scanNfcTag() {
       strlcpy(currentUid, "NONE", sizeof(currentUid));
       currentMeta[0] = '\0';
       latchedWeightG = 0.0f;
-      if (cfg.isMaster) lastSyncMs = 0;
+      if (cfg.isHub) lastSyncMs = 0;
     }
     return;
   }
@@ -462,7 +472,7 @@ void scanNfcTag() {
         }
         currentMeta[outIdx] = '\0';
       }
-      if (cfg.isMaster) lastSyncMs = 0;
+      if (cfg.isHub) lastSyncMs = 0;
     }
   } else if (strcmp(currentUid, "NONE") != 0) {
     // Tag is currently out of antenna range (e.g. rotated to opposite side of spool).
@@ -483,7 +493,7 @@ void scanNfcTag() {
         serverSpoolIdentified = false;
         untaggedSpoolSinceMs = (rawGrams >= SPOOL_PRESENT_G) ? now : 0;
         lastActivityMs = now;
-        if (cfg.isMaster) lastSyncMs = 0;
+        if (cfg.isHub) lastSyncMs = 0;
       } else if (settledGrams >= SPOOL_PRESENT_G && settledGrams < latchedWeightG && deltaDown <= 25.0f) {
         // Gradually follow normal filament print depletion downward so long prints never false-unlatch
         latchedWeightG = settledGrams;
@@ -494,7 +504,7 @@ void scanNfcTag() {
       strlcpy(currentUid, "NONE", sizeof(currentUid));
       currentMeta[0] = '\0';
       lastActivityMs = now;
-      if (cfg.isMaster) lastSyncMs = 0;
+      if (cfg.isHub) lastSyncMs = 0;
     }
   } else {
     // No latched UID: if a spool is sitting on the scale without a tag, start the missing-tag grace timer
@@ -571,7 +581,7 @@ void renderOled() {
       if (strlen(cfg.printerName) > 0) {
         display.printf("%s S%d (%lus)", cfg.printerName, cfg.bayNum, (identifyUntilMs - millis() + 999UL) / 1000UL);
       } else {
-        display.printf("ID:%s (%lus)", cfg.podName, (identifyUntilMs - millis() + 999UL) / 1000UL);
+        display.printf("ID:%s (%lus)", cfg.nodeName, (identifyUntilMs - millis() + 999UL) / 1000UL);
       }
       display.display();
       return;
@@ -615,12 +625,12 @@ void renderOled() {
   if (setupPortalActive) {
     display.setTextSize(1);
     display.setCursor(0, 2);
-    display.println("SPOOLSYNC SETUP");
+    display.println("SPOOLCENTRAL SETUP");
     display.setCursor(0, 18);
     display.println("AP: " SETUP_AP_SSID);
     display.println("PW: " SETUP_AP_PASS);
     display.println("IP: 192.168.4.1");
-    if (cfg.isMaster && strlen(cfg.wifiSsid) > 0) {
+    if (cfg.isHub && strlen(cfg.wifiSsid) > 0) {
       uint8_t clients = WiFi.softAPgetStationNum();
       if (clients > 0) {
         display.printf("Clients: %u (paused)", clients);
@@ -643,7 +653,7 @@ void renderOled() {
     snprintf(hdrBuf, sizeof(hdrBuf), "%.14s", cfg.displayName);
   }
   if (linkLost) {
-    // High-contrast inverted warning pill in the yellow zone when SpoolSync/Wi-Fi is unreachable
+    // High-contrast inverted warning pill in the yellow zone when SpoolCentral/Wi-Fi is unreachable
     display.setCursor(0, 2);
     display.printf("%.11s", hdrBuf);
     const char *badge = (WiFi.status() != WL_CONNECTED) ? "!NO WIFI" : "!OFFLINE";
@@ -663,7 +673,7 @@ void renderOled() {
     display.setTextColor(SSD1306_WHITE);
   } else {
     display.setCursor(0, 2);
-    display.printf("%s %s", hdrBuf, cfg.isMaster ? "[M]" : "[S]");
+    display.printf("%s %s", hdrBuf, cfg.isHub ? "[H]" : "[N]");
   }
 
   // Weight & RH%/Temp strictly below yellow split (y >= 18)
@@ -714,12 +724,12 @@ void renderOled() {
     display.print("! NO TAG - IDENTIFY");
   } else if (showNetPage) {
     display.setTextWrap(false);
-    if (cfg.isMaster && WiFi.status() == WL_CONNECTED) {
+    if (cfg.isHub && WiFi.status() == WL_CONNECTED) {
       display.print(WiFi.localIP().toString());
     } else {
-      display.printf("CH:%d %s", cfg.wifiChannel, cfg.isMaster ? "NO-WIFI" : "ESPNOW");
+      display.printf("CH:%d %s", cfg.wifiChannel, cfg.isHub ? "NO-WIFI" : "ESPNOW");
     }
-    // Right-aligned firmware version in bottom-right corner (e.g. "v8.4")
+    // Right-aligned firmware version in bottom-right corner (e.g. "v8.5")
     char fwTag[12];
     snprintf(fwTag, sizeof(fwTag), "v%s", FW_VERSION);
     int fwX = 128 - ((int)strlen(fwTag) * 6);
@@ -833,29 +843,29 @@ void handleRoot() {
                 "input,select,button{width:100%;padding:8px;margin:6px 0;box-sizing:border-box}"
                 ".card{background:#1e1e1e;padding:12px;border-radius:8px;margin-bottom:14px}"
                 ".row{display:flex;gap:8px;align-items:center}.row select{flex:1}.row button{width:auto;white-space:nowrap}</style></head><body>";
-  html += "<h2>Smart Drybox (" + htmlEscape(cfg.displayName) + ")</h2>";
+  html += "<h2>SpoolCentral Node (" + htmlEscape(cfg.displayName) + ")</h2>";
   float dispTemp = cfg.useFahrenheit ? ((tempC * 9.0f / 5.0f) + 32.0f) : tempC;
   const char *unitLbl = cfg.useFahrenheit ? " F" : " C";
   html += "<div class='card'><b>Live:</b> " + String(rawGrams, 1) + " g | <b>Settled:</b> " + String(settledGrams, 1) +
           " g<br><b>RH:</b> " + String(humidity, 1) + "% | <b>Temp:</b> " + String(dispTemp, 1) +
           String(unitLbl) + "<br><b>NFC UID:</b> " + String(currentUid) + " (" + htmlEscape(currentMeta) + ")";
-  if (cfg.isMaster && !setupPortalActive) {
+  if (cfg.isHub && !setupPortalActive) {
     String syncAge = lastSyncAttemptMs > 0 ? (" (" + String((millis() - lastSyncAttemptMs) / 1000UL) + "s ago)") : "";
     html += "<br><b>Wi-Fi IP:</b> " + WiFi.localIP().toString() + " (Ch " + String(WiFi.channel()) + ", " + String(WiFi.RSSI()) + " dBm)" +
-            "<br><b>Last SpoolSync POST:</b> " + htmlEscape(lastSyncStatus) + syncAge +
+            "<br><b>Last SpoolCentral POST:</b> " + htmlEscape(lastSyncStatus) + syncAge +
             "<br><a href='/sync'><button>Push Telemetry Now</button></a>";
   }
   html += "<br><a href='/tare'><button>Tare Scale (0g)</button></a></div>";
 
   html += "<form class='card' method='POST' action='/save'>"
-          "<label>Role</label><select name='role'><option value='0'" + String(!cfg.isMaster ? " selected" : "") + ">Slave Pod (ESP-NOW)</option>"
-          "<option value='1'" + String(cfg.isMaster ? " selected" : "") + ">Master Bridge (Wi-Fi + SpoolSync)</option></select>"
-          "<label>Pod Name (editable here or in SpoolSync web UI)</label><input name='pod' value='" + htmlEscape(cfg.displayName) + "'>"
-          "<label>Printer Name (optional &mdash; or link in SpoolSync web UI)</label><input name='prn' placeholder='Leave blank to assign in SpoolSync' value='" + htmlEscape(cfg.printerName) + "'>"
+          "<label>Role</label><select name='role'><option value='0'" + String(!cfg.isHub ? " selected" : "") + ">Node (ESP-NOW)</option>"
+          "<option value='1'" + String(cfg.isHub ? " selected" : "") + ">Hub Bridge (Wi-Fi + SpoolCentral)</option></select>"
+          "<label>Node Name (editable here or in SpoolCentral web UI)</label><input name='node' value='" + htmlEscape(cfg.displayName) + "'>"
+          "<label>Printer Name (optional &mdash; or link in SpoolCentral web UI)</label><input name='prn' placeholder='Leave blank to assign in SpoolCentral' value='" + htmlEscape(cfg.printerName) + "'>"
           "<label>Slot / Bay # (optional)</label><input type='number' name='bay' value='" + String(cfg.bayNum) + "'>"
           "<label>ESP-NOW Wi-Fi Channel (1-11)</label><input type='number' name='chan' value='" + String(cfg.wifiChannel) + "'>"
           "<label>Scale Calibration Factor</label><input name='cal' value='" + String(cfg.scaleFactor, 2) + "'>"
-          "<label>Wi-Fi Network (Master Only, 2.4 GHz)</label>"
+          "<label>Wi-Fi Network (Hub Only, 2.4 GHz)</label>"
           "<div class='row'><select id='ssidSel' name='ssid_sel'>";
   for (const auto &net : scannedNets) {
     bool sel = (strlen(cfg.wifiSsid) > 0 && strcmp(net.ssid, cfg.wifiSsid) == 0);
@@ -869,7 +879,7 @@ void handleRoot() {
           "<label>Wi-Fi Password</label><input type='password' name='pass' value='" + htmlEscape(cfg.wifiPass) + "'>"
           "<label>Temperature Unit</label><select name='unit'><option value='F'" + String(cfg.useFahrenheit ? " selected" : "") + ">Fahrenheit (&deg;F)</option>"
           "<option value='C'" + String(!cfg.useFahrenheit ? " selected" : "") + ">Celsius (&deg;C)</option></select>"
-          "<label>SpoolSync Telemetry URL</label><input name='sync' value='" + htmlEscape(cfg.spoolSyncUrl) + "'>"
+          "<label>SpoolCentral Telemetry URL</label><input name='sync' value='" + htmlEscape(cfg.spoolCentralUrl) + "'>"
           "<button type='submit'>Save &amp; Reboot</button></form>";
 
   html += "<script>"
@@ -890,11 +900,11 @@ void handleRoot() {
           "finally{btn.disabled=false;btn.innerHTML='&#x21BB; Scan';}"
           "});</script>";
 
-  if (cfg.isMaster) {
-    html += "<div class='card'><h3>Connected Drybox Fleet (" + String(fleetPods.size()) + ")</h3>";
-    for (auto &p : fleetPods) {
-      html += "<div><b>" + htmlEscape(p.pkt.printerName) + " Bay " + String(p.pkt.bayNum) + " (" + htmlEscape(p.pkt.podName) + "):</b> " +
-              String(p.pkt.settledGrams, 1) + "g | " + String(p.pkt.humidity, 0) + "% RH | UID:" + String(p.pkt.nfcUid) + "</div>";
+  if (cfg.isHub) {
+    html += "<div class='card'><h3>Connected Node Fleet (" + String(fleetNodes.size()) + ")</h3>";
+    for (auto &n : fleetNodes) {
+      html += "<div><b>" + htmlEscape(n.pkt.printerName) + " Bay " + String(n.pkt.bayNum) + " (" + htmlEscape(n.pkt.nodeName) + "):</b> " +
+              String(n.pkt.settledGrams, 1) + "g | " + String(n.pkt.humidity, 0) + "% RH | UID:" + String(n.pkt.nfcUid) + "</div>";
     }
     html += "</div>";
   }
@@ -903,11 +913,12 @@ void handleRoot() {
 }
 
 void handleSave() {
-  if (server.hasArg("role")) cfg.isMaster = (server.arg("role") == "1");
-  if (server.hasArg("pod"))  {
-    String v = server.arg("pod"); v.trim();
+  if (server.hasArg("role")) cfg.isHub = (server.arg("role") == "1");
+  if (server.hasArg("node") || server.hasArg("pod")) {
+    String v = server.hasArg("node") ? server.arg("node") : server.arg("pod");
+    v.trim();
     if (v.length() > 0) {
-      strlcpy(cfg.podName, v.c_str(), sizeof(cfg.podName));
+      strlcpy(cfg.nodeName, v.c_str(), sizeof(cfg.nodeName));
       strlcpy(cfg.displayName, v.c_str(), sizeof(cfg.displayName));
     }
   }
@@ -927,9 +938,9 @@ void handleSave() {
   }
   if (server.hasArg("pass")) strlcpy(cfg.wifiPass, server.arg("pass").c_str(), sizeof(cfg.wifiPass));
   if (server.hasArg("unit")) cfg.useFahrenheit = (server.arg("unit") != "C");
-  if (server.hasArg("sync")) { String v = server.arg("sync"); v.trim(); strlcpy(cfg.spoolSyncUrl, v.c_str(), sizeof(cfg.spoolSyncUrl)); }
+  if (server.hasArg("sync")) { String v = server.arg("sync"); v.trim(); strlcpy(cfg.spoolCentralUrl, v.c_str(), sizeof(cfg.spoolCentralUrl)); }
   saveConfig();
-  NET_LOG("Config saved -> role=%s ssid='%s' url='%s'", cfg.isMaster ? "MASTER" : "SLAVE", cfg.wifiSsid, cfg.spoolSyncUrl);
+  NET_LOG("Config saved -> role=%s ssid='%s' url='%s'", cfg.isHub ? "HUB" : "NODE", cfg.wifiSsid, cfg.spoolCentralUrl);
   server.send(200, "text/plain", "Saved. Rebooting...");
   delay(600);
   ESP.restart();
@@ -943,17 +954,17 @@ void handleTare() {
 
 void handleIdentifyHttp() {
   uint8_t sec = server.hasArg("sec") ? constrain(server.arg("sec").toInt(), 1, 60) : 10;
-  String targetPod = server.hasArg("pod") ? server.arg("pod") : "";
-  targetPod.trim();
-  if (targetPod.length() == 0 || targetPod.equalsIgnoreCase(cfg.podName)) {
+  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("pod") ? server.arg("pod") : "");
+  targetNode.trim();
+  if (targetNode.length() == 0 || targetNode.equalsIgnoreCase(cfg.nodeName)) {
     triggerIdentify(sec);
     server.send(200, "application/json", "{\"ok\":true,\"target\":\"self\"}");
     return;
   }
-  for (auto &p : fleetPods) {
-    if (targetPod.equalsIgnoreCase(p.pkt.podName)) {
-      sendSlaveCommand(p.pkt.mac, 1, sec);
-      server.send(200, "application/json", "{\"ok\":true,\"target\":\"slave\"}");
+  for (auto &n : fleetNodes) {
+    if (targetNode.equalsIgnoreCase(n.pkt.nodeName)) {
+      sendNodeCommand(n.pkt.mac, 1, sec);
+      server.send(200, "application/json", "{\"ok\":true,\"target\":\"node\"}");
       return;
     }
   }
@@ -962,21 +973,21 @@ void handleIdentifyHttp() {
 }
 
 void handleRemoteTareHttp() {
-  String targetPod = server.hasArg("pod") ? server.arg("pod") : "";
-  targetPod.trim();
-  if (targetPod.length() == 0 || targetPod.equalsIgnoreCase(cfg.podName)) {
+  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("pod") ? server.arg("pod") : "");
+  targetNode.trim();
+  if (targetNode.length() == 0 || targetNode.equalsIgnoreCase(cfg.nodeName)) {
     performTare();
     server.send(200, "application/json", "{\"ok\":true,\"target\":\"self\"}");
     return;
   }
-  for (auto &p : fleetPods) {
-    if (targetPod.equalsIgnoreCase(p.pkt.podName)) {
-      sendSlaveCommand(p.pkt.mac, 2, 0);
-      server.send(200, "application/json", "{\"ok\":true,\"target\":\"slave\"}");
+  for (auto &n : fleetNodes) {
+    if (targetNode.equalsIgnoreCase(n.pkt.nodeName)) {
+      sendNodeCommand(n.pkt.mac, 2, 0);
+      server.send(200, "application/json", "{\"ok\":true,\"target\":\"node\"}");
       return;
     }
   }
-  server.send(404, "application/json", "{\"error\":\"pod not in fleet\"}");
+  server.send(404, "application/json", "{\"error\":\"node not in fleet\"}");
 }
 
 // 2-Point Guided Scale Calibration: after taring empty scale, place known_g weight and call /calibrate?known_g=500
@@ -998,7 +1009,7 @@ void handleCalibrateHttp() {
   float measured = scale.get_units(5);
   rawGrams = settledGrams = stableAnchorGrams = measured;
   lastActivityMs = millis();
-  if (cfg.isMaster) lastSyncMs = 0;
+  if (cfg.isHub) lastSyncMs = 0;
   char resp[128];
   snprintf(resp, sizeof(resp), "{\"ok\":true,\"scale_factor\":%.4f,\"measured_g\":%.1f}", cfg.scaleFactor, measured);
   NET_LOG("Scale calibrated with %.1fg -> factor=%.4f (measured=%.1fg)", knownG, cfg.scaleFactor, measured);
@@ -1015,7 +1026,7 @@ void renderBootWifiOled(uint8_t attempt, uint8_t maxAttempts, unsigned long secE
   display.setCursor(0, 20);
   display.printf("SSID: %.15s\n", cfg.wifiSsid);
   display.printf("Try %u/%u (%lus / %lus)\n", attempt, maxAttempts, secElapsed, WIFI_BOOT_ATTEMPT_MS / 1000UL);
-  display.printf("Pod: %.16s", cfg.displayName);
+  display.printf("Node: %.16s", cfg.displayName);
   display.display();
 }
 
@@ -1038,14 +1049,14 @@ void startSetupPortal(const char *reason, bool isFallback) {
   server.begin();
   Serial.printf("[BOOT] Setup portal active (reason=%s, auto_retry=%s, nets=%u) -> AP:%s IP:%s\n",
                 reason,
-                (cfg.isMaster && strlen(cfg.wifiSsid) > 0) ? "2m_idle" : "off",
+                (cfg.isHub && strlen(cfg.wifiSsid) > 0) ? "2m_idle" : "off",
                 (unsigned int)scannedNets.size(),
                 SETUP_AP_SSID,
                 WiFi.softAPIP().toString().c_str());
 }
 
 // ============================================================================
-// MASTER -> SPOOLSYNC LOCAL HTTP POST (Single-Packet + Explicit Socket Cleanup)
+// HUB -> SPOOLCENTRAL LOCAL HTTP POST (Single-Packet + Explicit Socket Cleanup)
 // ============================================================================
 const char *httpErrLabel(int code) {
   switch (code) {
@@ -1104,7 +1115,7 @@ int postJsonSinglePacket(const char *url, const String &payload, String &respBod
   req += " HTTP/1.1\r\nHost: ";
   req += host;
   if (port != 80) { req += ":"; req += String(port); }
-  req += "\r\nUser-Agent: SpoolSyncPod/" FW_VERSION;
+  req += "\r\nUser-Agent: SpoolCentralNode/" FW_VERSION;
   req += "\r\nContent-Type: application/json\r\nContent-Length: ";
   req += String(payload.length());
   req += "\r\nConnection: close\r\n\r\n";
@@ -1214,9 +1225,9 @@ int postJsonSinglePacket(const char *url, const String &payload, String &respBod
   return httpCode;
 }
 
-void pushFleetToSpoolSync() {
-  if (!cfg.isMaster) {
-    NET_LOG("Skip HTTP POST: role is SLAVE");
+void pushFleetToSpoolCentral() {
+  if (!cfg.isHub) {
+    NET_LOG("Skip HTTP POST: role is NODE");
     return;
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -1245,11 +1256,11 @@ void pushFleetToSpoolSync() {
     WiFi.setTxPower(WIFI_POWER_8_5dBm);
     wifiPsApplied = true;
   }
-  if (strlen(cfg.spoolSyncUrl) < 10) {
+  if (strlen(cfg.spoolCentralUrl) < 10) {
     badTelemetryUrl = true;
     serverUnreachable = true;
     strlcpy(lastSyncStatus, "ERR: Telemetry URL not set", sizeof(lastSyncStatus));
-    NET_LOG("Skip HTTP POST: spoolSyncUrl too short ('%s')", cfg.spoolSyncUrl);
+    NET_LOG("Skip HTTP POST: spoolCentralUrl too short ('%s')", cfg.spoolCentralUrl);
     return;
   }
 
@@ -1257,7 +1268,11 @@ void pushFleetToSpoolSync() {
   JsonArray arr = doc["pods"].to<JsonArray>();
 
   JsonObject selfObj = arr.add<JsonObject>();
-  selfObj["pod"]          = cfg.podName;
+  selfObj["pod"]          = cfg.nodeName;
+  selfObj["node"]         = cfg.nodeName;
+  selfObj["pod_id"]       = cfg.nodeName;
+  selfObj["node_id"]      = cfg.nodeName;
+  selfObj["role"]         = cfg.isHub ? "hub" : "node";
   selfObj["printer"]      = cfg.printerName;
   selfObj["bay"]          = cfg.bayNum;
   selfObj["mac"]          = WiFi.macAddress();
@@ -1271,35 +1286,39 @@ void pushFleetToSpoolSync() {
   selfObj["nfc_uid"]      = currentUid;
   selfObj["spool_meta"]   = currentMeta;
 
-  for (auto &p : fleetPods) {
-    if (millis() - p.lastSeenMs > 60000UL) continue;
-    char slaveMacStr[18];
-    formatMacStr(p.pkt.mac, slaveMacStr, sizeof(slaveMacStr));
+  for (auto &n : fleetNodes) {
+    if (millis() - n.lastSeenMs > 60000UL) continue;
+    char nodeMacStr[18];
+    formatMacStr(n.pkt.mac, nodeMacStr, sizeof(nodeMacStr));
     JsonObject obj = arr.add<JsonObject>();
-    obj["pod"]        = p.pkt.podName;
-    obj["printer"]    = p.pkt.printerName;
-    obj["bay"]        = p.pkt.bayNum;
-    obj["mac"]        = slaveMacStr;
+    obj["pod"]        = n.pkt.nodeName;
+    obj["node"]       = n.pkt.nodeName;
+    obj["pod_id"]     = n.pkt.nodeName;
+    obj["node_id"]    = n.pkt.nodeName;
+    obj["role"]       = "node";
+    obj["printer"]    = n.pkt.printerName;
+    obj["bay"]        = n.pkt.bayNum;
+    obj["mac"]        = nodeMacStr;
     obj["fw"]         = FW_VERSION;
-    obj["raw_g"]      = round(p.pkt.rawGrams * 10.0) / 10.0;
-    obj["settled_g"]  = round(p.pkt.settledGrams * 10.0) / 10.0;
-    obj["humidity"]   = round(p.pkt.humidity * 10.0) / 10.0;
-    obj["temp_c"]     = round(p.pkt.tempC * 10.0) / 10.0;
-    obj["nfc_uid"]    = p.pkt.nfcUid;
-    obj["spool_meta"] = p.pkt.spoolMeta;
+    obj["raw_g"]      = round(n.pkt.rawGrams * 10.0) / 10.0;
+    obj["settled_g"]  = round(n.pkt.settledGrams * 10.0) / 10.0;
+    obj["humidity"]   = round(n.pkt.humidity * 10.0) / 10.0;
+    obj["temp_c"]     = round(n.pkt.tempC * 10.0) / 10.0;
+    obj["nfc_uid"]    = n.pkt.nfcUid;
+    obj["spool_meta"] = n.pkt.spoolMeta;
   }
 
   String payload;
   serializeJson(doc, payload);
 
   lastSyncAttemptMs = millis();
-  NET_LOG("POST %s (bytes=%u)", cfg.spoolSyncUrl, (unsigned int)payload.length());
+  NET_LOG("POST %s (bytes=%u)", cfg.spoolCentralUrl, (unsigned int)payload.length());
 
   String respBody = "";
   lastHttpCode = -1;
   unsigned long tPostStart = millis();
   for (int attempt = 0; attempt < 2; attempt++) {
-    lastHttpCode = postJsonSinglePacket(cfg.spoolSyncUrl, payload, respBody, 5000, 6000);
+    lastHttpCode = postJsonSinglePacket(cfg.spoolCentralUrl, payload, respBody, 5000, 6000);
     if (lastHttpCode == -100) {
       badTelemetryUrl = true;
       serverUnreachable = true;
@@ -1320,7 +1339,7 @@ void pushFleetToSpoolSync() {
     snprintf(lastSyncStatus, sizeof(lastSyncStatus), "HTTP %d (%lums)", lastHttpCode, millis() - tPostStart);
     NET_LOG("Response: %s (%u bytes)", lastSyncStatus, (unsigned int)respBody.length());
 
-    // Parse server -> pod commands (identify, tare_now, temp_unit, desiccant_alert, low_filament_alert)
+    // Parse server -> node commands (identify, tare_now, temp_unit, desiccant_alert, low_filament_alert)
     if (respBody.length() > 2) {
       JsonDocument respDoc;
       if (deserializeJson(respDoc, respBody) == DeserializationError::Ok) {
@@ -1338,12 +1357,12 @@ void pushFleetToSpoolSync() {
           if (wantRfid != cfg.rfidEnabled) {
             cfg.rfidEnabled = wantRfid;
             globalCfgChanged = true;
-            NET_LOG("RFID scanning %s via SpoolSync Settings", cfg.rfidEnabled ? "ENABLED" : "DISABLED");
+            NET_LOG("RFID scanning %s via SpoolCentral Settings", cfg.rfidEnabled ? "ENABLED" : "DISABLED");
           }
         }
         if (globalCfgChanged) saveConfig();
-        auto applyPodResp = [&](JsonObject item, const char *pid) {
-          bool isSelf = (!pid || strcasecmp(pid, cfg.podName) == 0);
+        auto applyNodeResp = [&](JsonObject item, const char *nid) {
+          bool isSelf = (!nid || strcasecmp(nid, cfg.nodeName) == 0);
           bool doId = item["identify"] | false;
           uint8_t idSec = item["identify_seconds"] | 10;
           bool doTare = item["tare_now"] | false;
@@ -1361,7 +1380,7 @@ void pushFleetToSpoolSync() {
               hasServerNet = false;
               serverSpoolLabel[0] = '\0';
             }
-            // Sync friendly name & linked printer/slot from SpoolSync web UI back to OLED
+            // Sync friendly name & linked printer/slot from SpoolCentral web UI back to OLED
             bool cfgChanged = false;
             const char *srvBayName = item["bay_name"] | (const char *)nullptr;
             if (srvBayName && strlen(srvBayName) > 0 && strcmp(srvBayName, cfg.displayName) != 0) {
@@ -1390,21 +1409,25 @@ void pushFleetToSpoolSync() {
               NET_LOG("OTA update queued: v%s -> v%s (%s)", FW_VERSION, pendingOtaVersion, pendingOtaPath);
             }
           } else {
-            for (auto &p : fleetPods) {
-              if (strcasecmp(pid, p.pkt.podName) == 0) {
-                if (doId) sendSlaveCommand(p.pkt.mac, 1, idSec);
-                if (doTare) sendSlaveCommand(p.pkt.mac, 2, 0);
+            for (auto &n : fleetNodes) {
+              if (strcasecmp(nid, n.pkt.nodeName) == 0) {
+                if (doId) sendNodeCommand(n.pkt.mac, 1, idSec);
+                if (doTare) sendNodeCommand(n.pkt.mac, 2, 0);
                 break;
               }
             }
           }
         };
-        if (respDoc["pods"].is<JsonArray>()) {
+        if (respDoc["nodes"].is<JsonArray>()) {
+          for (JsonObject item : respDoc["nodes"].as<JsonArray>()) {
+            applyNodeResp(item, item["node_id"] | (item["pod_id"] | (const char *)nullptr));
+          }
+        } else if (respDoc["pods"].is<JsonArray>()) {
           for (JsonObject item : respDoc["pods"].as<JsonArray>()) {
-            applyPodResp(item, item["pod_id"] | (const char *)nullptr);
+            applyNodeResp(item, item["node_id"] | (item["pod_id"] | (const char *)nullptr));
           }
         } else {
-          applyPodResp(respDoc.as<JsonObject>(), cfg.podName);
+          applyNodeResp(respDoc.as<JsonObject>(), cfg.nodeName);
         }
       }
     }
@@ -1443,17 +1466,17 @@ void renderOtaProgressOled(const char *ver, int pct, const char *statusMsg) {
   display.display();
 }
 
-// Pulls compiled firmware.bin over local LAN HTTP from SpoolSync /ota and flashes OTA partition
+// Pulls compiled firmware.bin over local LAN HTTP from SpoolCentral /ota and flashes OTA partition
 void performHttpOtaUpdate() {
   pendingOtaUpdate = false;
-  if (!cfg.isMaster || WiFi.status() != WL_CONNECTED) return;
+  if (!cfg.isHub || WiFi.status() != WL_CONNECTED) return;
   if (lastOtaAttemptMs > 0 && (millis() - lastOtaAttemptMs) < 120000UL) return;
   lastOtaAttemptMs = millis();
 
   String host, dummyPath;
   uint16_t port = 80;
-  if (!parseHttpUrl(cfg.spoolSyncUrl, host, port, dummyPath)) {
-    Serial.println("[OTA] Invalid SpoolSync URL; cannot derive OTA host");
+  if (!parseHttpUrl(cfg.spoolCentralUrl, host, port, dummyPath)) {
+    Serial.println("[OTA] Invalid SpoolCentral URL; cannot derive OTA host");
     return;
   }
 
@@ -1462,7 +1485,7 @@ void performHttpOtaUpdate() {
 
   telemetryClient.stop();
   if (!telemetryClient.connect(host.c_str(), port, 8000)) {
-    Serial.println("[OTA] Failed to connect to SpoolSync server");
+    Serial.println("[OTA] Failed to connect to SpoolCentral server");
     renderOtaProgressOled(pendingOtaVersion, -1, "Connect failed");
     delay(1500);
     return;
@@ -1475,7 +1498,7 @@ void performHttpOtaUpdate() {
   req += " HTTP/1.1\r\nHost: ";
   req += host;
   if (port != 80) { req += ":"; req += String(port); }
-  req += "\r\nUser-Agent: SpoolSyncPod/" FW_VERSION;
+  req += "\r\nUser-Agent: SpoolCentralNode/" FW_VERSION;
   req += "\r\nConnection: close\r\n\r\n";
   telemetryClient.print(req);
 
@@ -1582,7 +1605,7 @@ void performHttpOtaUpdate() {
 }
 
 void handleManualSync() {
-  pushFleetToSpoolSync();
+  pushFleetToSpoolCentral();
   lastSyncMs = millis();
   server.sendHeader("Location", "/");
   server.send(302, "text/plain", "");
@@ -1613,7 +1636,7 @@ void setup() {
   prefs.end();
 
   loadConfig();
-  Serial.println("SpoolSync Pod v" FW_VERSION " ready (send 'd' to toggle net debug, 'status' for diagnostics)");
+  Serial.println("SpoolCentral Node v" FW_VERSION " ready (send 'd' to toggle net debug, 'status' for diagnostics)");
   if (netDebugEnabled) printNetDiagnostics();
 
   scale.begin(PIN_HX_DOUT, PIN_HX_SCK);
@@ -1629,7 +1652,7 @@ void setup() {
     bootBtnHeld = (digitalRead(PIN_BTN_RST) == LOW);
   }
 
-  if (!isConfigured || bootBtnHeld || (cfg.isMaster && strlen(cfg.wifiSsid) == 0)) {
+  if (!isConfigured || bootBtnHeld || (cfg.isHub && strlen(cfg.wifiSsid) == 0)) {
     const char *reason = !isConfigured ? "unconfigured" : bootBtnHeld ? "rst_button_held" : "missing_wifi_ssid";
     startSetupPortal(reason, false);
     server.on("/", handleRoot);
@@ -1639,7 +1662,7 @@ void setup() {
     return;
   }
 
-  if (cfg.isMaster) {
+  if (cfg.isHub) {
     // Pure WIFI_STA avoids 192.168.4.1/24 SoftAP route collisions on 192.168.4.x LANs.
     // Set WIFI_STA -> wait 50ms -> cap TX power to 8.5dBm BEFORE WiFi.begin() so even
     // the very first probe/auth frame transmits cleanly on ESP32-C3 SuperMini hardware.
@@ -1706,7 +1729,7 @@ void setup() {
                   WiFi.BSSIDstr().c_str(),
                   WiFi.channel(),
                   WiFi.RSSI());
-    ArduinoOTA.setHostname(cfg.podName);
+    ArduinoOTA.setHostname(cfg.nodeName);
     ArduinoOTA.begin();
   } else {
     WiFi.mode(WIFI_STA);
@@ -1714,19 +1737,19 @@ void setup() {
     esp_wifi_set_promiscuous(true);
     esp_wifi_set_channel(cfg.wifiChannel, WIFI_SECOND_CHAN_NONE);
     esp_wifi_set_promiscuous(false);
-    NET_LOG("Slave mode on Wi-Fi channel %d", cfg.wifiChannel);
+    NET_LOG("Node mode on Wi-Fi channel %d", cfg.wifiChannel);
   }
 
   if (esp_now_init() == ESP_OK) {
     esp_now_register_recv_cb(onEspNowRecv);
     esp_now_peer_info_t peer = {};
     memset(peer.peer_addr, 0xFF, 6);
-    peer.channel = cfg.isMaster ? WiFi.channel() : cfg.wifiChannel;
+    peer.channel = cfg.isHub ? WiFi.channel() : cfg.wifiChannel;
     peer.encrypt = false;
     esp_now_add_peer(&peer);
   }
-  if (cfg.isMaster) {
-    // Re-assert PS_NONE after esp_now_init() so Master Wi-Fi never enters DTIM modem sleep
+  if (cfg.isHub) {
+    // Re-assert PS_NONE after esp_now_init() so Hub Wi-Fi never enters DTIM modem sleep
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
   }
@@ -1741,9 +1764,9 @@ void setup() {
   server.on("/calibrate", HTTP_ANY, handleCalibrateHttp);
   server.begin();
 
-  if (cfg.isMaster) {
+  if (cfg.isHub) {
     updateSensors();
-    pushFleetToSpoolSync();
+    pushFleetToSpoolCentral();
     lastSyncMs = millis();
   }
 }
@@ -1761,7 +1784,7 @@ void loop() {
     }
     // If Wi-Fi credentials are saved and no client is connected to the Setup AP for 2 minutes,
     // reboot cleanly to retry Wi-Fi (repeating the cycle automatically until Wi-Fi is back).
-    if (cfg.isMaster && strlen(cfg.wifiSsid) > 0) {
+    if (cfg.isHub && strlen(cfg.wifiSsid) > 0) {
       if (WiFi.softAPgetStationNum() > 0) {
         setupPortalIdleSinceMs = millis(); // Pause auto-retry while user is connected to AP
       } else if ((millis() - setupPortalIdleSinceMs) >= SETUP_AP_RETRY_MS) {
@@ -1777,7 +1800,7 @@ void loop() {
   }
 
   server.handleClient();
-  if (cfg.isMaster) ArduinoOTA.handle();
+  if (cfg.isHub) ArduinoOTA.handle();
 
   if (pendingRemoteTare) {
     pendingRemoteTare = false;
@@ -1785,7 +1808,7 @@ void loop() {
   }
 
   // Pull local LAN HTTP OTA update when server queues a newer firmware (and scale is steady)
-  if (cfg.isMaster && pendingOtaUpdate && WiFi.status() == WL_CONNECTED && fabs(rawGrams - stableAnchorGrams) <= 2.0f) {
+  if (cfg.isHub && pendingOtaUpdate && WiFi.status() == WL_CONNECTED && fabs(rawGrams - stableAnchorGrams) <= 2.0f) {
     performHttpOtaUpdate();
   }
 
@@ -1815,12 +1838,12 @@ void loop() {
     renderOled();
   }
 
-  if (!cfg.isMaster && millis() - lastTxMs >= 5000UL) {
+  if (!cfg.isHub && millis() - lastTxMs >= 5000UL) {
     lastTxMs = millis();
     DryboxPacket pkt = {};
     pkt.msgType = 1;
     WiFi.macAddress(pkt.mac);
-    strlcpy(pkt.podName, cfg.podName, sizeof(pkt.podName));
+    strlcpy(pkt.nodeName, cfg.nodeName, sizeof(pkt.nodeName));
     strlcpy(pkt.printerName, cfg.printerName, sizeof(pkt.printerName));
     pkt.bayNum       = cfg.bayNum;
     pkt.rawGrams     = rawGrams;
@@ -1832,12 +1855,12 @@ void loop() {
 
     uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     esp_now_send(bcast, (uint8_t *)&pkt, sizeof(pkt));
-    NET_LOG("ESP-NOW tx pod='%s' bay=%u weight=%.1fg", cfg.podName, cfg.bayNum, settledGrams);
+    NET_LOG("ESP-NOW tx node='%s' bay=%u weight=%.1fg", cfg.nodeName, cfg.bayNum, settledGrams);
     digitalWrite(PIN_LED, LOW); delay(15); digitalWrite(PIN_LED, HIGH);
   }
 
-  if (cfg.isMaster && millis() - lastSyncMs >= 15000UL) {
+  if (cfg.isHub && millis() - lastSyncMs >= 15000UL) {
     lastSyncMs = millis();
-    pushFleetToSpoolSync();
+    pushFleetToSpoolCentral();
   }
 }
