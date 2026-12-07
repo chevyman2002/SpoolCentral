@@ -1,7 +1,14 @@
-// SPOOLCENTRAL NODE - SMART PASSIVE DESICCANT DRYBOX ENCLOSURE (v9.17 - ALL-PLA)
-// Non-Overlapping Labeled Edition | part = "chip_test_fit" -> Test swatches for ESP32, AHT20, HX711, PN532, OLED & single JST-SM snap mount
+// SPOOLCENTRAL NODE - SMART PASSIVE DESICCANT DRYBOX ENCLOSURE (v9.18 - ALL-PLA)
+// Non-Overlapping Labeled Edition | part = "chip_test_fit" -> Test swatches for ESP32, AHT20, HX711, PWR BUS, RFID, OLED & JST-SM snap mount
 // Also supports: "all" | "plate1" | "plate2" | "test_fit" | "assembled" | single part names
+// v9.18 changes:
+//   - Removed upper wall_wire_channel_z above RFID pocket (unobstructed top-down RFID insertion)
+//   - Relocated HX711 snap mount from rear floor to protected front floor center (rotated 90 deg between ESP32 & AHT20)
+//   - Added rear power-distribution perfboard snap mount (1.12" W x 0.33" D + clearance) centered behind PWR IN / PWR OUT JST-SM ports
+//   - Extended floor wire channel to reach rear PWR BUS perfboard cleanly
+//   - Added parametric rfid_type ("pn532" | "pn5180") side-wall slot sizing
 part = "chip_test_fit";
+rfid_type = "pn532"; // "pn532" (43.2 x 40.8 mm) | "pn5180" (40.0 x 38.0 mm)
 
 $fn = 28;
 tol = 0.25;
@@ -41,12 +48,17 @@ circuit_clear_h = 3.68;
 // Calibrated electronics & connector fitment dimensions (mm)
 esp_w = 18.60; esp_l = 23.10; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.65;
 hx_w  = 21.10; hx_l  = 34.60; hx_t  = 1.8; hx_standoff_h  = circuit_clear_h; hx_hook_lip  = 0.65;
-pn_w  = 43.53; pn_h  = 41.14; pn_t  = 1.8; // 1.700" (43.18 mm) W x 1.606" (40.79 mm) H + 0.35 mm
+pn_w  = 43.53; pn_h  = 41.14; pn_t  = 1.8; // PN532:  1.700" (43.18 mm) W x 1.606" (40.79 mm) H + 0.35 mm
+pn5180_w = 40.40; pn5180_h = 38.40;        // PN5180: 40.0 mm W x 38.0 mm H + 0.40 mm
+rfid_w = (rfid_type == "pn5180") ? pn5180_w : pn_w;
+rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
 aht_w = 10.77; aht_l = 15.29; aht_t = 1.8; // 0.414" (10.52 mm) W x 0.592" (15.04 mm) L + 0.25 mm
+// Rear power distribution perfboard (1.12" W = 28.45 mm, 0.33" D = 8.38 mm + 0.35 mm fit clearance)
+pwr_pcb_w = 28.80; pwr_pcb_l = 8.75; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
 oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
 oled_win_w = 23.2; oled_win_h = 12.2;
 
-// Vertical channel depths for PN532 & OLED (3.68 mm / 0.145" pocket behind 1.7 mm lip)
+// Vertical channel depths for RFID & OLED (3.68 mm / 0.145" pocket behind 1.7 mm lip)
 vert_slot_depth = circuit_clear_h;
 vert_lip_t      = 1.7;
 
@@ -274,12 +286,16 @@ module drybox_body() {
 
                 translate([7.5, 10, floor_t])
                     pcb_snap_mount(esp_w, esp_l, esp_t, standoff_h = esp_standoff_h, hook_lip = esp_hook_lip);
+                // HX711 relocated to protected front floor bay (rotated 90 deg between ESP32 & AHT20, under OLED)
+                translate([32.0 + hx_l, 9.5, floor_t])
+                    rotate([0, 0, 90])
+                        pcb_snap_mount(hx_w, hx_l, hx_t, standoff_h = hx_standoff_h, hook_lip = hx_hook_lip);
                 translate([box_w - 7.5 - aht_w, 12, floor_t])
                     pcb_snap_mount(aht_w, aht_l, aht_t, standoff_h = circuit_clear_h, hook_lip = 0.70);
 
-                floor_wire_channel_y(box_w - wall - 3.2, 40.0, 188.0, floor_t);
-                wall_wire_channel_z(wall, spool_center_y, 25.0, spool_center_z - pn_h/2 - 2.0);
-                wall_wire_channel_z(wall, spool_center_y, spool_center_z + pn_h/2 + 2.0, 205.0);
+                // Floor wire channel extended back to rear PWR BUS perfboard; upper RFID runner removed for clear insertion
+                floor_wire_channel_y(box_w - wall - 3.2, 40.0, 212.0, floor_t);
+                wall_wire_channel_z(wall, spool_center_y, 25.0, spool_center_z - rfid_h/2 - 2.0);
 
                 for (side = [-1, 1]) {
                     x_rail = (side == -1)
@@ -310,14 +326,16 @@ module drybox_body() {
                 translate([cx - (track_bot_w_front/2 + rail_outer_w), track_lock_y + track_zone_l, floor_t])
                     cube([track_bot_w_front + 2*rail_outer_w, 3.5, track_h]);
 
-                translate([box_w - wall - hx_w - 3.0, box_l - wall - hx_l - 10.0, floor_t])
-                    pcb_snap_mount(hx_w, hx_l, hx_t, standoff_h = hx_standoff_h, hook_lip = hx_hook_lip);
+                // Rear power distribution perfboard mount centered behind PWR IN / PWR OUT JST-SM ports
+                translate([cx - pwr_pcb_w/2, box_l - wall - pwr_pcb_l - 12.0, floor_t])
+                    pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
 
-                translate([wall, spool_center_y - pn_w/2, spool_center_z - pn_h/2]) {
-                    translate([0, -2.0, -2.0]) cube([chan_total, pn_w + 4.0, 2.0]);
-                    translate([0, -2.0, 0]) cube([chan_total, 2.0, pn_h]);
-                    translate([0, pn_w, 0]) cube([chan_total, 2.0, pn_h]);
-                    translate([vert_slot_depth, 2.0, pn_h - 0.5]) cube([vert_lip_t, 9.0, 2.0]);
+                // Side-wall RFID vertical slot (open top for unobstructed PN532 / PN5180 drop-in installation)
+                translate([wall, spool_center_y - rfid_w/2, spool_center_z - rfid_h/2]) {
+                    translate([0, -2.0, -2.0]) cube([chan_total, rfid_w + 4.0, 2.0]);
+                    translate([0, -2.0, 0]) cube([chan_total, 2.0, rfid_h]);
+                    translate([0, rfid_w, 0]) cube([chan_total, 2.0, rfid_h]);
+                    translate([vert_slot_depth, 2.0, rfid_h - 0.5]) cube([vert_lip_t, 9.0, 2.0]);
                 }
 
                 for (x_port = [cx - 18, cx + 18])
@@ -336,12 +354,13 @@ module drybox_body() {
             translate([cx, 0.5, 143]) rotate([90, 0, 0]) debossed_label("PTFE", size = 3.6);
 
             translate([16.5, 37, floor_t - 0.5]) debossed_label("ESP32", size = 3.0);
+            translate([49.3, 6.2, floor_t - 0.5]) debossed_label("HX711", size = 2.8);
             translate([box_w - 13.0, 31, floor_t - 0.5]) debossed_label("AHT20", size = 3.0);
-            translate([cx + 20, 14, floor_t - 0.5]) debossed_label("RST", size = 3.0);
-            translate([cx, 30.0, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
-            translate([box_w - 16, box_l - wall - hx_l - 14.0, floor_t - 0.5]) debossed_label("HX711", size = 3.2);
-            translate([wall + 0.5, spool_center_y, spool_center_z + pn_h/2 + 7])
-                rotate([90, 0, 90]) debossed_label("PN532 NFC", size = 3.6);
+            translate([68.5, 6.2, floor_t - 0.5]) debossed_label("RST", size = 2.6);
+            translate([cx, 39.5, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
+            translate([cx, box_l - wall - pwr_pcb_l - 17.5, floor_t - 0.5]) debossed_label("PWR BUS", size = 3.2);
+            translate([wall + 0.5, spool_center_y, spool_center_z + rfid_h/2 + 7])
+                rotate([90, 0, 90]) debossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.6);
         }
 
         translate([cx, 0.05, 194])
@@ -644,16 +663,23 @@ module chip_test_fit_plate() {
     }
 
     translate([142, 12, 0]) {
-        cube([chan_total + 4.0, pn_w + 8.0, 2.0]);
+        cube([chan_total + 4.0, rfid_w + 8.0, 2.0]);
         translate([0, 2.0, 2.0]) {
-            cube([chan_total, pn_w + 4.0, 2.0]);
-            cube([chan_total, 2.0, pn_h]);
-            translate([0, pn_w + 2.0, 0]) cube([chan_total, 2.0, pn_h]);
-            translate([vert_slot_depth, 5.5, 0]) cube([vert_lip_t, 6.0, pn_h + 1.5]);
-            translate([vert_slot_depth, 4.0, pn_h - 0.5]) cube([vert_lip_t, 9.0, 2.0]);
+            cube([chan_total, rfid_w + 4.0, 2.0]);
+            cube([chan_total, 2.0, rfid_h]);
+            translate([0, rfid_w + 2.0, 0]) cube([chan_total, 2.0, rfid_h]);
+            translate([vert_slot_depth, 5.5, 0]) cube([vert_lip_t, 6.0, rfid_h + 1.5]);
+            translate([vert_slot_depth, 4.0, rfid_h - 0.5]) cube([vert_lip_t, 9.0, 2.0]);
         }
-        translate([chan_total + 2.2, (pn_w + 8.0)/2, 2.0])
-            rotate([0, 0, 90]) embossed_label("PN532", size = 2.4, height = 0.45);
+        translate([chan_total + 2.2, (rfid_w + 8.0)/2, 2.0])
+            rotate([0, 0, 90]) embossed_label(rfid_type == "pn5180" ? "PN5180" : "PN532", size = 2.4, height = 0.45);
+    }
+
+    // Rear power distribution perfboard test swatch (1.12" x 0.33")
+    translate([106, 92, 0]) {
+        cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
+        translate([5, 5, 2.0]) pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+        translate([(pwr_pcb_w + 10)/2, 2.2, 2.0]) embossed_label("PWR BUS", size = 2.2, height = 0.45);
     }
 
     translate([12, 92, 0]) {

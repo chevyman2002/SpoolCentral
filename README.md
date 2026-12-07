@@ -123,7 +123,7 @@ SpoolCentral/
 ├── test/                        # Node.js built-in test runner suite (43 automated tests)
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
-├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.17.scad)
+├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.18.scad)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```
