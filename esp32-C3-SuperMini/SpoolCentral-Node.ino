@@ -1,8 +1,8 @@
 // ============================================================================
-// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.5)
+// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.6)
 // Single Binary for Hub Bridge + Nodes | ESP-NOW + SpoolCentral HTTP
 // ============================================================================
-#define FW_VERSION "8.5"
+#define FW_VERSION "8.6"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -80,7 +80,7 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
   uint8_t msgType;          // 2 = Command
   uint8_t targetMac[6];     // Specific node MAC or FF:FF:FF:FF:FF:FF
-  uint8_t cmdType;          // 1 = IDENTIFY (flash OLED), 2 = TARE
+  uint8_t cmdType;          // 1 = IDENTIFY (flash OLED), 2 = TARE, 3 = FW_UPDATE_AVAIL (param 1/0)
   uint8_t param;            // Duration in seconds for IDENTIFY
 } DryboxCmdPacket;
 
@@ -166,6 +166,8 @@ bool pendingOtaUpdate = false;
 char pendingOtaPath[64] = "/ota/firmware.bin";
 char pendingOtaVersion[24] = "";
 unsigned long lastOtaAttemptMs = 0;
+bool fwUpdateAvailable = false;
+char latestFwVersion[16] = "";
 bool serverUnreachable = false;
 bool badTelemetryUrl = false;
 uint8_t consecutiveSyncFailures = 0;
@@ -294,6 +296,7 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
     if (isBroadcast || memcmp(cmd.targetMac, myMac, 6) == 0) {
       if (cmd.cmdType == 1) triggerIdentify(cmd.param ? cmd.param : 10);
       else if (cmd.cmdType == 2) pendingRemoteTare = true;
+      else if (cmd.cmdType == 3) fwUpdateAvailable = (cmd.param != 0);
     }
     return;
   }
@@ -709,9 +712,11 @@ void renderOled() {
     display.drawLine(0, 42, 128, 42, SSD1306_WHITE);
   }
 
-  // Footer alternates Spool/Live and IP/Alerts every 4s
+  // Footer alternates Spool/Live, IP + FW version, and (if outdated) Update Available every 4s
   display.setCursor(0, 48);
-  bool showNetPage = ((millis() / 4000UL) % 2UL) == 1UL;
+  uint8_t footerPages = (fwUpdateAvailable && !linkLost && !missingTag) ? 3 : 2;
+  uint8_t footerPage = (uint8_t)((millis() / 4000UL) % footerPages);
+  bool showNetPage = (footerPage == 1);
   if (linkLost && showNetPage) {
     if (WiFi.status() != WL_CONNECTED) {
       display.print("! WIFI DISCONNECTED");
@@ -722,6 +727,17 @@ void renderOled() {
     }
   } else if (missingTag && showNetPage) {
     display.print("! NO TAG - IDENTIFY");
+  } else if (footerPage == 2 && fwUpdateAvailable) {
+    // Highlighted inverted pill so outdated nodes visibly flag available firmware
+    display.fillRect(0, 46, 128, 12, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+    display.setCursor(4, 48);
+    if (strlen(latestFwVersion) > 0) {
+      display.printf("UPDATE AVAIL: v%.8s", latestFwVersion);
+    } else {
+      display.print("! UPDATE AVAILABLE");
+    }
+    display.setTextColor(SSD1306_WHITE);
   } else if (showNetPage) {
     display.setTextWrap(false);
     if (cfg.isHub && WiFi.status() == WL_CONNECTED) {
@@ -1402,6 +1418,13 @@ void pushFleetToSpoolCentral() {
             bool doOta = item["ota_update"] | false;
             const char *otaVer = item["ota_version"] | "";
             const char *otaUrl = item["ota_url"] | "/ota/firmware.bin";
+            bool srvFwAvail = item["fw_update_available"] | false;
+            const char *srvLatestFw = item["latest_fw"] | "";
+            if (strlen(srvLatestFw) > 0 && strcmp(srvLatestFw, FW_VERSION) == 0) {
+              srvFwAvail = false;
+            }
+            fwUpdateAvailable = srvFwAvail;
+            strlcpy(latestFwVersion, srvLatestFw, sizeof(latestFwVersion));
             if (doOta && strlen(otaVer) > 0 && strcmp(otaVer, FW_VERSION) != 0) {
               strlcpy(pendingOtaVersion, otaVer, sizeof(pendingOtaVersion));
               strlcpy(pendingOtaPath, (strlen(otaUrl) > 0) ? otaUrl : "/ota/firmware.bin", sizeof(pendingOtaPath));
@@ -1409,10 +1432,12 @@ void pushFleetToSpoolCentral() {
               NET_LOG("OTA update queued: v%s -> v%s (%s)", FW_VERSION, pendingOtaVersion, pendingOtaPath);
             }
           } else {
+            bool childFwAvail = item["fw_update_available"] | false;
             for (auto &n : fleetNodes) {
               if (strcasecmp(nid, n.pkt.nodeName) == 0) {
                 if (doId) sendNodeCommand(n.pkt.mac, 1, idSec);
                 if (doTare) sendNodeCommand(n.pkt.mac, 2, 0);
+                if (childFwAvail) sendNodeCommand(n.pkt.mac, 3, 1);
                 break;
               }
             }

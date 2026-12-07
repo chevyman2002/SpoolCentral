@@ -124,10 +124,115 @@ export async function getRecentUpdateNotice(dbPool = pool) {
     if (!row?.last_applied_update_json) return null;
     const parsed = JSON.parse(row.last_applied_update_json);
     if (!parsed || parsed.dismissed) return null;
+    // Normalize any pre-rebrand GitHub links stored before the SpoolCentral rename
+    for (const kind of ['web', 'firmware']) {
+      if (typeof parsed[kind]?.github_url === 'string') {
+        parsed[kind].github_url = parsed[kind].github_url.replace(
+          /github\.com\/chevyman2002\/SpoolSync\b/i,
+          'github.com/chevyman2002/SpoolCentral'
+        );
+      }
+    }
+    if (parsed.firmware?.version) {
+      parsed.firmware.rollout = await computeLiveFirmwareRollout(parsed.firmware.version, {
+        isRollback: Boolean(parsed.firmware.rollback),
+        dbPool
+      });
+    }
     return parsed;
   } catch {
     return null;
   }
+}
+
+/**
+ * Computes real-time firmware rollout progress from live MariaDB node rows
+ * so dashboard banners immediately reflect completed upgrades and offline nodes.
+ */
+export async function computeLiveFirmwareRollout(targetVersion, { isRollback = false, dbPool = pool } = {}) {
+  if (!targetVersion) {
+    return {
+      target_version: null,
+      total_nodes: 0,
+      upgraded_nodes: 0,
+      pending_nodes: 0,
+      offline_outdated_nodes: 0,
+      offline_outdated_names: [],
+      all_upgraded: false,
+      outdated: []
+    };
+  }
+  const offlineThresholdMs = Math.max(10, Number(process.env.NODE_OFFLINE_THRESHOLD_SEC || process.env.POD_OFFLINE_THRESHOLD_SEC || 60)) * 1000;
+  try {
+    const [rows] = await dbPool.query(
+      'SELECT pod_id, bay_name, firmware_version, pending_ota_version, last_seen, last_seen_at FROM pods ORDER BY pod_id'
+    );
+    const nowMs = Date.now();
+    const outdated = [];
+    const offlineOutdated = [];
+    let upgradedCount = 0;
+
+    for (const p of rows) {
+      const hasFw = Boolean(p.firmware_version);
+      const isUpToTarget = isRollback
+        ? (hasFw && compareVersions(p.firmware_version, targetVersion) === 0)
+        : (hasFw && compareVersions(p.firmware_version, targetVersion) >= 0);
+      if (isUpToTarget) {
+        upgradedCount++;
+        continue;
+      }
+      const hb = p.last_seen_at || p.last_seen;
+      const hbMs = hb ? new Date(hb).getTime() : 0;
+      const online = Number.isFinite(hbMs) && hbMs > 0 && (nowMs - hbMs) <= offlineThresholdMs;
+      const entry = {
+        node_id: p.pod_id,
+        pod_id: p.pod_id,
+        bay_name: p.bay_name,
+        current_version: p.firmware_version || 'unknown',
+        target_version: targetVersion,
+        pending_ota_version: p.pending_ota_version || null,
+        online
+      };
+      outdated.push(entry);
+      if (!online) offlineOutdated.push(entry);
+    }
+
+    return {
+      target_version: targetVersion,
+      total_nodes: rows.length,
+      upgraded_nodes: upgradedCount,
+      pending_nodes: outdated.length,
+      offline_outdated_nodes: offlineOutdated.length,
+      offline_outdated_names: offlineOutdated.map(p => p.bay_name || p.node_id),
+      all_upgraded: rows.length > 0 && outdated.length === 0,
+      outdated
+    };
+  } catch {
+    return {
+      target_version: targetVersion,
+      total_nodes: 0,
+      upgraded_nodes: 0,
+      pending_nodes: 0,
+      offline_outdated_nodes: 0,
+      offline_outdated_names: [],
+      all_upgraded: false,
+      outdated: []
+    };
+  }
+}
+
+/**
+ * Returns the highest known ESP32-C3 firmware version across local /ota and the
+ * latest cached GitHub Release so nodes can display an "Update available" indicator.
+ */
+export function getLatestKnownFirmwareVersion(otaDir = OTA_DIR) {
+  const localOta = readLocalOtaManifest(otaDir);
+  const localVer = localOta.is_real_binary ? localOta.version : null;
+  const remoteVer = cachedStatus?.firmware?.remote_version || null;
+  if (localVer && remoteVer) {
+    return compareVersions(remoteVer, localVer) >= 0 ? remoteVer : localVer;
+  }
+  return remoteVer || localVer || null;
 }
 
 export async function recordAppliedUpdate(kind, details, dbPool = pool) {
@@ -580,19 +685,50 @@ export function startBackgroundUpdateWatcher() {
 
 router.get('/api/updater/status', wrap(async (req, res) => {
   const [settings, recent_update] = await Promise.all([getUpdaterSettings(), getRecentUpdateNotice()]);
+  const localOta = readLocalOtaManifest();
   if (!cachedStatus) {
     // Fast initial response without blocking on network fetch
-    const localOta = readLocalOtaManifest();
+    const rollout = localOta.is_real_binary && localOta.version
+      ? await computeLiveFirmwareRollout(localOta.version)
+      : { outdated: [] };
     return res.json({
       checked_at: null,
       updating: updateInProgress,
       settings,
       recent_update,
       web: { repo: DEFAULT_GITHUB_REPO, update_available: false, behind_count: 0, commits: [] },
-      firmware: { local_version: localOta.version, local_is_real_binary: localOta.is_real_binary, release_update_available: false, nodes_needing_update: 0, outdated_nodes: [], pods_needing_update: 0, outdated_pods: [] }
+      firmware: {
+        local_version: localOta.version,
+        local_is_real_binary: localOta.is_real_binary,
+        local_size_bytes: localOta.size_bytes,
+        release_update_available: false,
+        nodes_needing_update: rollout.outdated.length,
+        outdated_nodes: rollout.outdated,
+        pods_needing_update: rollout.outdated.length,
+        outdated_pods: rollout.outdated
+      }
     });
   }
-  res.json({ ...cachedStatus, updating: updateInProgress, settings, recent_update });
+  // Always refresh live node firmware counts from MariaDB so banners update immediately after OTA completes
+  const fw = { ...cachedStatus.firmware };
+  fw.local_version = localOta.version;
+  fw.local_is_real_binary = localOta.is_real_binary;
+  fw.local_size_bytes = localOta.size_bytes;
+  if (fw.remote_version) {
+    fw.release_update_available = !localOta.is_real_binary || !localOta.version || compareVersions(fw.remote_version, localOta.version) > 0;
+  }
+  const targetFwVer = (fw.remote_bin_url && fw.remote_version && (!localOta.version || compareVersions(fw.remote_version, localOta.version) >= 0))
+    ? fw.remote_version
+    : (localOta.is_real_binary ? localOta.version : null);
+  const liveRollout = await computeLiveFirmwareRollout(targetFwVer);
+  fw.outdated_nodes = liveRollout.outdated;
+  fw.nodes_needing_update = liveRollout.outdated.length;
+  fw.outdated_pods = liveRollout.outdated;
+  fw.pods_needing_update = liveRollout.outdated.length;
+  fw.total_nodes = liveRollout.total_nodes;
+  fw.upgraded_nodes = liveRollout.upgraded_nodes;
+
+  res.json({ ...cachedStatus, firmware: fw, updating: updateInProgress, settings, recent_update });
 }));
 
 router.post('/api/updater/check', wrap(async (req, res) => {

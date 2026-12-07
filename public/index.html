@@ -339,29 +339,44 @@ async function viewDash() {
     }).join('')}
   </div>` : '';
 
+  const autoNodesEnabled = Boolean(updStatus?.settings?.auto_update_nodes ?? updStatus?.settings?.auto_update_pods);
   const webUpdAvail = Boolean(updStatus?.web?.update_available);
   const fwReleaseAvail = Boolean(updStatus?.firmware?.release_update_available);
   const nodesNeedingUpdate = updStatus?.firmware?.nodes_needing_update ?? updStatus?.firmware?.pods_needing_update ?? 0;
-  const fwLocalPodAvail = Boolean(updStatus?.firmware?.local_is_real_binary && nodesNeedingUpdate > 0);
-  const updateBanner = (webUpdAvail || fwReleaseAvail || fwLocalPodAvail) ? `<div class="alert-banner" style="border-color:var(--accent);background:rgba(11,110,95,0.13);flex-direction:column;align-items:stretch;gap:8px">
-    <div class="row" style="flex-wrap:wrap">
-      <b>⬆️ Updates Available</b>
-      <span id="dashUpdMsg" class="mute">Apply now or enable automatic updates in Settings.</span>
+  const fwLocalNodeAvail = Boolean(updStatus?.firmware?.local_is_real_binary && nodesNeedingUpdate > 0);
+  // Hide firmware CTA when all nodes are already up to date OR when automatic node updates are enabled
+  const showFwReleaseCta = !autoNodesEnabled && fwReleaseAvail;
+  const showFwLocalCta = !autoNodesEnabled && !showFwReleaseCta && fwLocalNodeAvail;
+  const showWebCta = webUpdAvail;
+  const availBannerSig = [
+    showWebCta ? `web:${updStatus?.web?.remote_commit || 'avail'}` : '',
+    showFwReleaseCta ? `fwr:${updStatus?.firmware?.remote_version || 'avail'}` : '',
+    showFwLocalCta ? `fwl:${updStatus?.firmware?.local_version || 'avail'}:${nodesNeedingUpdate}` : ''
+  ].filter(Boolean).join('|');
+  const dismissedAvailSig = localStorage.getItem('sc_dismissed_avail_update') || '';
+  const showUpdateBanner = Boolean(availBannerSig && availBannerSig !== dismissedAvailSig);
+  const updateBanner = showUpdateBanner ? `<div class="alert-banner" style="border-color:var(--accent);background:rgba(11,110,95,0.13);flex-direction:column;align-items:stretch;gap:8px">
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <b>⬆️ Updates Available</b>
+        <span id="dashUpdMsg" class="mute"> · Apply now or enable automatic updates in Settings.</span>
+      </div>
+      <button type="button" class="s btn-sm" id="dashDismissAvailUpd" data-avail-sig="${esc(availBannerSig)}" title="Dismiss until a newer update is available">✕ Dismiss</button>
     </div>
-    ${webUpdAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+    ${showWebCta ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
       <div>
         <b>SpoolCentral Web App:</b> ${updStatus.web.behind_count} new commit(s) on <code>origin/main</code> (${esc(updStatus.web.local_commit)} → ${esc(updStatus.web.remote_commit)})
         ${updStatus.web.commits?.[0] ? `<div class="mute">Latest: ${esc(updStatus.web.commits[0].subject)} (${esc(updStatus.web.commits[0].when)})</div>` : ''}
       </div>
       <button type="button" class="p btn-sm" id="dashApplyWebUpd">⬆️ Update &amp; Restart Web App</button>
     </div>` : ''}
-    ${fwReleaseAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+    ${showFwReleaseCta ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
       <div>
         <b>ESP32-C3 Node Firmware v${esc(updStatus.firmware.remote_version)}</b> ready on GitHub Releases
         <div class="mute">Local /ota: ${updStatus.firmware.local_is_real_binary ? `v${esc(updStatus.firmware.local_version)}` : 'not synced yet'} · ${nodesNeedingUpdate} node(s) eligible for LAN OTA</div>
       </div>
       <button type="button" class="p btn-sm" id="dashSyncFwUpd">⬆️ Download &amp; Push OTA to Nodes</button>
-    </div>` : fwLocalPodAvail ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+    </div>` : showFwLocalCta ? `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
       <div>
         <b>ESP32-C3 Node OTA Ready (v${esc(updStatus.firmware.local_version)}):</b> ${nodesNeedingUpdate} node(s) running older firmware
         <div class="mute">Nodes will pull firmware locally from <code>/ota/firmware.bin</code> on next check-in.</div>
@@ -371,7 +386,25 @@ async function viewDash() {
   </div>` : '';
 
   const recUpd = updStatus?.recent_update || null;
-  const recFwQueued = recUpd?.firmware?.queued_nodes ?? recUpd?.firmware?.queued_pods;
+  const recFw = recUpd?.firmware || null;
+  const recRollout = recFw?.rollout || null;
+  let recFwStatusText = '';
+  if (recFw) {
+    if (recRollout && recRollout.total_nodes > 0) {
+      if (recRollout.all_upgraded) {
+        const n = recRollout.total_nodes;
+        recFwStatusText = ` · <span style="color:var(--ok);font-weight:600">✅ All ${n} node${n === 1 ? '' : 's'} successfully upgraded to v${esc(recFw.version)}</span>`;
+      } else if (recRollout.offline_outdated_nodes > 0) {
+        const offNames = (recRollout.offline_outdated_names || []).slice(0, 3).join(', ');
+        recFwStatusText = ` · <span style="color:var(--warn);font-weight:600">⚠️ ${recRollout.upgraded_nodes} of ${recRollout.total_nodes} node(s) upgraded (${recRollout.offline_outdated_nodes} offline / not upgraded${offNames ? `: ${esc(offNames)}` : ''})</span>`;
+      } else {
+        recFwStatusText = ` · ⏳ ${recRollout.upgraded_nodes} of ${recRollout.total_nodes} node(s) upgraded (${recRollout.pending_nodes} pending LAN OTA)`;
+      }
+    } else {
+      const recFwQueued = recFw.queued_nodes ?? recFw.queued_pods;
+      recFwStatusText = recFwQueued != null ? ` · ${recFwQueued} node(s) queued for LAN OTA` : '';
+    }
+  }
   const recentUpdateBanner = (recUpd && (recUpd.web || recUpd.firmware)) ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.13);flex-direction:column;align-items:stretch;gap:8px">
     <div class="row" style="flex-wrap:wrap;gap:8px">
       <div>
@@ -389,12 +422,12 @@ async function viewDash() {
         `<li>${c.hash ? `<code>${esc(c.hash)}</code> ` : ''}${esc(c.subject || '')}</li>`
       ).join('')}</ul>` : ''}
     </div>` : ''}
-    ${recUpd.firmware ? `<div class="row" style="flex-wrap:wrap;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
+    ${recFw ? `<div class="row" style="flex-wrap:wrap;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
       <div>
-        <b>ESP32-C3 Node Firmware v${esc(recUpd.firmware.version)}</b> synced to local <code>/ota</code>${recFwQueued != null ? ` · ${recFwQueued} node(s) queued for LAN OTA` : ''}
-        ${recUpd.firmware.summary ? `<div class="mute" style="font-size:.84rem;margin-top:2px">${esc(recUpd.firmware.summary)}</div>` : ''}
+        <b>ESP32-C3 Node Firmware v${esc(recFw.version)}</b> synced to local <code>/ota</code>${recFwStatusText}
+        ${recFw.summary ? `<div class="mute" style="font-size:.84rem;margin-top:2px">${esc(recFw.summary)}</div>` : ''}
       </div>
-      ${recUpd.firmware.github_url ? `<a class="lnk" href="${esc(recUpd.firmware.github_url)}" target="_blank" rel="noopener">View Release Notes on GitHub ↗</a>` : ''}
+      ${recFw.github_url ? `<a class="lnk" href="${esc(recFw.github_url)}" target="_blank" rel="noopener">View Release Notes on GitHub ↗</a>` : ''}
     </div>` : ''}
   </div>` : '';
 
@@ -815,6 +848,11 @@ async function viewDash() {
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
   $('#dashSyncFwUpd')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), true));
   $('#dashPushLocalFw')?.addEventListener('click', e => triggerFirmwareSyncAndRollout(e.currentTarget, $('#dashUpdMsg'), false));
+  $('#dashDismissAvailUpd')?.addEventListener('click', e => {
+    const sig = e.currentTarget.dataset.availSig || '';
+    if (sig) localStorage.setItem('sc_dismissed_avail_update', sig);
+    viewDash();
+  });
   $('#dashDismissUpdNotice')?.addEventListener('click', async e => {
     e.currentTarget.disabled = true;
     try { await api('/api/updater/dismiss-notice', 'POST'); await viewDash(); }

@@ -4,6 +4,7 @@ import { syncSettledWeight } from './square.js';
 import { computeCostPerGram, dispatchWebhookEvent } from './analytics.js';
 import { resolveActiveBatchForPod, recomputeBatchTotals } from './batches.js';
 import { upsertStorageLocation } from './inventory.js';
+import { compareVersions, getLatestKnownFirmwareVersion } from './updater.js';
 import {
   resolveEffectiveTare,
   computeNetAndPercentage,
@@ -1306,6 +1307,15 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
       ota_update: Boolean(podRow?.pending_ota_version && podRow.pending_ota_version !== fwVersion),
       ota_version: podRow?.pending_ota_version || null,
       ota_url: '/ota/firmware.bin',
+      latest_fw: (() => {
+        const latest = getLatestKnownFirmwareVersion();
+        return latest || null;
+      })(),
+      fw_update_available: (() => {
+        const latest = getLatestKnownFirmwareVersion();
+        const curFw = fwVersion || podRow?.firmware_version || null;
+        return Boolean(latest && curFw && compareVersions(latest, curFw) > 0);
+      })(),
       bay_name: podRow?.bay_name || customBayName || podId,
       linked_printer_name: podRow?.linked_printer_name || '',
       linked_slot_number: podRow?.linked_slot_number != null ? Number(podRow.linked_slot_number) : null,
@@ -1337,7 +1347,9 @@ function formatTelemetryResponse(result) {
     env_status: result.env_status,
     desiccant_alert: result.desiccant_alert,
     effective_max_rh_threshold: result.effective_max_rh_threshold,
-    rh_24h_trend: result.rh_24h_trend
+    rh_24h_trend: result.rh_24h_trend,
+    latest_fw: result.latest_fw || null,
+    fw_update_available: Boolean(result.fw_update_available)
   };
   if (result.identify_seconds > 0) {
     body.identify = true;

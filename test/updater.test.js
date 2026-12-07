@@ -167,6 +167,13 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
       assert.ok(rStat.recent_update.web.github_url.includes('github.com/'));
       assert.equal(rStat.recent_update.firmware.version, '9.9');
       assert.ok(rStat.recent_update.firmware.github_url.includes('/releases/tag/fw-v9.9'));
+      assert.ok(rStat.recent_update.firmware.rollout, 'Expected live rollout progress on recent_update.firmware');
+      assert.ok(rStat.recent_update.firmware.rollout.upgraded_nodes >= 1, 'Expected test node on v9.9 to count as upgraded');
+      assert.equal(
+        rStat.firmware.outdated_nodes.some(p => p.node_id === testPod),
+        false,
+        'Live /api/updater/status should immediately drop test node from outdated_nodes once upgraded to v9.9'
+      );
 
       const rDismiss = await fetch(`${base}/api/updater/dismiss-notice`, { method: 'POST' });
       assert.equal(rDismiss.status, 200);
