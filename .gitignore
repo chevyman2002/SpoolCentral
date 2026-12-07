@@ -13,6 +13,7 @@ spoolsync-backup-*.json
 # Dependencies & runtime logs
 node_modules/
 logs/
+data/
 *.log
 
 # Firmware build artifacts

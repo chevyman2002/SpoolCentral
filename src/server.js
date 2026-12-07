@@ -18,6 +18,9 @@ import { router as analyticsRouter, computeCostPerGram, checkOfflineNodesAndNoti
 import { router as batchesRouter, hydrateBatches } from './batches.js';
 import { router as logsRouter, createRequestLoggerMiddleware, jsonErrorHandler, writeLogEntry, LOG_DIR, LOG_RETENTION_DAYS } from './logger.js';
 import { router as updaterRouter, startBackgroundUpdateWatcher } from './updater.js';
+import { router as catalogRouter } from './catalog.js';
+import { router as mqttRouter, initMqttFromConfig } from './mqtt.js';
+import { router as dryingRouter, computeMoistureHealth } from './drying.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -61,6 +64,9 @@ app.use(analyticsRouter);
 app.use(batchesRouter);
 app.use(logsRouter);
 app.use(updaterRouter);
+app.use(catalogRouter);
+app.use(mqttRouter);
+app.use(dryingRouter);
 app.use('/vendor', express.static(path.join(__dirname, '../node_modules/html5-qrcode')));
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => { if (!e.status) console.error(e); res.status(e.status || 500).json({ error: e.message }); });
@@ -87,7 +93,11 @@ const decorateSpool = row => {
     tare_profile_label: row.tare_profile_id ? formatTareProfileLabel(tp_brand, tp_material, tp_size) : null,
     remaining_percentage: init > 0 ? Math.max(0, Math.min(100, +((rem / init) * 100).toFixed(1))) : 0,
     remaining_meters: computeRemainingMeters(rem, row.material),
-    estimated_gross_grams: +(rem + effectiveTare).toFixed(2)
+    estimated_gross_grams: +(rem + effectiveTare).toFixed(2),
+    moisture_exposure_hours: +(Number(row.moisture_exposure_hours || 0)).toFixed(2),
+    last_dried_at: row.last_dried_at || null,
+    drying_count: Number(row.drying_count || 0),
+    moisture_health: computeMoistureHealth(row.material, row.moisture_exposure_hours, row.last_dried_at)
   };
 };
 
@@ -456,4 +466,6 @@ app.listen(port, '0.0.0.0', () => {
   setInterval(() => checkOfflineNodesAndNotify(5).catch(() => {}), 60000).unref();
   // Periodic GitHub release / main branch update checker (respects auto_update_web & auto_update_nodes settings)
   startBackgroundUpdateWatcher();
+  // Optional Home Assistant MQTT auto-discovery client (no-op if MQTT broker URL is unset)
+  initMqttFromConfig().catch(e => console.error('[mqtt] Startup init error:', e.message));
 });

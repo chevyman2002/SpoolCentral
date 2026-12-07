@@ -6,6 +6,8 @@ import { resolveActiveBatchForNode, recomputeBatchTotals } from './batches.js';
 import { upsertStorageLocation } from './inventory.js';
 import { compareVersions, getLatestKnownFirmwareVersion } from './updater.js';
 import { parseOpenPrintTag } from './openprinttag.js';
+import { computeMoistureHealth } from './drying.js';
+import { publishNodeTelemetryToMqtt } from './mqtt.js';
 import {
   resolveEffectiveTare,
   computeNetAndPercentage,
@@ -215,6 +217,13 @@ export function decorateNode(row) {
     : null;
   const isOffline = secondsSinceSeen === null || secondsSinceSeen >= NODE_OFFLINE_THRESHOLD_SEC;
 
+  const spoolMoistureExposureHours = hasSpool ? (num(row.spool_moisture_exposure_hours) ?? 0) : null;
+  const spoolLastDriedAt = hasSpool ? (row.spool_last_dried_at ?? null) : null;
+  const spoolDryingCount = hasSpool ? (num(row.spool_drying_count) ?? 0) : null;
+  const spoolMoistureHealth = hasSpool
+    ? computeMoistureHealth(row.material, spoolMoistureExposureHours, spoolLastDriedAt)
+    : null;
+
   const out = {
     ...rest,
     node_id: pod_id,
@@ -254,6 +263,10 @@ export function decorateNode(row) {
     high_humidity_alert: highHumidityAlert,
     env_status: envStatus,
     rh_24h_trend: num(row.rh_24h_trend),
+    spool_moisture_exposure_hours: spoolMoistureExposureHours,
+    spool_last_dried_at: spoolLastDriedAt,
+    spool_drying_count: spoolDryingCount,
+    spool_moisture_health: spoolMoistureHealth,
     ...computeAlert(netGrams, row.spool_low_weight_alert_g, row.low_weight_alert_g)
   };
   if (!row.spool_id && row.last_spool_id && last_brand != null) {
@@ -280,6 +293,9 @@ export const NODE_SPOOL_JOIN_SQL = `SELECT p.*,
             s.low_weight_alert_g AS spool_low_weight_alert_g,
             s.lot_batch_number, s.supplier, s.purchase_price, s.cost_per_gram,
             s.status AS spool_status,
+            s.moisture_exposure_hours AS spool_moisture_exposure_hours,
+            s.last_dried_at AS spool_last_dried_at,
+            s.drying_count AS spool_drying_count,
             stp.brand AS spool_tp_brand, stp.spool_material AS spool_tp_material,
             stp.spool_size_grams AS spool_tp_size, stp.empty_weight_grams AS spool_tp_weight,
             ptp.brand AS pod_tp_brand, ptp.spool_material AS pod_tp_material,
@@ -706,6 +722,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
               p.desiccant_alert, p.rh_24h_trend, p.consumption_started_at,
               p.printer_label, p.assigned_printer_id,
               p.candidate_gross_g, p.candidate_count,
+              p.last_seen, p.last_seen_at,
               p.net_filament_g AS prev_net_g, p.gross_weight_g AS prev_gross_g,
               ptp.empty_weight_grams AS pod_tp_weight,
               ap.name AS assigned_printer_name
@@ -980,6 +997,31 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
         if (!nextRhExceededSince) nextRhExceededSince = nowDate;
         rhExceededMinutes = Math.max(0, +((nowDate.getTime() - nextRhExceededSince.getTime()) / 60000).toFixed(1));
         rechargeDesiccant = rhExceededMinutes > DESICCANT_SUSTAINED_MINUTES;
+
+        // Accumulate spool moisture exposure hours when mounted spool sits above effective max RH%
+        if (matchedSpool) {
+          const prevSeenRaw = existingPod?.last_seen_at || existingPod?.last_seen;
+          if (prevSeenRaw) {
+            const prevSeenMs = new Date(prevSeenRaw).getTime();
+            if (Number.isFinite(prevSeenMs)) {
+              const elapsedHours = (nowDate.getTime() - prevSeenMs) / 3600000;
+              if (elapsedHours > 0) {
+                const clampedHours = +Math.min(0.5, elapsedHours).toFixed(4);
+                if (clampedHours > 0) {
+                  try {
+                    await conn.query(
+                      'UPDATE spools SET moisture_exposure_hours = ROUND(COALESCE(moisture_exposure_hours, 0) + ?, 2) WHERE id = ?',
+                      [clampedHours, matchedSpool.id]
+                    );
+                    matchedSpool.moisture_exposure_hours = +(Number(matchedSpool.moisture_exposure_hours || 0) + clampedHours).toFixed(2);
+                  } catch (dryErr) {
+                    if (dryErr.code !== 'ER_BAD_FIELD_ERROR') throw dryErr;
+                  }
+                }
+              }
+            }
+          }
+        }
       } else {
         // Humidity returned to or below threshold: ignore brief lid-open spikes
         nextRhExceededSince = null;
@@ -1275,7 +1317,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     const outgoing = swapPending && matchedSpool ? spoolSummary(matchedSpool) : null;
     const highHumidityAlert = Boolean(rechargeDesiccant || (humidity != null && humidity > rhCfg.effective_max_rh_threshold));
 
-    return {
+    const telemetryResult = {
       ok: true,
       unknown_uid: unknownUid,
       auto_provisioned: autoProvisioned,
@@ -1312,6 +1354,11 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
       rh_24h_trend: trendInfo.rh_24h_trend,
       rh_rate_per_hour: trendInfo.rh_rate_per_hour,
       desiccant_last_recharged_at: podRow?.desiccant_last_recharged_at ?? null,
+      spool_moisture_exposure_hours: matchedSpool ? (num(matchedSpool.moisture_exposure_hours) ?? 0) : null,
+      spool_last_dried_at: matchedSpool ? (matchedSpool.last_dried_at ?? null) : null,
+      spool_moisture_health: matchedSpool
+        ? computeMoistureHealth(matchedSpool.material, matchedSpool.moisture_exposure_hours, matchedSpool.last_dried_at)
+        : null,
       identify_seconds: identifySec,
       tare_now: tareNow,
       temp_unit: (globalConfig?.temp_unit === 'C' ? 'C' : 'F'),
@@ -1338,6 +1385,25 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
       linked_slot_number: podRow?.linked_slot_number != null ? Number(podRow.linked_slot_number) : null,
       ...alert
     };
+    publishNodeTelemetryToMqtt({
+      node_id: podId,
+      bay_name: podRow?.bay_name || customBayName || podId,
+      firmware_version: fwVersion || podRow?.firmware_version || null,
+      net_filament_grams: storedNet,
+      remaining_percentage: remainingPct,
+      humidity_pct: humidity,
+      temp_c: temp,
+      spool_label: matchedSpool ? `${matchedSpool.brand || ''} ${matchedSpool.color_name || ''} ${matchedSpool.material || ''}`.trim() : 'Empty',
+      brand: matchedSpool?.brand || null,
+      material: matchedSpool?.material || null,
+      color_name: matchedSpool?.color_name || null,
+      color_hex: matchedSpool?.color_hex || null,
+      remaining_meters: (matchedSpool && !swapPending) ? computeRemainingMeters(storedNet, matchedSpool.material) : null,
+      rfid_reader: (typeof rfid_reader === 'string' && rfid_reader.trim()) ? rfid_reader.trim() : (podRow?.rfid_reader || null),
+      desiccant_alert: rechargeDesiccant,
+      low_filament_alert: Boolean(alert?.low_filament_alert)
+    });
+    return telemetryResult;
   } catch (e) {
     await conn.rollback();
     throw e;
