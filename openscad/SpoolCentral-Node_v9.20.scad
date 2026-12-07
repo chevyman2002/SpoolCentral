@@ -1,0 +1,715 @@
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.20 - ALL-PLA, MANIFOLD)
+// Built on v9.19 rounded manifold chassis + center-straddle roller cradle
+// v9.20 electronics updates:
+//   - Removed upper wall_wire_channel_z above RFID C-channel for unobstructed top-down insertion
+//   - Relocated HX711 snap mount from rear bay to protected front floor center (rotated 90 deg under OLED)
+//   - Added rear PWR BUS perfboard snap mount (1.12" W x 0.33" D + fit clearance) centered behind PWR IN / PWR OUT
+//   - Added parametric rfid_type ("pn532" | "pn5180") side-wall C-channel sizing + optional "pwr_test" swatch
+// part = "all" (all 14 labeled PLA parts separated cleanly for single .3mf export)
+// Also supports: "box" | "lid" | "cradle" | "tray" | "plate1" | "plate2" | "assembled" | "pwr_test"
+part = "all";
+rfid_type = "pn532"; // "pn532" (43.2 x 40.8 mm) | "pn5180" (40.0 x 38.0 mm)
+
+$fn = 28;
+tol = 0.25;
+eps = 0.30; // Solid wall/floor overlap for watertight, zero-coplanar manifold geometry
+
+wall = 3.2; floor_t = 3.0;
+box_w = 94.0; box_l = 243.0; box_h = 228.0; // Lid outer = 99.3 x 248.3 mm (<= 249 mm)
+box_r = 6.0;
+box_inner_r = box_r - wall;                 // 2.80 mm inner corner radius
+spool_center_y = 135.0; spool_center_z = 120.5;
+
+// Load cell mounting parameters (75 mm 5kg bar: 10.0 mm pair pitch, 54.0 mm pair-to-pair span)
+lc_hole_pitch     = 10.0;
+lc_base_hole_d    = 4.3;
+lc_base_csink_d   = 8.0;
+lc_cradle_hole_d  = 4.3;
+lc_cradle_csink_d = 8.0;
+
+// Unobstructed drop-in + self-snugging tapered dovetail slide-lock track
+// Locked base center = 81.0 mm -> load-end bolts at 81.0 + 54.0 = 135.0 mm (exact spool center)
+track_drop_y      = 35.0;
+track_lock_y      = 66.0;
+track_zone_l      = 30.0;
+track_h           = 4.0;
+track_bot_w_front = 28.5;
+track_top_w_front = 18.9;
+track_bot_w_rear  = 28.0;
+track_top_w_rear  = 18.4;
+
+// Slimmer, deeper front silica tray (leaves 208.4 mm clear top opening for 202 mm spool)
+tray_shelf_z  = 174.0;
+tray_pocket_l = 25.8;
+tray_stop_h   = 30.0;
+
+lid_wall = 2.4; lid_top_t = 3.0;
+lid_w = box_w + 2*(lid_wall + tol);   // 99.3 mm
+lid_l = box_l + 2*(lid_wall + tol);   // 248.3 mm
+lid_r_outer = box_r + lid_wall + tol; // 8.65 mm
+lid_r_inner = box_r + tol;            // 6.25 mm
+latch_y_positions = [54.0, 186.0];
+
+// Solder-joint clearance: 0.145" = 3.68 mm
+circuit_clear_h = 3.68;
+
+// Calibrated electronics & connector fitment dimensions (mm)
+esp_w = 18.60; esp_l = 23.10; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.65;
+hx_w  = 21.10; hx_l  = 34.60; hx_t  = 1.8; hx_standoff_h  = circuit_clear_h; hx_hook_lip  = 0.65;
+pn_w  = 43.53; pn_h  = 41.14; pn_t  = 1.8;
+pn5180_w = 40.40; pn5180_h = 38.40;
+rfid_w = (rfid_type == "pn5180") ? pn5180_w : pn_w;
+rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
+aht_w = 10.77; aht_l = 15.29; aht_t = 1.8;
+// Rear power distribution perfboard (1.12" W = 28.45 mm, 0.33" D = 8.38 mm + 0.35 mm clearance)
+pwr_pcb_w = 28.80; pwr_pcb_l = 8.75; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
+oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
+oled_win_w = 23.2; oled_win_h = 12.2;
+
+vert_slot_depth = circuit_clear_h;
+vert_lip_t      = 1.7;
+
+// Verified JST-SM keyed male connector cutout (1.4 mm inner bulkhead + open outer female pocket)
+jst_bulkhead_t = 1.40;
+jst_male_w     = 12.70; // 0.500" exact ear-lock width
+jst_body_h     = 5.30;  // 0.200" + 0.22 mm clearance
+jst_latch_w    = 3.80;
+jst_latch_h    = 1.02;  // 0.040" notch height
+jst_outer_w    = 16.00;
+jst_outer_h    = 11.50;
+
+// CGAL-safe 3D box with rounded vertical corners (4-cylinder hull, zero offset() bugs)
+module rounded_box(w, l, h, r) {
+    hull() {
+        for (x = [r, w - r])
+            for (y = [r, l - r])
+                translate([x, y, 0])
+                    cylinder(r = r, h = h);
+    }
+}
+
+module embossed_label(txt, size = 3.4, height = 0.45) {
+    linear_extrude(height = height)
+        text(txt, size = size, halign = "center", valign = "center");
+}
+
+module debossed_label(txt, size = 3.4, depth = 0.5) {
+    linear_extrude(height = depth + 0.1)
+        text(txt, size = size, halign = "center", valign = "center");
+}
+
+module floor_wire_channel_y(x_outer, y_start, y_end, z_base) {
+    ch_w = 4.4;
+    ch_h = 3.2;
+    lip_w = 1.0;
+    lip_h = 0.9;
+    ch_l = y_end - y_start;
+
+    translate([x_outer - ch_w, y_start, z_base - eps]) {
+        cube([1.1, ch_l, ch_h + eps]);
+        translate([ch_w - 1.1, 0, 0]) cube([1.1, ch_l, ch_h + eps]);
+        translate([1.1 - eps, 0, ch_h + eps - lip_h]) cube([lip_w + eps, ch_l, lip_h]);
+        translate([ch_w - 1.1 - lip_w, 0, ch_h + eps - lip_h]) cube([lip_w + eps, ch_l, lip_h]);
+    }
+}
+
+module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
+    ch_w = 4.2;
+    ch_d = 4.2;
+    lip_d = 1.0;
+    ch_h = z_top - z_bot;
+
+    translate([x_pos - eps, y_center - ch_w/2, z_bot]) {
+        hull() {
+            translate([0, 0, -ch_d]) cube([eps + 0.1, ch_w, 0.2]);
+            cube([ch_d + eps, ch_w, 0.2]);
+        }
+        cube([ch_d + eps, 1.1, ch_h]);
+        translate([0, ch_w - 1.1, 0]) cube([ch_d + eps, 1.1, ch_h]);
+        translate([ch_d + eps - lip_d, 1.1 - eps, 0]) cube([lip_d, 1.0 + eps, ch_h]);
+        translate([ch_d + eps - lip_d, ch_w - 2.1, 0]) cube([lip_d, 1.0 + eps, ch_h]);
+    }
+}
+
+module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
+    clip_w = 3.8; arm_t = 1.3;
+    blob_headroom = 0.35;
+    total_h = standoff_h + pcb_t + blob_headroom;
+    post_w = 2.2;
+    post_l = 3.2;
+    post_inset = 0.5;
+
+    for (side = [0, 1]) {
+        px = (side == 0) ? post_inset : w - post_inset - post_w;
+        for (frac = [0.25, 0.75]) {
+            translate([px, l * frac - post_l / 2, -eps])
+                cube([post_w, post_l, standoff_h + eps]);
+        }
+    }
+
+    for (x = [0, w - 3.0]) {
+        translate([x, -1.3, -eps]) cube([3.0, 1.3, total_h + 0.5 + eps]);
+        translate([x, l, -eps])    cube([3.0, 1.3, total_h + 0.5 + eps]);
+    }
+
+    for (side = [0, 1]) {
+        x_arm = (side == 0) ? -arm_t : w;
+        x_lip = (side == 0) ? 0 : w - hook_lip;
+        translate([x_arm, l/2 - clip_w/2, -eps])
+            cube([arm_t, clip_w, total_h + 1.2 + eps]);
+        hull() {
+            translate([x_lip, l/2 - clip_w/2, total_h])
+                cube([hook_lip, clip_w, 0.65]);
+            translate([x_arm, l/2 - clip_w/2, total_h + 0.65])
+                cube([arm_t, clip_w, 0.65]);
+        }
+    }
+}
+
+module jst_sm_keyed_cutout() {
+    translate([-jst_male_w / 2, -0.5, -jst_body_h / 2])
+        cube([jst_male_w, jst_bulkhead_t + 1.0, jst_body_h]);
+    translate([-jst_latch_w / 2, -0.5, jst_body_h / 2 - 0.2])
+        cube([jst_latch_w, jst_bulkhead_t + 1.0, jst_latch_h + 0.2]);
+    translate([-jst_outer_w / 2, jst_bulkhead_t, 1.0 - jst_outer_h / 2])
+        cube([jst_outer_w, wall - jst_bulkhead_t + 0.5, jst_outer_h]);
+}
+
+module box_latch_catch(side_x) {
+    ridge_w = 24.0;
+    dir = (side_x == 0) ? -1 : 1;
+    translate([side_x, -ridge_w/2, box_h - 8.2])
+        hull() {
+            translate([-dir * eps, 0, 0]) cube([eps + 0.1, ridge_w, 3.4]);
+            translate([dir * 1.1, 0, 1.2]) cube([0.1, ridge_w, 0.7]);
+        }
+}
+
+// ============================================================================
+// 1. MAIN DRYBOX ENCLOSURE [LABEL: BODY - PLA] (243 mm L x 228 mm H)
+// ============================================================================
+module drybox_body() {
+    cx = box_w / 2;
+    rail_outer_w = 3.2;
+    drop_len = track_lock_y - track_drop_y;
+    chan_total = vert_slot_depth + vert_lip_t;
+    shelf_y0 = wall + box_inner_r;
+    shelf_l  = (wall + tray_pocket_l + 2.4) - shelf_y0;
+
+    union() {
+        difference() {
+            union() {
+                difference() {
+                    rounded_box(box_w, box_l, box_h, box_r);
+                    translate([wall, wall, floor_t])
+                        rounded_box(box_w - 2*wall, box_l - 2*wall, box_h, box_inner_r);
+                }
+
+                for (ly = latch_y_positions) {
+                    translate([0, ly, 0]) box_latch_catch(0);
+                    translate([0, ly, 0]) box_latch_catch(box_w);
+                }
+
+                // Slimmer front silica tray shelf + rear stops (ends at Y = 31.4 mm)
+                for (side = [0, 1]) {
+                    x_wall = (side == 0) ? wall : box_w - wall;
+                    dir = (side == 0) ? 1 : -1;
+                    hull() {
+                        translate([x_wall - dir * eps, shelf_y0, tray_shelf_z - 6.0])
+                            cube([eps + 0.1, shelf_l, 6.0]);
+                        translate([x_wall + dir * 2.8, shelf_y0, tray_shelf_z - 1.5])
+                            cube([0.1, shelf_l, 1.5]);
+                    }
+                    hull() {
+                        translate([x_wall - dir * eps, wall + tray_pocket_l, tray_shelf_z - 6.0])
+                            cube([eps + 0.1, 2.4, tray_stop_h + 6.0]);
+                        translate([x_wall + dir * 6.0, wall + tray_pocket_l, tray_shelf_z])
+                            cube([0.1, 2.4, tray_stop_h]);
+                    }
+                }
+
+                // Front-top PTFE coupler boss
+                translate([cx, wall - eps, 162])
+                    rotate([-90, 0, 0]) cylinder(d1 = 22.0, d2 = 18.0, h = 4.8 + eps);
+
+                // Support-free OLED vertical C-channel mount
+                translate([cx - oled_pcb_w/2 - 12, wall - eps, 24]) {
+                    hull() {
+                        translate([-2.0, 0, -(2.0 + chan_total)]) cube([oled_pcb_w + 4.0, eps + 0.1, 0.2]);
+                        translate([-2.0, 0, -2.0]) cube([oled_pcb_w + 4.0, chan_total + eps, 2.0]);
+                    }
+                    translate([-2.0, 0, -eps]) cube([2.0, chan_total + eps, oled_pcb_h + eps]);
+                    translate([oled_pcb_w, 0, -eps]) cube([2.0, chan_total + eps, oled_pcb_h + eps]);
+                    translate([-2.0, vert_slot_depth + eps, -eps])
+                        cube([3.8, vert_lip_t, oled_pcb_h + eps]);
+                    translate([oled_pcb_w - 1.8, vert_slot_depth + eps, -eps])
+                        cube([3.8, vert_lip_t, oled_pcb_h + eps]);
+                }
+
+                // Reset button pocket with 45-deg support-free bottom bevel
+                translate([cx + 15.0, wall - eps, 28.0])
+                    difference() {
+                        union() {
+                            hull() {
+                                translate([0, 0, -7.0]) cube([10.2, eps + 0.1, 0.2]);
+                                cube([10.2, 7.0 + eps, 0.2]);
+                            }
+                            cube([10.2, 7.0 + eps, 10.2]);
+                        }
+                        translate([2.0, 2.0 + eps, -0.1]) cube([6.2, 5.2, 6.2]);
+                    }
+
+                // Front-bay PCB mounts (22+ mm clear of cradle even during drop-in)
+                translate([7.5, 10, floor_t])
+                    pcb_snap_mount(esp_w, esp_l, esp_t, standoff_h = esp_standoff_h, hook_lip = esp_hook_lip);
+                // HX711 relocated to protected front floor center (rotated 90 deg between ESP32 & AHT20, under OLED)
+                translate([31.5 + hx_l, 9.5, floor_t])
+                    rotate([0, 0, 90])
+                        pcb_snap_mount(hx_w, hx_l, hx_t, standoff_h = hx_standoff_h, hook_lip = hx_hook_lip);
+                translate([box_w - 9.2 - aht_w, 12, floor_t])
+                    pcb_snap_mount(aht_w, aht_l, aht_t, standoff_h = circuit_clear_h, hook_lip = 0.70);
+
+                // Floor wire channel tucked flush against right inner wall (X = 86.4..90.8, clear of 76mm cradle!)
+                // Upper RFID wire runner removed so PN532 / PN5180 slides cleanly into the vertical C-channel from above
+                floor_wire_channel_y(box_w - wall, 40.0, 230.0, floor_t);
+                wall_wire_channel_z(wall, spool_center_y, 25.0, spool_center_z - rfid_h/2 - (2.0 + chan_total) - 1.0);
+
+                // Slide-lock load cell track
+                for (side = [-1, 1]) {
+                    x_rail = (side == -1)
+                        ? cx - (track_bot_w_front/2 + rail_outer_w)
+                        : cx + track_bot_w_front/2;
+                    translate([x_rail, track_drop_y, floor_t - eps])
+                        cube([rail_outer_w, drop_len + eps, track_h + eps]);
+                }
+
+                for (side = [-1, 1]) {
+                    x_outer  = cx + side * (track_bot_w_front/2 + rail_outer_w);
+                    xf_bot   = cx + side * (track_bot_w_front/2);
+                    xf_top   = cx + side * (track_top_w_front/2);
+                    xr_bot   = cx + side * (track_bot_w_rear/2);
+                    xr_top   = cx + side * (track_top_w_rear/2);
+                    hull() {
+                        translate([min(x_outer, xf_bot), track_lock_y, floor_t - eps])
+                            cube([abs(x_outer - xf_bot), 0.2, 0.2]);
+                        translate([min(x_outer, xf_top), track_lock_y, floor_t + track_h - 0.2])
+                            cube([abs(x_outer - xf_top), 0.2, 0.2]);
+                        translate([min(x_outer, xr_bot), track_lock_y + track_zone_l - 0.2, floor_t - eps])
+                            cube([abs(x_outer - xr_bot), 0.2, 0.2]);
+                        translate([min(x_outer, xr_top), track_lock_y + track_zone_l - 0.2, floor_t + track_h - 0.2])
+                            cube([abs(x_outer - xr_top), 0.2, 0.2]);
+                    }
+                }
+
+                translate([cx - (track_bot_w_front/2 + rail_outer_w), track_lock_y + track_zone_l - eps, floor_t - eps])
+                    cube([track_bot_w_front + 2*rail_outer_w, 3.5 + eps, track_h + eps]);
+
+                // Rear PWR BUS perfboard mount centered behind PWR IN / PWR OUT JST-SM ports (Y = 212.0..220.75)
+                translate([cx - pwr_pcb_w/2, 212.0, floor_t])
+                    pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+
+                // Support-free RFID vertical C-channel cradle (open top, centered on spool hub Z = 120.5)
+                translate([wall - eps, spool_center_y - rfid_w/2, spool_center_z - rfid_h/2]) {
+                    hull() {
+                        translate([0, -2.0, -(2.0 + chan_total)]) cube([eps + 0.1, rfid_w + 4.0, 0.2]);
+                        translate([0, -2.0, -2.0]) cube([chan_total + eps, rfid_w + 4.0, 2.0]);
+                    }
+                    translate([0, -2.0, -eps]) cube([chan_total + eps, 2.0, rfid_h + eps]);
+                    translate([0, rfid_w, -eps]) cube([chan_total + eps, 2.0, rfid_h + eps]);
+                    translate([vert_slot_depth + eps, -2.0, -eps])
+                        cube([vert_lip_t, 3.8, rfid_h + eps]);
+                    translate([vert_slot_depth + eps, rfid_w - 1.8, -eps])
+                        cube([vert_lip_t, 3.8, rfid_h + eps]);
+                }
+            }
+
+            translate([cx - oled_win_w/2 - 12, -0.5, 32]) cube([oled_win_w, wall + 1.0, oled_win_h]);
+
+            // Low rear JST-SM ports (Z = 14.0 mm, 55.8 mm behind locked cradle)
+            translate([cx - 18, box_l - wall, 14]) jst_sm_keyed_cutout();
+            translate([cx + 18, box_l - wall, 14]) jst_sm_keyed_cutout();
+            translate([cx - 18, box_l - 0.5, 25.5]) rotate([90, 0, 180]) debossed_label("PWR IN", size = 3.2);
+            translate([cx + 18, box_l - 0.5, 25.5]) rotate([90, 0, 180]) debossed_label("PWR OUT", size = 3.2);
+
+            translate([cx, -0.5, 162]) rotate([-90, 0, 0]) cylinder(d = 9.4, h = wall + 6.0);
+            translate([cx, -0.1, 162]) rotate([-90, 0, 0]) cylinder(d1 = 10.3, d2 = 9.4, h = 1.6);
+            translate([cx, 0.5, 147]) rotate([90, 0, 0]) debossed_label("PTFE", size = 3.6);
+
+            translate([16.5, 37, floor_t - 0.5]) debossed_label("ESP32", size = 3.0);
+            translate([48.8, 6.2, floor_t - 0.5]) debossed_label("HX711", size = 2.8);
+            translate([box_w - 14.5, 31, floor_t - 0.5]) debossed_label("AHT20", size = 3.0);
+            translate([67.5, 6.2, floor_t - 0.5]) debossed_label("RST", size = 2.6);
+            translate([cx, 39.5, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
+            translate([cx, 205.0, floor_t - 0.5]) debossed_label("PWR BUS", size = 3.2);
+            translate([wall + 0.5, spool_center_y, spool_center_z + rfid_h/2 + 8.0])
+                rotate([90, 0, 90]) debossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4);
+        }
+
+        translate([cx, 0.05, 202])
+            rotate([90, 0, 0])
+                embossed_label("BODY - PLA", size = 4.6, height = 0.5);
+    }
+}
+
+// ============================================================================
+// 2. SLIDE-LOCK LOAD CELL BASE SHOE [LABEL: BASE - PLA] (DEEP COUNTERBORE FOR SHORT M4)
+// ============================================================================
+module scale_base() {
+    base_l = 29.4;
+    bot_w  = 28.1;
+    top_w  = 18.5;
+    dove_h = 3.95;
+    boss_h = 4.2;
+    total_h = dove_h + boss_h; // 8.15 mm total height (keeps 5.0 mm cradle air gap)
+    clamp_t = 3.2;             // Solid clamping thickness above screw head (gives full M4 thread bite)
+    cbore_h = total_h - clamp_t - 2.1; // 2.85 mm straight counterbore + 2.1 mm countersink
+    cy = base_l / 2;
+
+    difference() {
+        union() {
+            hull() {
+                cube([bot_w, base_l, 0.2]);
+                translate([(bot_w - top_w)/2, 0, dove_h - 0.2]) cube([top_w, base_l, 0.2]);
+            }
+            translate([(bot_w - 15.0)/2, 1.7, dove_h - eps]) cube([15.0, 26.0, boss_h + eps]);
+        }
+        for (dy = [cy - lc_hole_pitch/2, cy + lc_hole_pitch/2]) {
+            // Through-hole for M4 threads
+            translate([bot_w/2, dy, -0.5])
+                cylinder(d = lc_base_hole_d, h = total_h + 1.0);
+            // Deep straight counterbore + countersink cone so short M4 screws reach the load cell
+            translate([bot_w/2, dy, -0.1])
+                cylinder(d = lc_base_csink_d, h = cbore_h + 0.1);
+            translate([bot_w/2, dy, cbore_h - 0.05])
+                cylinder(d1 = lc_base_csink_d, d2 = lc_base_hole_d, h = 2.15);
+        }
+        translate([bot_w/2, cy, total_h - 0.5])
+            debossed_label("BASE - PLA", size = 1.9);
+    }
+}
+
+// ============================================================================
+// 3. SNAP-LATCHING AIRTIGHT LID [LABEL: LID - PLA] (99.3 x 248.3 mm)
+// ============================================================================
+module drybox_lid() {
+    skirt_h = 10.0; plug_h = 2.5;
+    plug_offset = lid_wall + 3.45;
+    plug_w = lid_w - 2 * plug_offset;
+    plug_l = lid_l - 2 * plug_offset;
+    plug_r = lid_r_outer - plug_offset;
+
+    gasket_w     = 2.85;
+    gasket_depth = 1.80;
+    gasket_inset = lid_wall + 0.30;
+    gasket_r_out = lid_r_outer - gasket_inset;
+    gasket_r_in  = gasket_r_out - gasket_w;
+
+    tab_w = 22.0; tab_t = 1.5; tab_ext = 4.2;
+    relief_w = 1.5; relief_h = 5.4;
+
+    union() {
+        difference() {
+            union() {
+                difference() {
+                    rounded_box(lid_w, lid_l, skirt_h, lid_r_outer);
+                    translate([lid_wall, lid_wall, lid_top_t])
+                        rounded_box(box_w + 2*tol, box_l + 2*tol, skirt_h, lid_r_inner);
+                }
+                translate([plug_offset, plug_offset, lid_top_t - eps])
+                    rounded_box(plug_w, plug_l, plug_h + eps, plug_r);
+
+                for (ly = latch_y_positions) {
+                    y_pos = ly + lid_wall + tol - tab_w/2;
+                    translate([0, y_pos, skirt_h - eps]) {
+                        cube([tab_t, tab_w, tab_ext + eps]);
+                        translate([tab_t - eps, 0, 0.6 + eps])
+                            hull() {
+                                cube([eps + 0.1, tab_w, 2.8]);
+                                translate([1.05 + eps, 0, 0.8]) cube([0.1, tab_w, 0.8]);
+                            }
+                    }
+                    translate([lid_w - tab_t, y_pos, skirt_h - eps]) {
+                        cube([tab_t, tab_w, tab_ext + eps]);
+                        translate([0, 0, 0.6 + eps])
+                            hull() {
+                                cube([eps + 0.1, tab_w, 2.8]);
+                                translate([-1.05, 0, 0.8]) cube([0.1, tab_w, 0.8]);
+                            }
+                    }
+                }
+            }
+
+            for (ly = latch_y_positions) {
+                y_pos = ly + lid_wall + tol - tab_w/2;
+                for (ry = [y_pos - relief_w, y_pos + tab_w]) {
+                    translate([-0.5, ry, skirt_h - relief_h]) cube([lid_wall + 1.0, relief_w, relief_h + 0.5]);
+                    translate([lid_w - lid_wall - 0.5, ry, skirt_h - relief_h]) cube([lid_wall + 1.0, relief_w, relief_h + 0.5]);
+                }
+            }
+
+            translate([gasket_inset, gasket_inset, lid_top_t - gasket_depth])
+                difference() {
+                    rounded_box(lid_w - 2*gasket_inset, lid_l - 2*gasket_inset, gasket_depth + 0.5, gasket_r_out);
+                    translate([gasket_w, gasket_w, -0.5])
+                        rounded_box(lid_w - 2*(gasket_inset + gasket_w), lid_l - 2*(gasket_inset + gasket_w), gasket_depth + 1.5, gasket_r_in);
+                }
+
+            translate([lid_w/2, lid_l/2 - 7.0, lid_top_t + plug_h - 0.5])
+                debossed_label("3MM FOAM GASKET RIM", size = 4.0);
+        }
+        translate([lid_w/2, lid_l/2 + 8.0, lid_top_t + plug_h - 0.05])
+            embossed_label("LID - PLA", size = 5.4, height = 0.5);
+    }
+}
+
+// ============================================================================
+// 4A. CENTER-STRADDLE ROLLER CRADLE [LABEL: CRADLE - PLA] (76 mm W, 80 mm Pitch)
+// ============================================================================
+module spool_cradle() {
+    cradle_w   = 76.0;
+    cradle_l   = 98.0;
+    rail_w     = 21.0;
+    base_t     = 3.0;
+    fork_w     = 2.5;
+    roller_gap = 16.0;
+    axle_z     = 14.5;          // Clears load cell top by +2.8 mm even with full 192 mm wind
+    rib_top_z  = 11.0;          // 8.0 mm tall U-channel stiffening rib
+    fork_top_z = axle_z + 5.8;
+    saddle_d   = 6.30;
+    snap_slot  = 5.15;
+
+    cradle_cy  = 49.0;          // Exact center of 98 mm cradle (aligns with Y_world = 135.0 mm)
+    f_front_y  = 9.0;           // 80.0 mm roller pitch (Y_world = 95.0 & 175.0 mm)
+    f_rear_y   = 89.0;
+
+    difference() {
+        union() {
+            cube([rail_w, cradle_l, base_t]);
+            translate([cradle_w - rail_w, 0, 0]) cube([rail_w, cradle_l, base_t]);
+
+            // Flat center crossbar (bolts to UNDERSIDE of load cell with M4 screws from below)
+            translate([0, cradle_cy - 13.0, 0])
+                cube([cradle_w, 26.0, base_t]);
+
+            // Transverse stiffening ribs across crossbar (prevents outward rail droop, clears 12.7 mm load cell)
+            translate([0, cradle_cy + 10.5, base_t - eps])
+                cube([cradle_w, 2.5, rib_top_z - base_t + eps]);
+            translate([0, cradle_cy - 13.0, base_t - eps])
+                cube([cradle_w/2 - 8.0, 2.5, rib_top_z - base_t + eps]);
+            translate([cradle_w/2 + 8.0, cradle_cy - 13.0, base_t - eps])
+                cube([cradle_w/2 - 8.0, 2.5, rib_top_z - base_t + eps]);
+
+            // Full-length U-channel stiffening ribs along both edges of each rail
+            for (side = [0, 1]) {
+                rx = (side == 0) ? 0 : cradle_w - rail_w;
+                for (fx = [0, fork_w + roller_gap]) {
+                    translate([rx + fx, 0, base_t - eps])
+                        cube([fork_w, cradle_l, rib_top_z - base_t + eps]);
+                }
+            }
+
+            // Tighter 5.15 mm snap-in U-forks with flared entry funnel
+            for (side = [0, 1]) {
+                rx = (side == 0) ? 0 : cradle_w - rail_w;
+                for (sy = [f_front_y, f_rear_y]) {
+                    for (fx = [0, fork_w + roller_gap]) {
+                        difference() {
+                            translate([rx + fx, sy - 5.6, base_t - eps])
+                                cube([fork_w, 11.2, fork_top_z - base_t + eps]);
+                            translate([rx + fx - 0.5, sy, axle_z])
+                                rotate([0, 90, 0]) cylinder(d = saddle_d, h = fork_w + 1.0);
+                            translate([rx + fx - 0.5, sy - snap_slot/2, axle_z])
+                                cube([fork_w + 1.0, snap_slot, 3.3]);
+                            hull() {
+                                translate([rx + fx - 0.5, sy - snap_slot/2, axle_z + 3.2])
+                                    cube([fork_w + 1.0, snap_slot, 0.1]);
+                                translate([rx + fx - 0.5, sy - 3.7, fork_top_z + 0.1])
+                                    cube([fork_w + 1.0, 7.4, 0.1]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Open roller clearance through-slots under every wheel
+        for (side = [0, 1]) {
+            rx = (side == 0) ? 0 : cradle_w - rail_w;
+            for (sy = [f_front_y, f_rear_y]) {
+                translate([rx + fork_w, sy - 9.0, -0.5])
+                    cube([roller_gap, 18.0, base_t + 1.0]);
+            }
+        }
+
+        // 10.0 mm center-to-center load cell holes (countersunk from bottom for M4 screws)
+        for (dy = [cradle_cy - lc_hole_pitch/2, cradle_cy + lc_hole_pitch/2]) {
+            translate([cradle_w/2, dy, -0.5])
+                cylinder(d = lc_cradle_hole_d, h = base_t + 1.0);
+            translate([cradle_w/2, dy, -0.1])
+                cylinder(d1 = lc_cradle_csink_d, d2 = lc_cradle_hole_d, h = 2.1);
+        }
+
+        // Centered between the two M4 bolt holes, debossed flush so the load cell sits flat
+        translate([cradle_w/2, cradle_cy, base_t - 0.45])
+            debossed_label("CRADLE - PLA", size = 2.0, depth = 0.45);
+    }
+}
+
+// ============================================================================
+// 4B. SPOOL ROLLER [LABEL: ROLLER / PLA] & 4C. DOUBLE-HEADED AXLE [AXLE / PLA]
+// ============================================================================
+module spool_roller() {
+    boss_h = 0.3; flange_h = 2.0; tire_h = 12.2;
+    total_h = boss_h + flange_h + tire_h + boss_h;
+    bore_d  = 6.55;
+    chamfer = 0.4;
+
+    difference() {
+        union() {
+            cylinder(d = 8.4, h = boss_h + 0.05);
+            translate([0, 0, boss_h]) cylinder(d = 15.6, h = flange_h + 0.05);
+            translate([0, 0, boss_h + flange_h]) cylinder(d = 13.4, h = tire_h);
+            translate([0, 0, boss_h + flange_h + tire_h - 0.05]) cylinder(d = 8.4, h = boss_h + 0.05);
+        }
+        translate([0, 0, -0.5]) cylinder(d = bore_d, h = total_h + 1.0);
+        translate([0, 0, -0.01]) cylinder(d1 = bore_d + 2*chamfer, d2 = bore_d, h = chamfer + 0.01);
+        translate([0, 0, total_h - chamfer]) cylinder(d1 = bore_d, d2 = bore_d + 2*chamfer, h = chamfer + 0.01);
+
+        translate([0, 5.1, boss_h + flange_h + tire_h - 0.45]) debossed_label("ROLLER", size = 1.25, depth = 0.45);
+        translate([0, -5.1, boss_h + flange_h + tire_h - 0.45]) debossed_label("PLA",   size = 1.40, depth = 0.45);
+    }
+}
+
+module roller_axle() {
+    head1_h      = 1.6;
+    head1_d      = 8.2;
+    shaft_len    = 21.4;
+    head2_collar = 2.2;
+    head2_cone   = 3.0;
+    head2_d      = 7.2;
+    total_l      = head1_h + shaft_len + head2_collar + head2_cone;
+    slot_w       = 1.8;
+    slot_depth   = 12.0;
+    flat_cut     = 0.35;
+    cz           = 3.0 - flat_cut;
+
+    difference() {
+        translate([0, 0, cz])
+            rotate([0, 90, 0])
+                union() {
+                    cylinder(d = head1_d, h = head1_h + 0.1);
+                    translate([0, 0, head1_h])
+                        cylinder(d = 6.0, h = shaft_len + 0.1);
+                    translate([0, 0, head1_h + shaft_len])
+                        cylinder(d = head2_d, h = head2_collar + 0.1);
+                    translate([0, 0, head1_h + shaft_len + head2_collar])
+                        cylinder(d1 = head2_d, d2 = 4.6, h = head2_cone);
+                }
+
+        translate([-1.0, -6.0, -5.0])
+            cube([total_l + 2.0, 12.0, 5.0]);
+
+        translate([total_l - slot_depth, -slot_w/2, -0.5])
+            cube([slot_depth + 1.0, slot_w, 10.0]);
+
+        translate([0.45, 0, cz + 1.1])
+            rotate([90, 0, -90]) debossed_label("AXLE", size = 1.35, depth = 0.5);
+        translate([0.45, 0, cz - 0.9])
+            rotate([90, 0, -90]) debossed_label("PLA",  size = 1.35, depth = 0.5);
+    }
+}
+
+// ============================================================================
+// 5. SLIM TOP DROP-IN SILICA CARTRIDGE [LABEL: TRAY - PLA] (25 mm D x 48 mm H)
+// ============================================================================
+module silica_tray() {
+    tw = box_w - 2*wall - 1.2; tl = tray_pocket_l - 0.8; th = 48.0;
+    tray_r = box_inner_r - 0.3;
+    union() {
+        difference() {
+            rounded_box(tw, tl, th, tray_r);
+            translate([2.0, 2.0, 2.0]) rounded_box(tw - 4.0, tl - 4.0, th, 1.0);
+            for (x = [8 : 7 : tw - 12]) translate([x, 5, -0.5]) cube([4.5, tl - 10, 3.0]);
+            for (z = [6 : 5 : th - 6]) for (x = [6 : 8 : tw - 10])
+                translate([x, -0.5, z]) cube([5.0, tl + 1.0, 1.6]);
+        }
+        translate([tw/2 - 7.0, 0, th - 3.0]) cube([14.0, tl, 3.0]);
+        translate([tw/2, tl/2, th - 0.05])
+            rotate([0, 0, 90])
+                embossed_label("TRAY - PLA", size = 2.8, height = 0.5);
+    }
+}
+
+// ============================================================================
+// 6. PRINTABLE PTFE COLLET LOCKING CLIP [LABEL: CLIP - PLA]
+// ============================================================================
+module ptfe_collet_clip() {
+    union() {
+        difference() {
+            cylinder(d = 12.0, h = 1.6);
+            translate([0, 0, -0.5]) cylinder(d = 6.2, h = 2.6);
+            translate([-2.1, 0, -0.5]) cube([4.2, 8.0, 2.6]);
+        }
+        translate([-7.2, -11.4, 0]) cube([14.4, 6.6, 1.6]);
+        translate([0, -8.3, 1.55])
+            embossed_label("CLIP - PLA", size = 1.65, height = 0.45);
+    }
+}
+
+// ============================================================================
+// RENDER SELECTION
+// ============================================================================
+if (part == "box") drybox_body();
+else if (part == "lid") drybox_lid();
+else if (part == "cradle") spool_cradle();
+else if (part == "roller") spool_roller();
+else if (part == "axle") roller_axle();
+else if (part == "base") scale_base();
+else if (part == "tray") silica_tray();
+else if (part == "clip") ptfe_collet_clip();
+else if (part == "pwr_test") {
+    // Quick 5-minute test fit coupon for the 1.12" x 0.33" PWR BUS perfboard mount
+    cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
+    translate([5, 5, 2.0])
+        pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+    translate([(pwr_pcb_w + 10)/2, 2.2, 2.0])
+        embossed_label("PWR BUS", size = 2.2, height = 0.45);
+}
+else if (part == "assembled") {
+    drybox_body();
+    translate([wall + 0.6, wall + 0.3, tray_shelf_z]) silica_tray();
+    translate([box_w/2 - 13.9, track_lock_y + 0.3, floor_t]) scale_base();
+    translate([box_w/2 - 38.0, 86.0, floor_t + 3.0]) spool_cradle();
+    for (sy = [95.0, 175.0]) {
+        translate([9.0 + 3.1, sy, floor_t + 17.5]) rotate([0, 90, 0]) spool_roller();
+        translate([9.0 - 1.6, sy, floor_t + 14.85]) roller_axle();
+        translate([85.0 - 3.1, sy, floor_t + 17.5]) rotate([0, -90, 0]) spool_roller();
+        translate([85.0 + 1.6, sy, floor_t + 14.85]) rotate([0, 0, 180]) roller_axle();
+    }
+    translate([-(lid_wall + tol), lid_l - (lid_wall + tol), box_h + lid_top_t + 0.6])
+        rotate([180, 0, 0]) drybox_lid();
+} else if (part == "plate1") {
+    translate([3, 98, 0]) rotate([0, 0, -90]) drybox_body();
+    translate([3, 108, 0]) silica_tray();
+    translate([100, 108, 0]) scale_base();
+    for (i = [0 : 3])
+        translate([144 + (i % 2) * 24, 116 + floor(i / 2) * 24, 0]) spool_roller();
+} else if (part == "plate2") {
+    translate([0.3, 102, 0]) rotate([0, 0, -90]) drybox_lid();
+    translate([3, 186, 0]) rotate([0, 0, -90]) spool_cradle();
+    translate([120, 124, 0]) ptfe_collet_clip();
+    for (i = [0 : 3])
+        translate([120, 144 + i * 16.5, 0]) roller_axle();
+} else {
+    translate([2, 2, 0]) drybox_body();
+    translate([106, 2, 0]) silica_tray();
+    translate([106, 40, 0]) scale_base();
+    for (i = [0 : 3])
+        translate([114 + (i % 2) * 24, 90 + floor(i / 2) * 24, 0]) spool_roller();
+
+    translate([212, 2, 0]) drybox_lid();
+    translate([322, 2, 0]) spool_cradle();
+    translate([330, 114, 0]) ptfe_collet_clip();
+    for (i = [0 : 3])
+        translate([352, 110 + i * 16.5, 0]) roller_axle();
+}
