@@ -127,22 +127,21 @@ export async function generateThermalLabelSvg(spool, deepLinkUrl, sizeKey = '2x1
 // ============================================================================
 export function formatWebhookPayload(format, eventType, data = {}) {
   const ts = new Date().toISOString();
-  const normEvent = eventType === 'pod_offline' ? 'node_offline' : eventType;
-  const nodeLabel = data.bay_name || data.node_id || data.pod_id || 'Node';
-  const nodeId = data.node_id || data.pod_id || null;
+  const nodeLabel = data.bay_name || data.node_id || 'Node';
+  const nodeId = data.node_id || null;
   const titleMap = {
     low_filament: `⚠️ Low Filament Alert: ${nodeLabel}`,
     desiccant_recharge: `💧 Recharge Desiccant Needed: ${nodeLabel}`,
     node_offline: `🔴 Node Offline: ${nodeLabel}`,
     test: `✅ SpoolCentral Webhook Test`
   };
-  const title = titleMap[normEvent] || `SpoolCentral Alert: ${normEvent}`;
+  const title = titleMap[eventType] || `SpoolCentral Alert: ${eventType}`;
   const summary = data.message || (
-    normEvent === 'low_filament'
+    eventType === 'low_filament'
       ? `${data.brand || ''} ${data.color_name || ''} ${data.material || ''} has ${data.net_filament_grams ?? '--'}g left (threshold ${data.effective_alert_g ?? '--'}g).`.trim()
-      : normEvent === 'desiccant_recharge'
+      : eventType === 'desiccant_recharge'
         ? `Sustained humidity ${data.humidity_pct ?? '--'}% RH exceeded ${data.effective_max_rh_threshold ?? 20}% threshold for >30m.`
-        : normEvent === 'node_offline'
+        : eventType === 'node_offline'
           ? `No telemetry received from ${nodeLabel} since ${data.last_seen || 'unknown'}.`
           : 'SpoolCentral outbound webhook connectivity verified.'
   );
@@ -155,7 +154,7 @@ export function formatWebhookPayload(format, eventType, data = {}) {
     if (data.humidity_pct != null) fields.push({ name: 'Humidity', value: `${Number(data.humidity_pct).toFixed(1)}% RH`, inline: true });
     return {
       username: 'SpoolCentral',
-      embeds: [{ title, description: summary, color: colorMap[normEvent] || 0x0B6E5F, fields, timestamp: ts }]
+      embeds: [{ title, description: summary, color: colorMap[eventType] || 0x0B6E5F, fields, timestamp: ts }]
     };
   }
 
@@ -175,7 +174,7 @@ export function formatWebhookPayload(format, eventType, data = {}) {
   if (format === 'home_assistant') {
     return {
       event: 'spoolcentral_alert',
-      event_type: normEvent,
+      event_type: eventType,
       title,
       message: summary,
       timestamp: ts,
@@ -185,7 +184,7 @@ export function formatWebhookPayload(format, eventType, data = {}) {
 
   return {
     source: 'spoolcentral',
-    event_type: normEvent,
+    event_type: eventType,
     title,
     message: summary,
     timestamp: ts,
@@ -194,7 +193,6 @@ export function formatWebhookPayload(format, eventType, data = {}) {
 }
 
 export async function dispatchWebhookEvent(eventType, data, { fetchImpl = globalThis.fetch, connOrPool = pool } = {}) {
-  const normEvent = eventType === 'pod_offline' ? 'node_offline' : eventType;
   let hooks = [];
   try {
     const [rows] = await connOrPool.query('SELECT * FROM webhook_endpoints WHERE enabled = 1');
@@ -208,11 +206,10 @@ export async function dispatchWebhookEvent(eventType, data, { fetchImpl = global
     const allowedEvents = String(hook.events || '')
       .split(',')
       .map(s => s.trim().toLowerCase())
-      .filter(Boolean)
-      .map(e => (e === 'pod_offline' ? 'node_offline' : e));
-    if (normEvent !== 'test' && !allowedEvents.includes(normEvent)) continue;
+      .filter(Boolean);
+    if (eventType !== 'test' && !allowedEvents.includes(eventType)) continue;
 
-    const payload = formatWebhookPayload(hook.format, normEvent, data);
+    const payload = formatWebhookPayload(hook.format, eventType, data);
     let statusCode = 0;
     let ok = false;
     let errMsg = null;
@@ -266,20 +263,18 @@ export async function checkOfflineNodesAndNotify(offlineMinutes = 5, { fetchImpl
   }
 
   const dispatched = [];
-  for (const pod of stale) {
-    await pool.query('UPDATE pods SET offline_alerted_at = NOW() WHERE pod_id = ?', [pod.pod_id]);
+  for (const node of stale) {
+    await pool.query('UPDATE pods SET offline_alerted_at = NOW() WHERE pod_id = ?', [node.pod_id]);
     const res = await dispatchWebhookEvent('node_offline', {
-      node_id: pod.pod_id,
-      pod_id: pod.pod_id,
-      bay_name: pod.bay_name,
-      zone_name: pod.zone_name,
-      last_seen: pod.last_seen instanceof Date ? pod.last_seen.toISOString() : String(pod.last_seen)
+      node_id: node.pod_id,
+      bay_name: node.bay_name,
+      zone_name: node.zone_name,
+      last_seen: node.last_seen instanceof Date ? node.last_seen.toISOString() : String(node.last_seen)
     }, { fetchImpl });
-    dispatched.push({ node_id: pod.pod_id, pod_id: pod.pod_id, webhooks: res });
+    dispatched.push({ node_id: node.pod_id, webhooks: res });
   }
   return dispatched;
 }
-export const checkOfflinePodsAndNotify = checkOfflineNodesAndNotify;
 
 // ============================================================================
 // Routes: Analytics & Consumption Ledger
@@ -356,7 +351,7 @@ router.get('/api/analytics/consumption', wrap(async (req, res) => {
 
   const [logs] = await pool.query(
     `SELECT cl.*, s.qr_code_id, s.brand, s.material, s.color_name, s.color_hex, s.lot_batch_number,
-            pr.name AS printer_name, p.bay_name AS pod_bay_name
+            pr.name AS printer_name, p.bay_name AS node_bay_name
      FROM consumption_logs cl
      JOIN spools s ON s.id = cl.spool_id
      LEFT JOIN printers pr ON pr.id = cl.printer_id
@@ -367,6 +362,7 @@ router.get('/api/analytics/consumption', wrap(async (req, res) => {
     params
   );
 
+  const cleanLogs = logs.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null }));
   const totalGrams = +Number(summary?.total_grams || 0).toFixed(2);
   const totalCost = +Number(summary?.total_cost || 0).toFixed(4);
   res.json({
@@ -380,7 +376,7 @@ router.get('/api/analytics/consumption', wrap(async (req, res) => {
     by_spool: bySpool,
     by_printer: byPrinter,
     by_day: byDay,
-    logs
+    logs: cleanLogs
   });
 }));
 
@@ -502,7 +498,7 @@ router.get('/api/export/consumption.csv', wrap(async (req, res) => {
 
   const headers = [
     'id', 'started_at', 'ended_at', 'spool_id', 'spool_qr_code', 'brand', 'material',
-    'color_name', 'lot_batch_number', 'pod_id', 'printer_id', 'printer_name',
+    'color_name', 'lot_batch_number', 'node_id', 'printer_id', 'printer_name',
     'grams_used', 'estimated_cost', 'notes'
   ];
   const csvRows = rows.map(r => [
@@ -525,7 +521,6 @@ function normalizeEvents(raw) {
   const cleaned = [...new Set(
     arr
       .map(s => String(s).trim().toLowerCase())
-      .map(e => (e === 'pod_offline' ? 'node_offline' : e))
       .filter(e => VALID_WEBHOOK_EVENTS.includes(e))
   )];
   return cleaned.length ? cleaned.join(',') : VALID_WEBHOOK_EVENTS.join(',');
@@ -595,7 +590,6 @@ router.post('/api/webhooks/:id/test', wrap(async (req, res) => {
   if (!hook) throw httpError(404, 'webhook not found');
   const payload = formatWebhookPayload(hook.format, 'test', {
     node_id: 'node-test',
-    pod_id: 'node-test',
     bay_name: 'SpoolCentral Test Bay',
     net_filament_grams: 42.5,
     humidity_pct: 18.2,
@@ -626,7 +620,7 @@ router.post('/api/webhooks/:id/test', wrap(async (req, res) => {
 router.post('/api/webhooks/check-offline', wrap(async (req, res) => {
   const mins = Number(req.body?.offline_minutes ?? req.query.offline_minutes ?? 5);
   const dispatched = await checkOfflineNodesAndNotify(mins);
-  res.json({ ok: true, offline_minutes: mins, alerted_nodes: dispatched, alerted_pods: dispatched });
+  res.json({ ok: true, offline_minutes: mins, alerted_nodes: dispatched });
 }));
 
 // ============================================================================
@@ -748,9 +742,9 @@ router.get('/api/backup/export', wrap(async (req, res) => {
     try { const [rows] = await pool.query(sql); return rows; } catch { return []; }
   };
   const [
-    spools, bulk_stock, storage_locations, printers, printer_slots,
-    pods, spool_tare_profiles, production_batches, square_mappings,
-    webhook_endpoints, pod_config
+    spools, bulk_stock, storage_locations, printers, rawPrinterSlots,
+    rawNodes, spool_tare_profiles, production_batches, square_mappings,
+    webhook_endpoints, rawNodeConfig
   ] = await Promise.all([
     safeSelect('SELECT * FROM spools ORDER BY id'),
     safeSelect('SELECT * FROM bulk_stock ORDER BY id'),
@@ -764,6 +758,20 @@ router.get('/api/backup/export', wrap(async (req, res) => {
     safeSelect('SELECT * FROM webhook_endpoints ORDER BY id'),
     safeSelect('SELECT * FROM pod_config ORDER BY id')
   ]);
+
+  const nodes = rawNodes.map(({ pod_id, master_pod_id, ...rest }) => ({
+    node_id: pod_id,
+    hub_node_id: master_pod_id ?? null,
+    ...rest
+  }));
+  const node_config = rawNodeConfig.map(({ auto_update_pods, ...rest }) => ({
+    ...rest,
+    auto_update_nodes: Boolean(Number(auto_update_pods ?? 0))
+  }));
+  const printer_slots = rawPrinterSlots.map(({ assigned_pod_id, ...rest }) => ({
+    ...rest,
+    assigned_node_id: assigned_pod_id ?? null
+  }));
 
   const stamp = new Date().toISOString().slice(0, 10);
   res.set({
@@ -780,18 +788,17 @@ router.get('/api/backup/export', wrap(async (req, res) => {
       bulk_stock: bulk_stock.length,
       storage_locations: storage_locations.length,
       printers: printers.length,
-      nodes: pods.length,
-      pods: pods.length,
+      nodes: nodes.length,
       tare_profiles: spool_tare_profiles.length,
       batches: production_batches.length
     },
     data: {
-      pod_config,
+      node_config,
       spool_tare_profiles,
       storage_locations,
       printers,
       printer_slots,
-      pods,
+      nodes,
       spools,
       bulk_stock,
       production_batches,

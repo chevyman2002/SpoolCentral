@@ -157,7 +157,7 @@ export function safeTokenEquals(a, b) {
 }
 
 function extractRequestKey(req) {
-  const hdrKey = req.headers?.['x-spoolcentral-key'] || req.headers?.['x-spoolsync-key'];
+  const hdrKey = req.headers?.['x-spoolcentral-key'];
   if (typeof hdrKey === 'string' && hdrKey.trim()) return hdrKey.trim();
   const auth = req.headers?.authorization;
   if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) {
@@ -168,23 +168,20 @@ function extractRequestKey(req) {
 
 const NODE_TELEMETRY_PATHS = new Set([
   '/api/nodes/telemetry',
-  '/api/nodes/heartbeat',
-  '/api/pods/telemetry',
-  '/api/drybox/telemetry',
-  '/api/pods/heartbeat'
+  '/api/nodes/heartbeat'
 ]);
 
 /**
  * Optional zero-friction API key guard:
- * - Disabled by default (when NODE_API_KEY / POD_API_KEY / SPOOLCENTRAL_API_KEY / SPOOLSYNC_API_KEY are unset) so home LAN works out of the box.
- * - If NODE_API_KEY (or legacy POD_API_KEY) is set: protects node telemetry POST endpoints via `X-SpoolCentral-Key`, `X-SpoolSync-Key`, or `Authorization: Bearer`.
- * - If SPOOLCENTRAL_API_KEY (or legacy SPOOLSYNC_API_KEY) is set: protects mutating/admin `/api/*` endpoints (and `/api/backup/export`, `/api/logs*`).
+ * - Disabled by default (when NODE_API_KEY / SPOOLCENTRAL_API_KEY are unset) so home LAN works out of the box.
+ * - If NODE_API_KEY is set: protects node telemetry POST endpoints via `X-SpoolCentral-Key` or `Authorization: Bearer`.
+ * - If SPOOLCENTRAL_API_KEY is set: protects mutating/admin `/api/*` endpoints (and `/api/backup/export`, `/api/logs*`).
  */
 export function optionalApiKeyMiddleware(req, res, next) {
   const reqPath = (req.originalUrl || req.url || '').split('?')[0];
   if (!reqPath.startsWith('/api/')) return next();
 
-  const nodeKey = String(process.env.NODE_API_KEY || process.env.POD_API_KEY || '').trim();
+  const nodeKey = String(process.env.NODE_API_KEY || '').trim();
   if (NODE_TELEMETRY_PATHS.has(reqPath)) {
     if (!nodeKey) return next();
     const provided = extractRequestKey(req);
@@ -194,7 +191,7 @@ export function optionalApiKeyMiddleware(req, res, next) {
     return next();
   }
 
-  const appKey = String(process.env.SPOOLCENTRAL_API_KEY || process.env.SPOOLSYNC_API_KEY || '').trim();
+  const appKey = String(process.env.SPOOLCENTRAL_API_KEY || '').trim();
   if (!appKey) return next();
 
   const isSensitiveGet = req.method === 'GET' && (

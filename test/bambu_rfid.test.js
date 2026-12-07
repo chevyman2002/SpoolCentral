@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { createServer } from 'node:http';
 import {
-  router as podsRouter,
+  router as nodesRouter,
   inferColorNameFromHex,
   normalizeColorHex,
   parseAutoProvisionMetadata
@@ -14,7 +14,7 @@ import { pool } from '../src/db.js';
 async function withApiServer(run) {
   const app = express();
   app.use(express.json());
-  app.use(podsRouter);
+  app.use(nodesRouter);
 
   const server = createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -87,15 +87,15 @@ test('Color hex normalization, inference, and metadata validation', () => {
   });
 });
 
-test('POST /api/pods/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool and tracks subsequent consumption', async () => {
-  const testPodId = 'pod-bambu-auto-01';
+test('POST /api/nodes/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool and tracks subsequent consumption', async () => {
+  const testNodeId = 'node-bambu-auto-01';
   const bambuUid = 'B1A2C3D4';
   const genericNtagUid = '04DEADBEEF0001';
   const nonBambuMifareUid = 'CAFEBABE';
 
   const cleanup = async () => {
-    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [testPodId]);
-    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPodId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [testNodeId]);
+    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeId]);
     await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?, ?)', [bambuUid, genericNtagUid, nonBambuMifareUid]);
   };
 
@@ -103,11 +103,11 @@ test('POST /api/pods/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool
   try {
     await withApiServer(async baseUrl => {
       // 1. Unknown Bambu Lab MIFARE Classic 1K tag with parsed metadata -> auto-provision
-      const res1 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const res1 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pod_id: testPodId,
+          node_id: testNodeId,
           bay_name: 'Drybox Bay Bambu',
           nfc_uid: bambuUid,
           tag_type: 'bambu_mifare_1k',
@@ -150,20 +150,20 @@ test('POST /api/pods/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool
       assert.equal(profile.brand, 'Bambu Lab');
       assert.equal(Number(profile.empty_weight_grams), 250);
 
-      // Verify pod assignment and zero spurious usage events on auto-provision
-      const [[pod1]] = await pool.query('SELECT * FROM pods WHERE pod_id = ?', [testPodId]);
-      assert.equal(pod1.current_nfc_uid, bambuUid);
-      assert.equal(pod1.last_spool_id, body1.spool.id);
-      assert.equal(Number(pod1.net_filament_g), 998.5);
+      // Verify node assignment and zero spurious usage events on auto-provision
+      const [[node1]] = await pool.query('SELECT * FROM pods WHERE pod_id = ?', [testNodeId]);
+      assert.equal(node1.current_nfc_uid, bambuUid);
+      assert.equal(node1.last_spool_id, body1.spool.id);
+      assert.equal(Number(node1.net_filament_g), 998.5);
       const [events1] = await pool.query('SELECT * FROM spool_usage_events WHERE spool_id = ?', [body1.spool.id]);
       assert.equal(events1.length, 0);
 
       // 2. Subsequent telemetry for the same Bambu UID tracks consumption without creating duplicates
-      const res2 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const res2 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pod_id: testPodId,
+          node_id: testNodeId,
           nfc_uid: bambuUid,
           tag_type: 'bambu_mifare_1k',
           gross_weight_g: 1200.0,
@@ -194,11 +194,11 @@ test('POST /api/pods/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool
       assert.equal(Number(events2[0].delta_g), -48.5);
 
       // 3. Unknown generic NTAG215 tag (no tag_metadata) preserves unknown_uid + suggested_defaults
-      const res3 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const res3 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pod_id: testPodId,
+          node_id: testNodeId,
           nfc_uid: genericNtagUid,
           tag_type: 'ntag21x',
           gross_weight_g: 1050.0,
@@ -215,11 +215,11 @@ test('POST /api/pods/telemetry auto-provisions Bambu Lab MIFARE Classic 1K spool
       assert.equal(ntagSpools.length, 0);
 
       // 4. Non-Bambu MIFARE Classic auth-failure fallback (raw UID only, no tag_metadata)
-      const res4 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const res4 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pod_id: testPodId,
+          node_id: testNodeId,
           nfc_uid: nonBambuMifareUid,
           tag_type: 'mifare_classic_1k',
           gross_weight_g: 980.0,

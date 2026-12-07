@@ -168,17 +168,17 @@ async function readFirmwareSummary() {
   }
 
   let cfgSeq = 1;
-  let pods = [];
+  let nodes = [];
   try {
     const [[gc]] = await pool.query('SELECT cfg_seq FROM pod_config WHERE id = 1');
     if (gc?.cfg_seq) cfgSeq = Number(gc.cfg_seq);
     const [rows] = await pool.query(
       'SELECT pod_id, bay_name, zone_name, role, firmware_version, pending_ota_version, cfg_seq, status, last_seen FROM pods ORDER BY pod_id'
     );
-    pods = rows.map(r => {
-      const rawRole = String(r.role || '').trim().toLowerCase();
-      const normRole = (rawRole === 'hub' || rawRole === 'master') ? 'hub' : 'node';
-      return { ...r, node_id: r.pod_id, role: normRole };
+    nodes = rows.map(({ pod_id, role, ...rest }) => {
+      const rawRole = String(role || '').trim().toLowerCase();
+      const normRole = rawRole === 'hub' ? 'hub' : 'node';
+      return { node_id: pod_id, ...rest, role: normRole };
     });
   } catch { /* fallback if DB not migrated yet */ }
 
@@ -189,8 +189,7 @@ async function readFirmwareSummary() {
     firmware_md5: firmwareMd5,
     firmware_updated_at: firmwareStat?.mtime || null,
     cfg_seq: cfgSeq,
-    nodes: pods,
-    pods
+    nodes
   };
 }
 
@@ -278,11 +277,11 @@ router.post('/api/firmware/upload', rawFirmwareUpload, wrap(handleFirmwareUpload
 
 /**
  * POST /api/firmware/rollout
- * Triggers an OTA update rollout for a single pod ({ target: '<pod_id>' }) or all pods ({ target: 'all' })
- * by bumping cfg_seq and recording pending_ota_version so idle ESP32-C3 pods pull /ota/firmware.bin.
+ * Triggers an OTA update rollout for a single node ({ target: '<node_id>' }) or all nodes ({ target: 'all' })
+ * by bumping cfg_seq and recording pending_ota_version so idle ESP32-C3 nodes pull /ota/firmware.bin.
  */
 router.post('/api/firmware/rollout', wrap(async (req, res) => {
-  const target = String(req.body?.target || req.body?.node_id || req.body?.pod_id || 'all').trim();
+  const target = String(req.body?.target || req.body?.node_id || 'all').trim();
   const manifestPath = path.join(OTA_DIR, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     return res.status(404).json({ error: 'No firmware manifest staged in /ota' });
@@ -321,7 +320,6 @@ router.post('/api/firmware/rollout', wrap(async (req, res) => {
     target,
     version: targetVersion,
     cfg_seq: nextSeq,
-    updated_nodes: affected,
-    updated_pods: affected
+    updated_nodes: affected
   });
 }));

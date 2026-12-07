@@ -45,8 +45,8 @@ test('Settled-weight filtering ignores lift/bump spikes and logs consumption onc
       );
       spoolId = sp.insertId;
 
-      // 1. Configure threshold to 3.0g via /api/pods/config
-      const cfgRes = await fetch(`${baseUrl}/api/pods/config`, {
+      // 1. Configure threshold to 3.0g via /api/nodes/config
+      const cfgRes = await fetch(`${baseUrl}/api/nodes/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ consumption_threshold_g: 3.0 })
@@ -55,24 +55,24 @@ test('Settled-weight filtering ignores lift/bump spikes and logs consumption onc
       assert.equal((await cfgRes.json()).consumption_threshold_g, 3.0);
 
       // 2. Establish baseline settled reading at gross 1000g (net 800g)
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 1000.0, temp_c: 24.0, humidity_pct: 18.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 1000.0, temp_c: 24.0, humidity_pct: 18.0, status: 'settled' })
       });
 
       // 3. Transient lift spike (no status, gross drops to 12.0g for one sample) -> MUST be ignored!
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 12.0, temp_c: 24.0, humidity_pct: 18.0 })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 12.0, temp_c: 24.0, humidity_pct: 18.0 })
       });
 
       // 4. Explicit 'lifting' / 'moving' sample -> MUST be ignored!
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 500.0, status: 'lifting' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 500.0, status: 'lifting' })
       });
 
       let [[spRow]] = await pool.query('SELECT remaining_weight_g FROM spools WHERE id = ?', [spoolId]);
@@ -82,28 +82,28 @@ test('Settled-weight filtering ignores lift/bump spikes and logs consumption onc
 
       // 5. Small drop (2.5g < configured 3.0g threshold) stabilized across 2 raw readings -> ignored
       for (const g of [997.5, 997.5]) {
-        await fetch(`${baseUrl}/api/pods/telemetry`, {
+        await fetch(`${baseUrl}/api/nodes/telemetry`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: g, temp_c: 24.1, humidity_pct: 18.1 })
+          body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: g, temp_c: 24.1, humidity_pct: 18.1 })
         });
       }
       [[spRow]] = await pool.query('SELECT remaining_weight_g FROM spools WHERE id = ?', [spoolId]);
       assert.equal(Number(spRow.remaining_weight_g), 800.0);
 
       // 6. Real drop (25g >= 3.0g threshold) stabilized across 2 consecutive raw readings (within ±1.0g) -> commits!
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 975.2, temp_c: 24.2, humidity_pct: 18.2 })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 975.2, temp_c: 24.2, humidity_pct: 18.2 })
       });
       [[spRow]] = await pool.query('SELECT remaining_weight_g FROM spools WHERE id = ?', [spoolId]);
       assert.equal(Number(spRow.remaining_weight_g), 800.0, 'First raw sample should still be stabilizing');
 
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 975.0, temp_c: 24.2, humidity_pct: 18.2 })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 975.0, temp_c: 24.2, humidity_pct: 18.2 })
       });
       [[spRow]] = await pool.query('SELECT remaining_weight_g FROM spools WHERE id = ?', [spoolId]);
       assert.equal(Number(spRow.remaining_weight_g), 775.0, 'Second stable sample commits settled consumption');
@@ -155,37 +155,37 @@ test('Automatic NFC UID swap shelves outgoing spool, reactivates incoming spool,
       );
       spoolBId = insB.insertId;
 
-      // 1. Spool A active on pod -> settled at gross 760g (net 620g)
-      const r1 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // 1. Spool A active on node -> settled at gross 760g (net 620g)
+      const r1 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidA, gross_weight_g: 760.0, temp_c: 25.0, humidity_pct: 22.5, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidA, gross_weight_g: 760.0, temp_c: 25.0, humidity_pct: 22.5, status: 'settled' })
       });
       assert.equal(r1.status, 200);
 
-      // 2. Assign brand-agnostic printer/slot label directly to pod (no printer API required)
-      const rAssign = await fetch(`${baseUrl}/api/pods/${podId}/printer-assignment`, {
+      // 2. Assign brand-agnostic printer/slot label directly to node (no printer API required)
+      const rAssign = await fetch(`${baseUrl}/api/nodes/${podId}/printer-assignment`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ printer_label: 'MK3.9S - MMU3 Slot 2' })
       });
       assert.equal(rAssign.status, 200);
-      const assignedPod = await rAssign.json();
-      assert.equal(assignedPod.printer_label, 'MK3.9S - MMU3 Slot 2');
-      assert.equal(assignedPod.high_humidity_alert, true);
+      const assignedNode = await rAssign.json();
+      assert.equal(assignedNode.printer_label, 'MK3.9S - MMU3 Slot 2');
+      assert.equal(assignedNode.high_humidity_alert, true);
 
       // 3. Spool A prints 30g -> gross 730g (net 590g)
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidA, gross_weight_g: 730.0, temp_c: 25.0, humidity_pct: 17.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidA, gross_weight_g: 730.0, temp_c: 25.0, humidity_pct: 17.0, status: 'settled' })
       });
 
       // 4. Operator swaps in Spool B (UID changes from uidA -> uidB, gross 650g -> net 450g)
-      const rSwap = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rSwap = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidB, gross_weight_g: 650.0, temp_c: 24.5, humidity_pct: 16.5, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidB, gross_weight_g: 650.0, temp_c: 24.5, humidity_pct: 16.5, status: 'settled' })
       });
       assert.equal(rSwap.status, 200);
       const swapBody = await rSwap.json();
@@ -206,34 +206,36 @@ test('Automatic NFC UID swap shelves outgoing spool, reactivates incoming spool,
       assert.equal(Number(dbB.remaining_weight_g), 450.0);
 
       // 5. Spool B prints 18.5g -> gross 631.5g (net 431.5g)
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidB, gross_weight_g: 631.5, temp_c: 24.5, humidity_pct: 16.5, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidB, gross_weight_g: 631.5, temp_c: 24.5, humidity_pct: 16.5, status: 'settled' })
       });
 
-      // 6. Verify Pod Timeline API
-      const rPodTl = await fetch(`${baseUrl}/api/pods/${podId}/timeline`);
-      assert.equal(rPodTl.status, 200);
-      const podTl = await rPodTl.json();
-      assert.equal(podTl.pod.printer_label, 'MK3.9S - MMU3 Slot 2');
-      assert.equal(podTl.pod.net_filament_grams, 431.5);
-      assert.equal(podTl.pod.effective_tare_grams, 200);
-      assert.equal(podTl.summary.total_consumed_g, 48.5); // 30g + 18.5g
-      assert.equal(podTl.summary.consumption_sessions, 2);
-      assert.equal(podTl.by_printer[0].printer, 'MK3.9S - MMU3 Slot 2');
-      assert.equal(podTl.by_printer[0].grams_used, 48.5);
-      assert.ok(podTl.by_day.length >= 1);
-      assert.ok(podTl.events.some(e => e.event_type === 'spool_swap'));
-      assert.ok(podTl.events.some(e => e.event_type === 'consumption' && Number(e.delta_g) === 18.5));
+      // 6. Verify Node Timeline API
+      const rNodeTl = await fetch(`${baseUrl}/api/nodes/${podId}/timeline`);
+      assert.equal(rNodeTl.status, 200);
+      const nodeTl = await rNodeTl.json();
+      assert.equal('pod' in nodeTl, false);
+      assert.equal(nodeTl.node.printer_label, 'MK3.9S - MMU3 Slot 2');
+      assert.equal(nodeTl.node.net_filament_grams, 431.5);
+      assert.equal(nodeTl.node.effective_tare_grams, 200);
+      assert.equal(nodeTl.summary.total_consumed_g, 48.5); // 30g + 18.5g
+      assert.equal(nodeTl.summary.consumption_sessions, 2);
+      assert.equal(nodeTl.by_printer[0].printer, 'MK3.9S - MMU3 Slot 2');
+      assert.equal(nodeTl.by_printer[0].grams_used, 48.5);
+      assert.ok(nodeTl.by_day.length >= 1);
+      assert.ok(nodeTl.events.some(e => e.event_type === 'spool_swap'));
+      assert.ok(nodeTl.events.some(e => e.event_type === 'consumption' && Number(e.delta_g) === 18.5 && e.node_id === podId && !('pod_id' in e)));
 
-      // 7. Verify Spool B Timeline API includes live mounted pod temp/RH & consumption rollups
+      // 7. Verify Spool B Timeline API includes live mounted node temp/RH & consumption rollups
       const rSpoolTl = await fetch(`${baseUrl}/api/spools/${spoolBId}/timeline`);
       assert.equal(rSpoolTl.status, 200);
       const spoolTl = await rSpoolTl.json();
+      assert.equal('mounted_pod' in spoolTl, false);
       assert.equal(Number(spoolTl.spool.remaining_weight_g), 431.5);
-      assert.equal(spoolTl.mounted_pod.pod_id, podId);
-      assert.equal(Number(spoolTl.mounted_pod.humidity_pct), 16.5);
+      assert.equal(spoolTl.mounted_node.node_id, podId);
+      assert.equal(Number(spoolTl.mounted_node.humidity_pct), 16.5);
       assert.equal(spoolTl.summary.total_consumed_g, 18.5);
       assert.equal(spoolTl.by_printer[0].printer, 'MK3.9S - MMU3 Slot 2');
     } finally {

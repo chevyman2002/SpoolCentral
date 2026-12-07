@@ -15,7 +15,7 @@ bool parseProvisionObject(JsonObjectConst obj, BackendProvisionCmd& out) {
   const char* act = obj["action"] | "";
   if (strcmp(act, "JOIN_CLUSTER") == 0) {
     out.action = BackendProvisionCmd::Action::JOIN_CLUSTER;
-  } else if (strcmp(act, "PROMOTE_HUB") == 0 || strcmp(act, "PROMOTE_MASTER") == 0) {
+  } else if (strcmp(act, "PROMOTE_HUB") == 0) {
     out.action = BackendProvisionCmd::Action::PROMOTE_HUB;
   } else {
     return false;
@@ -25,7 +25,7 @@ bool parseProvisionObject(JsonObjectConst obj, BackendProvisionCmd& out) {
   if (strlen(macStr) > 0 && !EspNowMesh::parseMac(String(macStr), out.target_mac)) {
     return false;
   }
-  out.assigned_node_id  = String(obj["assigned_node_id"] | (obj["node_id"] | (obj["assigned_pod_id"] | (obj["pod_id"] | ""))));
+  out.assigned_node_id  = String(obj["assigned_node_id"] | (obj["node_id"] | ""));
   out.assigned_bay_name = String(obj["assigned_bay_name"] | (obj["bay_name"] | ""));
 
   if (out.action == BackendProvisionCmd::Action::PROMOTE_HUB) {
@@ -86,7 +86,6 @@ bool TelemetryClient::sendTelemetry(const NodeTelemetryPayload& payload, NodeTel
 
   JsonDocument doc;
   doc["node_id"]          = payload.node_id;
-  doc["pod_id"]           = payload.node_id;
   doc["bay_name"]         = payload.bay_name;
   doc["gross_weight_g"]   = roundf(payload.gross_weight_g * 100.0f) / 100.0f;
   doc["status"]           = payload.status;

@@ -306,6 +306,10 @@ export async function migrateCostingAndLedger() {
     last_status_code INT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
+
+  await pool.query(
+    "UPDATE webhook_endpoints SET events = REPLACE(events, 'pod_offline', 'node_offline') WHERE events LIKE '%pod_offline%'"
+  );
 }
 
 /**

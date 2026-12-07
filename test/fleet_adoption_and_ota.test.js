@@ -98,7 +98,7 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
         [hubId, zoneName]
       );
 
-      // 2. Hub forwards 2 discovered ESP-NOW beacons (canonical /api/nodes/discovered + legacy /api/pods/discovered)
+      // 2. Hub forwards 2 discovered ESP-NOW beacons to canonical /api/nodes/discovered
       const kp1 = crypto.generateKeyPairSync('x25519');
       const pub1 = kp1.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
       const kp2 = crypto.generateKeyPairSync('x25519');
@@ -117,14 +117,17 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
         })
       });
       assert.equal(d1.status, 201);
+      const d1Body = await d1.json();
+      assert.equal(d1Body.detected_by_hub_id, hubId);
+      assert.equal('detected_by_master_id' in d1Body, false);
 
-      const d2 = await fetch(`${baseUrl}/api/pods/discovered`, {
+      const d2 = await fetch(`${baseUrl}/api/nodes/discovered`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mac: promoteMac,
-          discovered_by: hubId,
-          master_channel: 6,
+          detected_by_hub_id: hubId,
+          hub_channel: 6,
           rssi: -55,
           ecdh_public_key_hex: pub2,
           firmware_version: '1.2.0'
@@ -132,11 +135,17 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       });
       assert.equal(d2.status, 201);
 
-      // GET /api/nodes/discovered returns both newly discovered nodes
+      // GET /api/nodes/discovered returns both newly discovered nodes with pure hub fields
       const listRes = await fetch(`${baseUrl}/api/nodes/discovered`);
       assert.equal(listRes.status, 200);
       const list = await listRes.json();
-      assert.ok(list.some(p => p.mac_address === nodeMac && p.short_id === '1122' && p.rssi === -48));
+      const disc1 = list.find(p => p.mac_address === nodeMac);
+      assert.ok(disc1 && disc1.short_id === '1122' && disc1.rssi === -48);
+      assert.equal(disc1.detected_by_hub_id, hubId);
+      assert.equal(disc1.hub_channel, 6);
+      assert.equal('detected_by_master_id' in disc1, false);
+      assert.equal('master_channel' in disc1, false);
+      assert.equal('master_bay_name' in disc1, false);
       assert.ok(list.some(p => p.mac_address === promoteMac && p.has_public_key === true));
 
       // 3. Flash OLED (Identify) on discovered MAC before adoption
@@ -148,7 +157,8 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       assert.equal(idRes.status, 200);
       const idBody = await idRes.json();
       assert.equal(idBody.routed_via_hub_id, hubId);
-      assert.equal(idBody.routed_via_master_id, hubId);
+      assert.equal('routed_via_master_id' in idBody, false);
+      assert.equal('target_pod_id' in idBody, false);
 
       // 4. Adopt nodeMac via JOIN_CLUSTER (using /api/fleet/join-cluster)
       const joinRes = await fetch(`${baseUrl}/api/fleet/join-cluster`, {
@@ -165,7 +175,9 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       const joinBody = await joinRes.json();
       assert.equal(joinBody.node.role, 'node');
       assert.equal(joinBody.node.hub_node_id, hubId);
-      assert.equal(joinBody.pod.master_pod_id, hubId);
+      assert.equal('pod' in joinBody, false);
+      assert.equal('master_pod_id' in joinBody.node, false);
+      assert.equal('routed_via_master_id' in joinBody, false);
       assert.equal(joinBody.node.zone_name, zoneName);
 
       // 5. Adopt promoteMac via /api/fleet/promote-hub (ECDH encrypted)
@@ -186,12 +198,14 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       const promBody = await promRes.json();
       assert.equal(promBody.node.role, 'hub');
       assert.equal(promBody.node.zone_name, 'Rack B');
+      assert.equal('pod' in promBody, false);
       assert.ok(promBody.encrypted_bytes > 20);
 
       // 6. Hub polls GET /api/nodes/commands -> receives IDENTIFY + JOIN_CLUSTER + encrypted PROMOTE_HUB
       const cmdRes = await fetch(`${baseUrl}/api/nodes/commands?hub_node_id=${hubId}&channel=6`);
       assert.equal(cmdRes.status, 200);
       const cmds = await cmdRes.json();
+      assert.equal('master_pod_id' in cmds, false);
       assert.equal(cmds.identify_nodes.length, 1);
       assert.equal(cmds.identify_nodes[0].mac, nodeMac);
       assert.equal(cmds.provision.length, 2);
@@ -210,6 +224,7 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       assert.equal(zRefresh.status, 200);
       const zBody = await zRefresh.json();
       assert.equal(zBody.updated_count, 2); // Hub Bay 1 + Drybox Bay 2 in "Bay 1 - CORE One"
+      assert.equal('pods' in zBody, false);
       assert.ok(zBody.nodes.every(p => p.desiccant_alert === false && p.status === 'settled'));
 
       // 8. Upload ESP32-C3 .bin via POST /api/firmware/upload & trigger OTA rollout
@@ -224,6 +239,7 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       assert.equal(upBody.manifest.version, '1.2.5');
       assert.equal(upBody.manifest.esp32_magic_valid, true);
       assert.equal(upBody.firmware_size_bytes, 128);
+      assert.equal('pods' in upBody, false);
 
       // Single-node OTA rollout
       const rollOne = await fetch(`${baseUrl}/api/firmware/rollout`, {
@@ -235,7 +251,7 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
       const rollOneBody = await rollOne.json();
       assert.equal(rollOneBody.version, '1.2.5');
       assert.equal(rollOneBody.updated_nodes, 1);
-      assert.equal(rollOneBody.updated_pods, 1);
+      assert.equal('updated_pods' in rollOneBody, false);
 
       const [[hubAfter]] = await pool.query('SELECT pending_ota_version, cfg_seq FROM pods WHERE pod_id = ?', [hubId]);
       assert.equal(hubAfter.pending_ota_version, '1.2.5');

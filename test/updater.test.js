@@ -114,15 +114,18 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     assert.equal(st.firmware.remote_version, '9.9');
     assert.equal(st.firmware.available_releases.length, 2);
     assert.equal(st.firmware.release_update_available, true);
-    assert.ok(st.firmware.outdated_pods.some(p => p.pod_id === testPod));
+    assert.ok(st.firmware.outdated_nodes.some(n => n.node_id === testPod && !('pod_id' in n)));
+    assert.equal('outdated_pods' in st.firmware, false);
+    assert.equal('pods_needing_update' in st.firmware, false);
 
-    // 2. Sync latest release -> verifies MD5, writes to tmpOta, queues pod, records update notice
+    // 2. Sync latest release -> verifies MD5, writes to tmpOta, queues node, records update notice
     const syncRes = await syncFirmwareFromRelease({ rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
     assert.equal(syncRes.ok, true);
     assert.equal(syncRes.version, '9.9');
     assert.equal(syncRes.rollback, false);
     assert.equal(syncRes.md5, fakeMd5);
     assert.equal(syncRes.size_bytes, fakeBin.length);
+    assert.equal('queued_pods' in syncRes, false);
     assert.ok(fs.existsSync(path.join(tmpOta, 'firmware.bin')));
     const [[podAfter]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
     assert.equal(podAfter.pending_ota_version, '9.9');
@@ -166,9 +169,12 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
       assert.equal(rStat.recent_update.web.automatic, true);
       assert.ok(rStat.recent_update.web.github_url.includes('github.com/'));
       assert.equal(rStat.recent_update.firmware.version, '9.9');
+      assert.equal('queued_pods' in rStat.recent_update.firmware, false);
       assert.ok(rStat.recent_update.firmware.github_url.includes('/releases/tag/fw-v9.9'));
       assert.ok(rStat.recent_update.firmware.rollout, 'Expected live rollout progress on recent_update.firmware');
       assert.ok(rStat.recent_update.firmware.rollout.upgraded_nodes >= 1, 'Expected test node on v9.9 to count as upgraded');
+      assert.equal('outdated_pods' in rStat.firmware, false);
+      assert.equal('pods_needing_update' in rStat.firmware, false);
       assert.equal(
         rStat.firmware.outdated_nodes.some(p => p.node_id === testPod),
         false,
@@ -183,12 +189,13 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
       const rSet = await fetch(`${base}/api/updater/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ auto_update_web: true, auto_update_pods: true, update_check_minutes: 15 })
+        body: JSON.stringify({ auto_update_web: true, auto_update_nodes: true, update_check_minutes: 15 })
       });
       assert.equal(rSet.status, 200);
       const jSet = await rSet.json();
       assert.equal(jSet.settings.auto_update_web, true);
-      assert.equal(jSet.settings.auto_update_pods, true);
+      assert.equal(jSet.settings.auto_update_nodes, true);
+      assert.equal('auto_update_pods' in jSet.settings, false);
       assert.equal(jSet.settings.update_check_minutes, 15);
     } finally {
       srv.closeAllConnections();

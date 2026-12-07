@@ -60,11 +60,7 @@ test('computeCostPerGram, detectLotBatchMismatches, and webhook payload formatte
   const ha = formatWebhookPayload('home_assistant', 'node_offline', { node_id: 'node-1' });
   assert.equal(ha.event, 'spoolcentral_alert');
   assert.equal(ha.event_type, 'node_offline');
-
-  // Legacy 'pod_offline' event alias normalizes cleanly to 'node_offline'
-  const haLegacy = formatWebhookPayload('home_assistant', 'pod_offline', { pod_id: 'pod-1' });
-  assert.equal(haLegacy.event, 'spoolcentral_alert');
-  assert.equal(haLegacy.event_type, 'node_offline');
+  assert.equal(ha.node_id, 'node-1');
 });
 
 test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumption Ledger, Thermal Labels, CSV Export, and Outbound Webhooks', async () => {
@@ -128,27 +124,27 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
         body: JSON.stringify({ id: printerId, name: 'CORE One LotTest', slot_count: 2 })
       });
 
-      // Seed pod1 (printing -> then settled drop of 100g) and pod2 (settled 600g)
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // Seed node1 (printing -> then settled drop of 100g) and node2 (settled 600g)
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: pod1, bay_name: 'Bay Lot 1', nfc_uid: uid1, gross_weight_g: 700, humidity_pct: 15, status: 'printing' })
+        body: JSON.stringify({ node_id: pod1, bay_name: 'Bay Lot 1', nfc_uid: uid1, gross_weight_g: 700, humidity_pct: 15, status: 'printing' })
       });
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: pod2, bay_name: 'Bay Lot 2', nfc_uid: uid2, gross_weight_g: 800, humidity_pct: 15, status: 'settled' })
+        body: JSON.stringify({ node_id: pod2, bay_name: 'Bay Lot 2', nfc_uid: uid2, gross_weight_g: 800, humidity_pct: 15, status: 'settled' })
       });
 
       await fetch(`${baseUrl}/api/printers/${printerId}/slots/1`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assigned_pod_id: pod1 })
+        body: JSON.stringify({ assigned_node_id: pod1 })
       });
       await fetch(`${baseUrl}/api/printers/${printerId}/slots/2`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assigned_pod_id: pod2 })
+        body: JSON.stringify({ assigned_node_id: pod2 })
       });
 
       // 2. Verify Printer Slot view flags Lot/Batch mismatch between Tool 1 (LOT-2026-A) and Tool 2 (LOT-2026-B)
@@ -165,7 +161,7 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
         body: JSON.stringify({
           filename: 'dual_orange.gcode',
           content: '; filament used [g] = 50, 50\n; filament_type = PETG;PETG\n',
-          tool_pod_map: { 1: pod1, 2: pod2 }
+          tool_node_map: { 1: pod1, 2: pod2 }
         })
       });
       const pfBody = await pfRes.json();
@@ -186,11 +182,11 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       assert.equal(whRes.status, 201);
       webhookId = (await whRes.json()).id;
 
-      // 5. Complete an Active Consumption cycle on pod1: gross drops 700 -> 600 (100g consumed @ $0.03/g = $3.00!)
-      const dropRes = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // 5. Complete an Active Consumption cycle on node1: gross drops 700 -> 600 (100g consumed @ $0.03/g = $3.00!)
+      const dropRes = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: pod1, nfc_uid: uid1, gross_weight_g: 600, humidity_pct: 15, status: 'settled' })
+        body: JSON.stringify({ node_id: pod1, nfc_uid: uid1, gross_weight_g: 600, humidity_pct: 15, status: 'settled' })
       });
       assert.equal(dropRes.status, 200);
 
@@ -203,6 +199,9 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       assert.equal(anBody.by_printer[0].printer_id, printerId);
       assert.equal(anBody.by_spool[0].spool_id, spool1Id);
       assert.equal(anBody.logs.length, 1);
+      assert.equal(anBody.logs[0].node_id, pod1);
+      assert.equal('pod_id' in anBody.logs[0], false);
+      assert.equal('pod_bay_name' in anBody.logs[0], false);
 
       // 6. Thermal QR Labels (2x1 SVG & 2.25x1.25 printable HTML)
       const svgRes = await fetch(`${baseUrl}/api/spools/${spool1Id}/label?size=2x1&format=svg`);
@@ -229,6 +228,8 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       const conCsvRes = await fetch(`${baseUrl}/api/export/consumption.csv?timeframe=7d`);
       assert.equal(conCsvRes.status, 200);
       const conCsv = await conCsvRes.text();
+      assert.match(conCsv.split('\r\n')[0], /\bnode_id\b/);
+      assert.doesNotMatch(conCsv.split('\r\n')[0], /\bpod_id\b/);
       assert.match(conCsv, /SPOOL-LOT-1.*100\.00.*3\.0000/);
 
       // 8. Outbound webhook delivery test (test endpoint + node_offline sweep)
@@ -238,10 +239,10 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       assert.equal(testWhBody.ok, true);
       assert.ok(receivedHooks.some(h => h.username === 'SpoolCentral' && h.embeds?.[0]?.title.includes('Test')));
 
-      // Mark pod2 stale (15m ago) and trigger node_offline webhook check
+      // Mark node2 stale (15m ago) and trigger node_offline webhook check
       await pool.query('UPDATE pods SET last_seen = DATE_SUB(NOW(), INTERVAL 15 MINUTE), offline_alerted_at = NULL WHERE pod_id = ?', [pod2]);
       const offlineAlerts = await checkOfflineNodesAndNotify(5);
-      assert.ok(offlineAlerts.some(a => a.node_id === pod2 && a.pod_id === pod2));
+      assert.ok(offlineAlerts.some(a => a.node_id === pod2 && !('pod_id' in a)));
       assert.ok(receivedHooks.some(h => h.embeds?.[0]?.title.includes('Node Offline')));
     });
   } finally {

@@ -141,13 +141,13 @@ test('End-to-end smoke test: active batch COGS tracking, NFC swap, bulk stock sp
       );
       spoolBId = insB.insertId;
 
-      // Mount Spool A on pod and assign pod to printer
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // Mount Spool A on node and assign node to printer
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidA, gross_weight_g: 1200.0, temp_c: 24.0, humidity_pct: 16.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidA, gross_weight_g: 1200.0, temp_c: 24.0, humidity_pct: 16.0, status: 'settled' })
       });
-      await fetch(`${baseUrl}/api/pods/${podId}/printer-assignment`, {
+      await fetch(`${baseUrl}/api/nodes/${podId}/printer-assignment`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ assigned_printer_id: printerId, printer_label: 'Smoke CORE One+' })
@@ -169,19 +169,19 @@ test('End-to-end smoke test: active batch COGS tracking, NFC swap, bulk stock sp
       const targetPr = prList.find(p => p.id === printerId);
       assert.equal(targetPr.active_batch.id, batchId);
 
-      // Post simulated pod telemetry delta on Spool A: 100g consumed (1200 -> 1100g gross, $2.50 COGS)
-      const tDropA = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // Post simulated node telemetry delta on Spool A: 100g consumed (1200 -> 1100g gross, $2.50 COGS)
+      const tDropA = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidA, gross_weight_g: 1100.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidA, gross_weight_g: 1100.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
       });
       assert.equal(tDropA.status, 200);
 
-      // (2) Swap NFC UID on pod from uidA -> uidB (auto-shelves Spool A at 900g, activates Spool B at 600g)
-      const tSwap = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // (2) Swap NFC UID on node from uidA -> uidB (auto-shelves Spool A at 900g, activates Spool B at 600g)
+      const tSwap = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidB, gross_weight_g: 800.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidB, gross_weight_g: 800.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
       });
       assert.equal(tSwap.status, 200);
       const swapBody = await tSwap.json();
@@ -202,10 +202,10 @@ test('End-to-end smoke test: active batch COGS tracking, NFC swap, bulk stock sp
       assert.ok(shelvedSpool.location_id > 0);
 
       // Post simulated telemetry delta on Spool B during same active batch: 50g consumed (800 -> 750g gross, $2.00 COGS)
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uidB, gross_weight_g: 750.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uidB, gross_weight_g: 750.0, temp_c: 24.5, humidity_pct: 16.2, status: 'settled' })
       });
 
       // End batch & verify real-world totals: 100g + 50g = 150g, $2.50 + $2.00 = $4.50 COGS, 2 materials

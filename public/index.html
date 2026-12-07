@@ -40,8 +40,8 @@
   .seg{display:flex;gap:6px;margin:10px 0}.seg button{flex:1;padding:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-weight:600;border-radius:8px;cursor:pointer}
   .seg button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on)}
   .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.lnk{background:none;border:0;color:var(--accent);padding:0 0 0 6px;font:inherit;font-size:.82rem;cursor:pointer;text-decoration:underline}
-  .pods-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;margin-bottom:20px}
-  .pod-card{position:relative;display:flex;flex-direction:column;gap:8px}
+  .nodes-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;margin-bottom:20px}
+  .node-card{position:relative;display:flex;flex-direction:column;gap:8px}
   .alert-banner{background:rgba(196,115,26,0.15);border:1px solid var(--warn);padding:10px 14px;border-radius:8px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
   .preset-row{display:flex;flex-wrap:wrap;gap:6px;margin:3px 0 10px}
   .preset-btn{padding:4px 9px;font-size:.78rem;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
@@ -52,9 +52,9 @@
   .env-warn{color:var(--warn);font-weight:600}
   .env-bad{color:var(--bad);font-weight:600}
   .btn-sm{padding:5px 10px;font-size:.82rem}
-  .pod-card.swap-alert{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
-  .pod-card.swap-pending{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
-  .pod-card.desiccant-alert{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+  .node-card.swap-alert{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
+  .node-card.swap-pending{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .node-card.desiccant-alert{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
   .swap-alert-badge{background:rgba(196,115,26,0.16);border:1px solid var(--warn);color:var(--warn);padding:5px 9px;border-radius:6px;font-size:.82rem;font-weight:600}
   .desiccant-alert-badge{background:rgba(179,64,42,0.14);border:1px solid var(--bad);color:var(--bad);padding:7px 10px;border-radius:6px;font-size:.82rem;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
   .swap-pending-banner{background:rgba(11,110,95,0.12);border:1px solid var(--accent);padding:8px 10px;border-radius:6px;margin:4px 0}
@@ -128,16 +128,9 @@ const COLORS = { black:'#1a1a1a', white:'#f2f2f2', red:'#d32f2f', blue:'#1e66d0'
 const hexFor = (hex, name) => hex || COLORS[Object.keys(COLORS).find(k => (name || '').toLowerCase().includes(k))] || '#9aa0a4';
 const fmtTime = s => s == null ? '' : s >= 3600 ? `${Math.floor(s/3600)}h ${String(Math.floor(s%3600/60)).padStart(2,'0')}m` : `${Math.max(1, Math.round(s/60))}m`;
 const ago = iso => { if (!iso) return 'never'; const s = Math.round((Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`; };
-let tab = 'dash', timer, tempUnit = 'F', rfidEnabled = true, lastDashPods = [], lastDashPrinters = [], lastDiscoveredPods = [], tareProfiles = [], openAlertEditorPodId = null, openRhEditorPodId = null, swapSourceSlot = null, spoolFilter = 'all', locationFilter = 'all', zoneFilter = 'all', analyticsTimeframe = '30d', lastPreflightResult = null;
-const nodeIdOf = p => p?.node_id || p?.pod_id || '';
-const isStandardNodeRole = role => {
-  const r = String(role || '').toUpperCase();
-  return r === 'NODE' || r === 'SLAVE' || r === 'CLUSTER_NODE';
-};
-const isHubRole = role => {
-  const r = String(role || 'HUB').toUpperCase();
-  return r === 'HUB' || r === 'MASTER' || r === 'HUB_NODE';
-};
+let tab = 'dash', timer, tempUnit = 'F', rfidEnabled = true, lastDashNodes = [], lastDashPrinters = [], lastDiscoveredNodes = [], tareProfiles = [], openAlertEditorNodeId = null, openRhEditorNodeId = null, swapSourceSlot = null, spoolFilter = 'all', locationFilter = 'all', zoneFilter = 'all', analyticsTimeframe = '30d', lastPreflightResult = null;
+const isStandardNodeRole = role => role === 'node';
+const isHubRole = role => !role || role === 'hub';
 const fmtTemp = c => {
   if (c == null || c === '' || !Number.isFinite(Number(c))) return '--';
   const v = Number(c);
@@ -167,7 +160,7 @@ function show(t) {
   views[t]();
 }
 setInterval(() => {
-  if (tab === 'dash' && !$('#dlg').open && !document.hidden && !openAlertEditorPodId && !openRhEditorPodId && !swapSourceSlot && !document.activeElement?.closest('.alert-editor')) {
+  if (tab === 'dash' && !$('#dlg').open && !document.hidden && !openAlertEditorNodeId && !openRhEditorNodeId && !swapSourceSlot && !document.activeElement?.closest('.alert-editor')) {
     viewDash();
   }
 }, 5000);
@@ -221,7 +214,7 @@ async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true, tag
     const r = fromRelease
       ? await api('/api/updater/sync-firmware', 'POST', { rollout: true, ...(tag ? { tag } : {}) })
       : await api('/api/firmware/rollout', 'POST', { target: 'all' });
-    const queuedCount = r.queued_nodes ?? r.updated_nodes ?? r.queued_pods ?? r.updated_pods ?? 0;
+    const queuedCount = r.queued_nodes ?? r.updated_nodes ?? 0;
     const text = `Firmware v${r.version}${r.rollback ? ' (rollback)' : ''} ready (${queuedCount} node(s) queued for local LAN OTA on next check-in).`;
     if (msgEl) { msgEl.className = 'okmsg'; msgEl.textContent = text; }
     else alert(text);
@@ -234,9 +227,9 @@ async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true, tag
 }
 
 async function viewDash() {
-  let d, podCfg, otaInfo, discovered, updStatus;
+  let d, nodeCfg, otaInfo, discovered, updStatus;
   try {
-    [d, podCfg, otaInfo, discovered, updStatus] = await Promise.all([
+    [d, nodeCfg, otaInfo, discovered, updStatus] = await Promise.all([
       api('/api/dashboard'),
       api('/api/nodes/config').catch(() => ({ cfg_seq: 1, target_tag_url: '' })),
       api('/api/firmware').catch(() => api('/api/ota/info').catch(() => ({ manifest: null, firmware_size_bytes: 0 }))),
@@ -247,24 +240,24 @@ async function viewDash() {
   } catch (e) { $('#dash').innerHTML = `<p class="err">Cannot reach server: ${esc(e.message)}</p>`; return; }
 
   if (d.temp_unit === 'C' || d.temp_unit === 'F') tempUnit = d.temp_unit;
-  else if (podCfg?.temp_unit === 'C' || podCfg?.temp_unit === 'F') tempUnit = podCfg.temp_unit;
+  else if (nodeCfg?.temp_unit === 'C' || nodeCfg?.temp_unit === 'F') tempUnit = nodeCfg.temp_unit;
   if (typeof d.rfid_enabled === 'boolean') rfidEnabled = d.rfid_enabled;
-  else if (typeof podCfg?.rfid_enabled === 'boolean') rfidEnabled = podCfg.rfid_enabled;
-  lastDashPods = d.nodes || d.pods || [];
+  else if (typeof nodeCfg?.rfid_enabled === 'boolean') rfidEnabled = nodeCfg.rfid_enabled;
+  lastDashNodes = d.nodes || [];
   lastDashPrinters = d.printers || [];
-  lastDiscoveredPods = Array.isArray(discovered) ? discovered : [];
+  lastDiscoveredNodes = Array.isArray(discovered) ? discovered : [];
   const latestFwVersion = otaInfo?.manifest?.version || '1.0.0';
 
   // 1. New Node Detected (ESP-NOW discovery), Swap-pending, Desiccant, and Unassigned NFC banners
-  const discoveredBanner = lastDiscoveredPods.length ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.12);flex-direction:column;align-items:stretch;gap:8px">
+  const discoveredBanner = lastDiscoveredNodes.length ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.12);flex-direction:column;align-items:stretch;gap:8px">
     <div class="row" style="flex-wrap:wrap">
-      <b>📡 New Node Detected (${lastDiscoveredPods.length}) — Zero-Config ESP-NOW Onboarding</b>
+      <b>📡 New Node Detected (${lastDiscoveredNodes.length}) — Zero-Config ESP-NOW Onboarding</b>
       <span class="mute">Choose Join Existing Cluster or Promote to Wi-Fi Hub</span>
     </div>
-    ${lastDiscoveredPods.map(dp => `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+    ${lastDiscoveredNodes.map(dp => `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
       <div>
         <b>Node ${esc(dp.short_id || '')}</b> · <code>${esc(dp.mac_address)}</code>
-        <div class="mute">Signal: <b>${dp.rssi != null ? `${dp.rssi} dBm` : '--'}</b> · Nearest Hub: <b>${esc(dp.hub_bay_name || dp.master_bay_name || dp.detected_by_hub_id || dp.detected_by_master_id)}</b> · fw ${esc(dp.firmware_version || '--')} · seen ${ago(dp.discovered_at)}</div>
+        <div class="mute">Signal: <b>${dp.rssi != null ? `${dp.rssi} dBm` : '--'}</b> · Nearest Hub: <b>${esc(dp.hub_bay_name || dp.detected_by_hub_id)}</b> · fw ${esc(dp.firmware_version || '--')} · seen ${ago(dp.discovered_at)}</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button type="button" class="s btn-sm" data-identify-target="${esc(dp.mac_address)}">🔦 Flash OLED (Identify)</button>
@@ -273,34 +266,34 @@ async function viewDash() {
     </div>`).join('')}
   </div>` : '';
 
-  const pendingSwaps = lastDashPods.filter(p => p.status === 'swap_pending');
+  const pendingSwaps = lastDashNodes.filter(p => p.status === 'swap_pending');
   const swapBanner = pendingSwaps.length ? `<div class="alert-banner" style="border-color:var(--accent);background:rgba(11,110,95,0.12)">
     <div>
       <b>🔄 Spool Swap Detected:</b> ${esc(pendingSwaps.map(p => `${p.bay_name} (${Number(p.pending_swap_gross_g || 0).toFixed(0)}g gross)`).join(', '))}
       <div class="mute">Tag clip moved onto a heavier spool (or scale was pressed/bumped). Confirm swap or dismiss as false alarm.</div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
-      <button class="s btn-sm" data-dismiss-swap="${esc(nodeIdOf(pendingSwaps[0]))}">False Alarm</button>
-      <button class="p btn-sm" data-swap-pod="${esc(nodeIdOf(pendingSwaps[0]))}">Confirm Swap</button>
+      <button class="s btn-sm" data-dismiss-swap="${esc(pendingSwaps[0].node_id)}">False Alarm</button>
+      <button class="p btn-sm" data-swap-node="${esc(pendingSwaps[0].node_id)}">Confirm Swap</button>
     </div>
   </div>` : '';
 
-  const desiccantPods = lastDashPods.filter(p => p.desiccant_alert || p.env_status === 'RECHARGE_DESICCANT' || p.status === 'RECHARGE_DESICCANT');
-  const desiccantBanner = desiccantPods.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.13)">
+  const desiccantNodes = lastDashNodes.filter(p => p.desiccant_alert || p.env_status === 'RECHARGE_DESICCANT' || p.status === 'RECHARGE_DESICCANT');
+  const desiccantBanner = desiccantNodes.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.13)">
     <div>
-      <b>💧 Recharge Silica Needed:</b> ${esc(desiccantPods.map(p => `${p.bay_name} (${p.humidity_pct != null ? Number(p.humidity_pct).toFixed(1) + '%' : '--'} RH > ${Number(p.effective_max_rh_threshold ?? p.max_rh_threshold ?? 20).toFixed(0)}%)`).join(', '))}
+      <b>💧 Recharge Silica Needed:</b> ${esc(desiccantNodes.map(p => `${p.bay_name} (${p.humidity_pct != null ? Number(p.humidity_pct).toFixed(1) + '%' : '--'} RH > ${Number(p.effective_max_rh_threshold ?? p.max_rh_threshold ?? 20).toFixed(0)}%)`).join(', '))}
       <div class="mute">Sustained humidity above threshold for over 30 minutes. Replace or recharge silica gel beads, then mark refreshed.</div>
     </div>
-    <button class="p btn-sm" data-refresh-desiccant="${esc(nodeIdOf(desiccantPods[0]))}">Mark Desiccant Refreshed</button>
+    <button class="p btn-sm" data-refresh-desiccant="${esc(desiccantNodes[0].node_id)}">Mark Desiccant Refreshed</button>
   </div>` : '';
 
-  const missingTagPods = rfidEnabled ? lastDashPods.filter(p => p.missing_tag && !p.spool_id && !p.current_nfc_uid) : [];
-  const missingTagBanner = missingTagPods.length ? `<div class="alert-banner" style="border-color:var(--warn);background:rgba(196,115,26,0.14);flex-direction:column;align-items:stretch;gap:8px">
+  const missingTagNodes = rfidEnabled ? lastDashNodes.filter(p => p.missing_tag && !p.spool_id && !p.current_nfc_uid) : [];
+  const missingTagBanner = missingTagNodes.length ? `<div class="alert-banner" style="border-color:var(--warn);background:rgba(196,115,26,0.14);flex-direction:column;align-items:stretch;gap:8px">
     <div class="row" style="flex-wrap:wrap">
-      <b>🏷️ Missing RFID Tag Detected (${missingTagPods.length})</b>
+      <b>🏷️ Missing RFID Tag Detected (${missingTagNodes.length})</b>
       <span class="mute">A spool is loaded without a readable NFC tag. Identify it manually or disable RFID alerts in Settings.</span>
     </div>
-    ${missingTagPods.map(p => {
+    ${missingTagNodes.map(p => {
       const prnInfo = p.linked_printer_name
         ? `${p.linked_printer_name}${p.linked_slot_label ? ` · ${p.linked_slot_label}` : (p.linked_slot_number ? ` · Slot ${p.linked_slot_number}` : '')}`
         : (p.printer_label || 'Unlinked node');
@@ -308,24 +301,24 @@ async function viewDash() {
         <div>
           <b>${esc(p.bay_name)}</b> <span class="mute">on <b>${esc(prnInfo)}</b> · ${p.gross_weight_g != null ? Number(p.gross_weight_g).toFixed(1) + ' g gross' : 'spool detected'}</span>
         </div>
-        <button type="button" class="p btn-sm" data-manual-spool="${esc(nodeIdOf(p))}">Identify Spool Manually</button>
+        <button type="button" class="p btn-sm" data-manual-spool="${esc(p.node_id)}">Identify Spool Manually</button>
       </div>`;
     }).join('')}
   </div>` : '';
 
-  const isPodOffline = p => {
+  const isNodeOffline = p => {
     if (typeof p.is_offline === 'boolean') return p.is_offline;
     const ts = p.last_heartbeat_at || p.last_seen_at || p.last_seen;
     if (!ts) return true;
     return (Date.now() - new Date(ts).getTime()) >= ((Number(p.offline_threshold_sec) || 60) * 1000);
   };
-  const offlinePods = lastDashPods.filter(isPodOffline);
-  const offlineBanner = offlinePods.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.16);flex-direction:column;align-items:stretch;gap:8px">
+  const offlineNodes = lastDashNodes.filter(isNodeOffline);
+  const offlineBanner = offlineNodes.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.16);flex-direction:column;align-items:stretch;gap:8px">
     <div class="row" style="flex-wrap:wrap">
-      <b>📡 Node Offline — Check Power or Wi-Fi (${offlinePods.length})</b>
+      <b>📡 Node Offline — Check Power or Wi-Fi (${offlineNodes.length})</b>
       <span class="mute">No telemetry received for &ge; 60 s (nodes check in every 15 s).</span>
     </div>
-    ${offlinePods.map(p => {
+    ${offlineNodes.map(p => {
       const prnInfo = p.linked_printer_name
         ? `${p.linked_printer_name}${p.linked_slot_label ? ` · ${p.linked_slot_label}` : (p.linked_slot_number ? ` · Slot ${p.linked_slot_number}` : '')}`
         : (p.printer_label || 'Unlinked node');
@@ -339,10 +332,10 @@ async function viewDash() {
     }).join('')}
   </div>` : '';
 
-  const autoNodesEnabled = Boolean(updStatus?.settings?.auto_update_nodes ?? updStatus?.settings?.auto_update_pods);
+  const autoNodesEnabled = Boolean(updStatus?.settings?.auto_update_nodes);
   const webUpdAvail = Boolean(updStatus?.web?.update_available);
   const fwReleaseAvail = Boolean(updStatus?.firmware?.release_update_available);
-  const nodesNeedingUpdate = updStatus?.firmware?.nodes_needing_update ?? updStatus?.firmware?.pods_needing_update ?? 0;
+  const nodesNeedingUpdate = updStatus?.firmware?.nodes_needing_update ?? 0;
   const fwLocalNodeAvail = Boolean(updStatus?.firmware?.local_is_real_binary && nodesNeedingUpdate > 0);
   // Hide firmware CTA when all nodes are already up to date OR when automatic node updates are enabled
   const showFwReleaseCta = !autoNodesEnabled && fwReleaseAvail;
@@ -401,7 +394,7 @@ async function viewDash() {
         recFwStatusText = ` · ⏳ ${recRollout.upgraded_nodes} of ${recRollout.total_nodes} node(s) upgraded (${recRollout.pending_nodes} pending LAN OTA)`;
       }
     } else {
-      const recFwQueued = recFw.queued_nodes ?? recFw.queued_pods;
+      const recFwQueued = recFw.queued_nodes;
       recFwStatusText = recFwQueued != null ? ` · ${recFwQueued} node(s) queued for LAN OTA` : '';
     }
   }
@@ -431,24 +424,24 @@ async function viewDash() {
     </div>` : ''}
   </div>` : '';
 
-  const unassigned = lastDashPods.filter(p => p.current_nfc_uid && !p.spool_id);
+  const unassigned = lastDashNodes.filter(p => p.current_nfc_uid && !p.spool_id);
   const banner = recentUpdateBanner + updateBanner + offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
     <div>
       <b>⚠️ Unassigned NFC Tag Detected:</b> ${esc(unassigned.map(p => `${p.bay_name} (${p.current_nfc_uid})`).join(', '))}
       <div class="mute">NTAG215 tag placed on drybox scale. Link to an existing or new spool to enable live tracking.</div>
     </div>
-    <button class="p btn-sm" data-quick-assign="${esc(nodeIdOf(unassigned[0]))}" data-nfc="${esc(unassigned[0].current_nfc_uid)}">Link to Spool</button>
+    <button class="p btn-sm" data-quick-assign="${esc(unassigned[0].node_id)}" data-nfc="${esc(unassigned[0].current_nfc_uid)}">Link to Spool</button>
   </div>` : '');
 
   // Zone grouping & filter bar
   const zoneCounts = new Map();
-  for (const p of lastDashPods) {
+  for (const p of lastDashNodes) {
     const z = (p.zone_name && p.zone_name.trim()) ? p.zone_name.trim() : 'Unassigned';
     zoneCounts.set(z, (zoneCounts.get(z) || 0) + 1);
   }
   const zoneNames = [...zoneCounts.keys()].sort((a, b) => a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b));
   if (zoneFilter !== 'all' && !zoneCounts.has(zoneFilter)) zoneFilter = 'all';
-  const visiblePods = lastDashPods.filter(p => {
+  const visibleNodes = lastDashNodes.filter(p => {
     if (zoneFilter === 'all') return true;
     const z = (p.zone_name && p.zone_name.trim()) ? p.zone_name.trim() : 'Unassigned';
     return z === zoneFilter;
@@ -456,68 +449,68 @@ async function viewDash() {
 
   const zoneFilterBar = zoneNames.length ? `<div class="row" style="flex-wrap:wrap;margin:4px 0 10px">
     <div class="filter-bar" style="margin:0">
-      <button type="button" class="filter-pill" data-zone-filter="all" aria-pressed="${zoneFilter === 'all'}">All Zones (${lastDashPods.length})</button>
+      <button type="button" class="filter-pill" data-zone-filter="all" aria-pressed="${zoneFilter === 'all'}">All Zones (${lastDashNodes.length})</button>
       ${zoneNames.map(z => `<button type="button" class="filter-pill" data-zone-filter="${esc(z)}" aria-pressed="${zoneFilter === z}">${esc(z)} (${zoneCounts.get(z)})</button>`).join('')}
     </div>
     ${zoneFilter !== 'all' ? `<button type="button" class="s btn-sm" data-zone-refresh="${esc(zoneFilter)}">💧 Mark Zone Desiccant Refreshed</button>` : ''}
   </div>` : '';
 
   // 2. Node cards
-  const podCards = visiblePods.map(pod => {
-    const pid = nodeIdOf(pod);
-    const hasSpool = !!pod.spool_id;
-    const isSwapPending = pod.status === 'swap_pending';
-    const isDesiccantAlert = Boolean(pod.desiccant_alert || pod.env_status === 'RECHARGE_DESICCANT' || pod.status === 'RECHARGE_DESICCANT');
-    const lastHb = pod.last_heartbeat_at || pod.last_seen_at || pod.last_seen;
-    const isOnline = !isPodOffline(pod);
-    const status = !isOnline ? 'offline' : isSwapPending ? 'swap_pending' : isDesiccantAlert ? 'recharge_desiccant' : (pod.status || 'idle').toLowerCase();
+  const nodeCards = visibleNodes.map(node => {
+    const nid = node.node_id;
+    const hasSpool = !!node.spool_id;
+    const isSwapPending = node.status === 'swap_pending';
+    const isDesiccantAlert = Boolean(node.desiccant_alert || node.env_status === 'RECHARGE_DESICCANT' || node.status === 'RECHARGE_DESICCANT');
+    const lastHb = node.last_heartbeat_at || node.last_seen_at || node.last_seen;
+    const isOnline = !isNodeOffline(node);
+    const status = !isOnline ? 'offline' : isSwapPending ? 'swap_pending' : isDesiccantAlert ? 'recharge_desiccant' : (node.status || 'idle').toLowerCase();
     const statusCls = !isOnline ? 'st-error' : isSwapPending ? 'st-attention' : isDesiccantAlert ? 'st-error' : (status === 'settled' || status === 'idle' ? 'st-idle' : status === 'printing' ? 'st-printing' : status === 'moving' ? 'st-busy' : 'st-offline');
     const statusLabel = !isOnline ? 'Offline' : isSwapPending ? 'Swap Pending' : isDesiccantAlert ? 'Recharge Silica' : status.charAt(0).toUpperCase() + status.slice(1);
 
-    const netG = pod.net_filament_grams != null ? Number(pod.net_filament_grams) : (pod.net_filament_g != null ? Number(pod.net_filament_g) : null);
-    const grossG = pod.gross_weight_g != null ? Number(pod.gross_weight_g) : null;
-    const effTare = pod.effective_tare_grams != null ? Number(pod.effective_tare_grams) : Number(pod.empty_spool_tare_g || 200);
-    const initialG = Number(pod.spool_initial_g) || 1000;
-    const pct = pod.remaining_percentage != null
-      ? Number(pod.remaining_percentage)
+    const netG = node.net_filament_grams != null ? Number(node.net_filament_grams) : (node.net_filament_g != null ? Number(node.net_filament_g) : null);
+    const grossG = node.gross_weight_g != null ? Number(node.gross_weight_g) : null;
+    const effTare = node.effective_tare_grams != null ? Number(node.effective_tare_grams) : Number(node.empty_spool_tare_g || 200);
+    const initialG = Number(node.spool_initial_g) || 1000;
+    const pct = node.remaining_percentage != null
+      ? Number(node.remaining_percentage)
       : (netG != null ? Math.max(0, Math.min(100, (netG / initialG) * 100)) : 0);
     const lowCls = pct <= (d.lowPct / 2) ? 'crit' : pct <= d.lowPct ? 'low' : '';
 
-    const podAlertG = pod.low_weight_alert_g != null ? Number(pod.low_weight_alert_g) : 65;
-    const effectiveAlertG = pod.effective_alert_g != null ? Number(pod.effective_alert_g) : podAlertG;
-    const isLowAlert = Boolean(pod.low_filament_alert) && !isSwapPending && netG != null;
+    const nodeAlertG = node.low_weight_alert_g != null ? Number(node.low_weight_alert_g) : 65;
+    const effectiveAlertG = node.effective_alert_g != null ? Number(node.effective_alert_g) : nodeAlertG;
+    const isLowAlert = Boolean(node.low_filament_alert) && !isSwapPending && netG != null;
     const nearEmpty = hasSpool && !isSwapPending && grossG != null && grossG > 0 && (isLowAlert || pct <= 15 || (netG != null && netG <= 100));
     const cardStateCls = !isOnline ? 'desiccant-alert' : isSwapPending ? 'swap-pending' : isDesiccantAlert ? 'desiccant-alert' : isLowAlert ? 'swap-alert' : lowCls;
 
-    const rh = pod.humidity_pct != null ? Number(pod.humidity_pct) : null;
-    const podMaxRh = pod.max_rh_threshold != null ? Number(pod.max_rh_threshold) : 20;
-    const effMaxRh = pod.effective_max_rh_threshold != null ? Number(pod.effective_max_rh_threshold) : podMaxRh;
+    const rh = node.humidity_pct != null ? Number(node.humidity_pct) : null;
+    const nodeMaxRh = node.max_rh_threshold != null ? Number(node.max_rh_threshold) : 20;
+    const effMaxRh = node.effective_max_rh_threshold != null ? Number(node.effective_max_rh_threshold) : nodeMaxRh;
     const rhCls = rh == null ? '' : isDesiccantAlert ? 'env-bad' : rh <= effMaxRh ? 'env-good' : 'env-warn';
-    const rhTrend = pod.rh_24h_trend != null ? Number(pod.rh_24h_trend) : null;
+    const rhTrend = node.rh_24h_trend != null ? Number(node.rh_24h_trend) : null;
     const rhTrendText = rhTrend == null ? '' : `${rhTrend > 0.2 ? '↗ +' : rhTrend < -0.2 ? '↘ ' : '→ '}${rhTrend.toFixed(1)}%/24h`;
     const rhTrendCls = rhTrend == null ? 'mute' : rhTrend >= 3 ? 'env-bad' : rhTrend >= 1 ? 'env-warn' : 'mute';
-    const editorOpen = openAlertEditorPodId === pid;
-    const rhEditorOpen = openRhEditorPodId === pid;
+    const editorOpen = openAlertEditorNodeId === nid;
+    const rhEditorOpen = openRhEditorNodeId === nid;
 
-    const roleTag = isStandardNodeRole(pod.role) ? 'NODE' : (isHubRole(pod.role) ? 'HUB' : String(pod.role || 'HUB').toUpperCase());
-    const needsOta = latestFwVersion && pod.firmware_version && pod.firmware_version !== latestFwVersion;
+    const roleTag = isStandardNodeRole(node.role) ? 'NODE' : (isHubRole(node.role) ? 'HUB' : String(node.role || 'hub').toUpperCase());
+    const needsOta = latestFwVersion && node.firmware_version && node.firmware_version !== latestFwVersion;
 
-    return `<div class="card pod-card ${cardStateCls}">
+    return `<div class="card node-card ${cardStateCls}">
       <div class="row">
         <div>
-          <b>${esc(pod.bay_name)}</b> <button type="button" class="lnk" style="padding:0 4px" data-rename-pod="${esc(pid)}" title="Rename this node (syncs to node OLED)">✎</button> <span class="mute" style="font-size:.76rem">[${roleTag}${pod.zone_name ? ` · ${esc(pod.zone_name)}` : ''}]</span>
-          <div class="mute">${esc(pid)} · fw ${esc(pod.firmware_version || '1.0')}${pod.pending_ota_version ? ` → <b>${esc(pod.pending_ota_version)}</b>` : ''}${pod.rssi != null ? ` · ${pod.rssi} dBm` : ''}</div>
+          <b>${esc(node.bay_name)}</b> <button type="button" class="lnk" style="padding:0 4px" data-rename-node="${esc(nid)}" title="Rename this node (syncs to node OLED)">✎</button> <span class="mute" style="font-size:.76rem">[${roleTag}${node.zone_name ? ` · ${esc(node.zone_name)}` : ''}]</span>
+          <div class="mute">${esc(nid)} · fw ${esc(node.firmware_version || '1.0')}${node.pending_ota_version ? ` → <b>${esc(node.pending_ota_version)}</b>` : ''}${node.rssi != null ? ` · ${node.rssi} dBm` : ''}</div>
         </div>
         <span class="pill ${statusCls}">${statusLabel}</span>
       </div>
       <div class="row" style="justify-content:flex-start;flex-wrap:wrap;gap:6px">
-        <button type="button" class="alert-badge-btn" style="${pod.linked_printer_id ? 'border-color:var(--accent);color:var(--accent)' : 'border-color:var(--warn);color:var(--warn)'}" data-edit-printer-label="${esc(pid)}" title="Link this drybox node to a printer &amp; slot so its NFC tag + scale automatically populate that slot">${pod.linked_printer_id ? `🖨️ ${esc(pod.linked_printer_name)} · ${esc(pod.linked_slot_label || `Slot ${pod.linked_slot_number}`)} ✎` : '🔗 Link to Printer Slot'}</button>
-        <button type="button" class="alert-badge-btn" data-edit-zone="${esc(pid)}" title="Assign logical zone (e.g. Bay 1 - CORE One, Rack A)">📍 ${esc(pod.zone_name || 'Set Zone')} ✎</button>
-        <button type="button" class="alert-badge-btn" data-pod-details="${esc(pid)}" title="Inspect settled weight, tare, environment, and recent weight_usage_events">📊 Details</button>
-        <button type="button" class="alert-badge-btn" data-identify-target="${esc(pid)}" title="Flash this node's OLED screen for 10 seconds">🔦 Identify</button>
-        <button type="button" class="alert-badge-btn" data-remote-tare="${esc(pid)}" title="Zero (tare) this node's load cell remotely">⚖️ Tare</button>
-        <button type="button" class="alert-badge-btn" data-calibrate-scale="${esc(pid)}" title="Guided 2-point scale calibration wizard using a known weight">🔧 Calibrate</button>
-        ${needsOta ? `<button type="button" class="alert-badge-btn" data-ota-pod="${esc(pid)}" title="Trigger local LAN OTA update to v${esc(latestFwVersion)}">⬆️ Update Node</button>` : ''}
+        <button type="button" class="alert-badge-btn" style="${node.linked_printer_id ? 'border-color:var(--accent);color:var(--accent)' : 'border-color:var(--warn);color:var(--warn)'}" data-edit-printer-label="${esc(nid)}" title="Link this drybox node to a printer &amp; slot so its NFC tag + scale automatically populate that slot">${node.linked_printer_id ? `🖨️ ${esc(node.linked_printer_name)} · ${esc(node.linked_slot_label || `Slot ${node.linked_slot_number}`)} ✎` : '🔗 Link to Printer Slot'}</button>
+        <button type="button" class="alert-badge-btn" data-edit-zone="${esc(nid)}" title="Assign logical zone (e.g. Bay 1 - CORE One, Rack A)">📍 ${esc(node.zone_name || 'Set Zone')} ✎</button>
+        <button type="button" class="alert-badge-btn" data-node-details="${esc(nid)}" title="Inspect settled weight, tare, environment, and recent weight_usage_events">📊 Details</button>
+        <button type="button" class="alert-badge-btn" data-identify-target="${esc(nid)}" title="Flash this node's OLED screen for 10 seconds">🔦 Identify</button>
+        <button type="button" class="alert-badge-btn" data-remote-tare="${esc(nid)}" title="Zero (tare) this node's load cell remotely">⚖️ Tare</button>
+        <button type="button" class="alert-badge-btn" data-calibrate-scale="${esc(nid)}" title="Guided 2-point scale calibration wizard using a known weight">🔧 Calibrate</button>
+        ${needsOta ? `<button type="button" class="alert-badge-btn" data-ota-node="${esc(nid)}" title="Trigger local LAN OTA update to v${esc(latestFwVersion)}">⬆️ Update Node</button>` : ''}
       </div>
       ${!isOnline ? `<div class="desiccant-alert-badge" style="margin:6px 0 2px">
         <div>
@@ -530,80 +523,80 @@ async function viewDash() {
           <div class="row">
             <div>
               <b>🔄 Tag Transfer Detected</b>
-              <div class="mute">Outgoing: ${esc(pod.brand || '')} ${esc(pod.color_name || '')} ${esc(pod.material || '')} (${Number(pod.spool_remaining_g ?? 0).toFixed(1)} g left)</div>
-              <div class="mute">Incoming scale: <b>${Number(pod.pending_swap_gross_g ?? grossG ?? 0).toFixed(1)} g</b> gross</div>
+              <div class="mute">Outgoing: ${esc(node.brand || '')} ${esc(node.color_name || '')} ${esc(node.material || '')} (${Number(node.spool_remaining_g ?? 0).toFixed(1)} g left)</div>
+              <div class="mute">Incoming scale: <b>${Number(node.pending_swap_gross_g ?? grossG ?? 0).toFixed(1)} g</b> gross</div>
             </div>
             <div style="display:flex;gap:6px;flex-direction:column">
-              <button class="p btn-sm" data-swap-pod="${esc(pid)}">Confirm Swap</button>
-              <button class="s btn-sm" data-dismiss-swap="${esc(pid)}" title="Clear false-positive swap alert without changing inventory">False Alarm</button>
+              <button class="p btn-sm" data-swap-node="${esc(nid)}">Confirm Swap</button>
+              <button class="s btn-sm" data-dismiss-swap="${esc(nid)}" title="Clear false-positive swap alert without changing inventory">False Alarm</button>
             </div>
           </div>
         </div>
       ` : hasSpool ? `
         <div class="slot" style="border-top:0;padding:4px 0">
-          <span class="sw" style="background:${hexFor(pod.color_hex, pod.color_name)}"></span>
+          <span class="sw" style="background:${hexFor(node.color_hex, node.color_name)}"></span>
           <div>
-            <b>${esc(pod.color_name)}</b> ${esc(pod.material)} <span class="mute">(${esc(pod.brand)})</span>
-            <div class="mute" style="font-size:.78rem">${esc(pod.qr_code_id)} · ${pod.tracking_mode === 'manual' ? '<span class="pill st-attention" style="font-size:.66rem;padding:0 5px">Manual · No Tag</span>' : `NFC: <code>${esc(pod.current_nfc_uid)}</code>`}</div>
+            <b>${esc(node.color_name)}</b> ${esc(node.material)} <span class="mute">(${esc(node.brand)})</span>
+            <div class="mute" style="font-size:.78rem">${esc(node.qr_code_id)} · ${node.tracking_mode === 'manual' ? '<span class="pill st-attention" style="font-size:.66rem;padding:0 5px">Manual · No Tag</span>' : `NFC: <code>${esc(node.current_nfc_uid)}</code>`}</div>
           </div>
           <div style="text-align:right">
             <div class="net-hero" style="justify-content:flex-end">
               <span class="net-big">${netG != null ? netG.toFixed(1) : '0.0'} g</span>
               <b class="pc">${Math.round(pct)}%</b>
             </div>
-            <div class="mute" style="font-size:.76rem">net remaining${pod.remaining_meters != null ? ` · ~${Math.round(Number(pod.remaining_meters))} m` : ''}</div>
+            <div class="mute" style="font-size:.76rem">net remaining${node.remaining_meters != null ? ` · ~${Math.round(Number(node.remaining_meters))} m` : ''}</div>
           </div>
           <div class="bar" style="grid-column:1/4"><i style="width:${pct}%"></i></div>
           <div class="mute" style="grid-column:1/4;font-size:.78rem">
-            Gross: ${grossG != null ? grossG.toFixed(1) + ' g' : '--'} · Tare: ${effTare.toFixed(1)} g${pod.tare_profile_label ? ` (${esc(pod.tare_profile_label)})` : ' (custom)'}
+            Gross: ${grossG != null ? grossG.toFixed(1) + ' g' : '--'} · Tare: ${effTare.toFixed(1)} g${node.tare_profile_label ? ` (${esc(node.tare_profile_label)})` : ' (custom)'}
           </div>
         </div>
         ${isLowAlert ? `<div class="swap-alert-badge">⚠️ Swap Alert: ${Math.round(netG)} g left (below ${Math.round(effectiveAlertG)} g threshold)</div>` : ''}
         <div class="row" style="justify-content:flex-end;flex-wrap:wrap;gap:6px">
-          ${nearEmpty ? `<button class="s btn-sm" data-calibrate-tare="${esc(pid)}" title="Record live scale reading (${grossG.toFixed(1)}g) as this spool profile's empty tare weight">⚖️ Calibrate Empty Spool</button>` : ''}
-          ${pod.tracking_mode === 'manual' ? `<button class="s btn-sm" data-manual-spool="${esc(pid)}">Change Spool</button><button class="s btn-sm" data-clear-manual-spool="${esc(pid)}" title="Release manual spool assignment and shelve spool">Release</button>` : `<button class="s btn-sm" data-swap-pod="${esc(pid)}">Swap Spool</button>`}
+          ${nearEmpty ? `<button class="s btn-sm" data-calibrate-tare="${esc(nid)}" title="Record live scale reading (${grossG.toFixed(1)}g) as this spool profile's empty tare weight">⚖️ Calibrate Empty Spool</button>` : ''}
+          ${node.tracking_mode === 'manual' ? `<button class="s btn-sm" data-manual-spool="${esc(nid)}">Change Spool</button><button class="s btn-sm" data-clear-manual-spool="${esc(nid)}" title="Release manual spool assignment and shelve spool">Release</button>` : `<button class="s btn-sm" data-swap-node="${esc(nid)}">Swap Spool</button>`}
         </div>
-      ` : pod.current_nfc_uid ? `
+      ` : node.current_nfc_uid ? `
         <div class="job" style="margin:4px 0;background:rgba(196,115,26,0.1);border:1px dashed var(--warn);padding:8px">
           <div class="row">
             <div>
-              <b>Unbound: <code>${esc(pod.current_nfc_uid)}</code></b>
-              <div class="mute">${grossG != null ? grossG.toFixed(1) : 0} g gross${pod.suggested_defaults ? ` · Last: ${esc(pod.suggested_defaults.brand)} ${esc(pod.suggested_defaults.color)}` : ''}</div>
+              <b>Unbound: <code>${esc(node.current_nfc_uid)}</code></b>
+              <div class="mute">${grossG != null ? grossG.toFixed(1) : 0} g gross${node.suggested_defaults ? ` · Last: ${esc(node.suggested_defaults.brand)} ${esc(node.suggested_defaults.color)}` : ''}</div>
             </div>
-            <button class="p btn-sm" data-quick-assign="${esc(pid)}" data-nfc="${esc(pod.current_nfc_uid)}">Link Spool</button>
+            <button class="p btn-sm" data-quick-assign="${esc(nid)}" data-nfc="${esc(node.current_nfc_uid)}">Link Spool</button>
           </div>
         </div>
-      ` : pod.missing_tag && rfidEnabled ? `
+      ` : node.missing_tag && rfidEnabled ? `
         <div class="job" style="margin:4px 0;background:rgba(196,115,26,0.12);border:1px solid var(--warn);padding:8px">
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <div>
               <b>🏷️ Missing RFID Tag</b>
               <div class="mute">Spool detected (${grossG != null ? grossG.toFixed(1) : 0} g gross) with no NFC tag</div>
             </div>
-            <button type="button" class="p btn-sm" data-manual-spool="${esc(pid)}">Identify Spool</button>
+            <button type="button" class="p btn-sm" data-manual-spool="${esc(nid)}">Identify Spool</button>
           </div>
         </div>
       ` : `
         <div class="mute" style="padding:10px 8px;text-align:center;border:1px dashed var(--line);border-radius:6px;margin:4px 0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap">
           <span>${grossG != null && grossG >= 50 ? `Spool on Scale: ${grossG.toFixed(1)} g${!rfidEnabled ? ' (RFID Off)' : ''}` : `Drybox Empty · Scale: ${grossG != null ? grossG.toFixed(1) : 0} g`}</span>
-          ${grossG != null && grossG >= 50 ? `<button type="button" class="s btn-sm" data-manual-spool="${esc(pid)}">Assign Spool</button>` : ''}
+          ${grossG != null && grossG >= 50 ? `<button type="button" class="s btn-sm" data-manual-spool="${esc(nid)}">Assign Spool</button>` : ''}
         </div>
       `}
       <div class="alert-ctrl">
-        <span class="mute">Swap Alert (g)${pod.spool_low_weight_alert_g != null ? ` · spool: <b>${Number(pod.spool_low_weight_alert_g)}g</b>` : ''}</span>
-        <button type="button" class="alert-badge-btn" data-toggle-alert="${esc(pid)}" title="Click to configure bay swap alert threshold">${podAlertG > 0 ? `${Math.round(podAlertG)}g` : 'Off (0g)'} ✎</button>
+        <span class="mute">Swap Alert (g)${node.spool_low_weight_alert_g != null ? ` · spool: <b>${Number(node.spool_low_weight_alert_g)}g</b>` : ''}</span>
+        <button type="button" class="alert-badge-btn" data-toggle-alert="${esc(nid)}" title="Click to configure bay swap alert threshold">${nodeAlertG > 0 ? `${Math.round(nodeAlertG)}g` : 'Off (0g)'} ✎</button>
       </div>
       ${editorOpen ? `
-        <div class="alert-editor" data-alert-editor="${esc(pid)}">
+        <div class="alert-editor" data-alert-editor="${esc(nid)}">
           <div class="preset-row" style="margin:0 0 6px">
-            <button type="button" class="preset-btn" data-alert-preset="${esc(pid)}" data-g="15">15g Direct</button>
-            <button type="button" class="preset-btn" data-alert-preset="${esc(pid)}" data-g="65">65g MMU3</button>
-            <button type="button" class="preset-btn" data-alert-preset="${esc(pid)}" data-g="230">230g Large Job</button>
-            <button type="button" class="preset-btn" data-alert-preset="${esc(pid)}" data-g="0">Off (0g)</button>
+            <button type="button" class="preset-btn" data-alert-preset="${esc(nid)}" data-g="15">15g Direct</button>
+            <button type="button" class="preset-btn" data-alert-preset="${esc(nid)}" data-g="65">65g MMU3</button>
+            <button type="button" class="preset-btn" data-alert-preset="${esc(nid)}" data-g="230">230g Large Job</button>
+            <button type="button" class="preset-btn" data-alert-preset="${esc(nid)}" data-g="0">Off (0g)</button>
           </div>
           <div class="alert-editor-row">
-            <input type="number" min="0" step="1" data-alert-input="${esc(pid)}" value="${podAlertG}" aria-label="Swap Alert (g) for ${esc(pod.bay_name)}">
-            <button type="button" class="p btn-sm" data-alert-save="${esc(pid)}">Save</button>
+            <input type="number" min="0" step="1" data-alert-input="${esc(nid)}" value="${nodeAlertG}" aria-label="Swap Alert (g) for ${esc(node.bay_name)}">
+            <button type="button" class="p btn-sm" data-alert-save="${esc(nid)}">Save</button>
           </div>
         </div>
       ` : ''}
@@ -611,35 +604,35 @@ async function viewDash() {
         <div class="desiccant-alert-badge">
           <div>
             <b>💧 Recharge Silica</b>
-            <div>RH ${rh != null ? rh.toFixed(1) + '%' : '--'} &gt; ${effMaxRh.toFixed(0)}%${pod.material_rh_override ? ` (${esc(pod.material)})` : ''} for &gt;30m</div>
+            <div>RH ${rh != null ? rh.toFixed(1) + '%' : '--'} &gt; ${effMaxRh.toFixed(0)}%${node.material_rh_override ? ` (${esc(node.material)})` : ''} for &gt;30m</div>
           </div>
-          <button type="button" class="p btn-sm" data-refresh-desiccant="${esc(pid)}">Mark Desiccant Refreshed</button>
+          <button type="button" class="p btn-sm" data-refresh-desiccant="${esc(nid)}">Mark Desiccant Refreshed</button>
         </div>
       ` : ''}
       <div class="alert-ctrl">
-        <span class="mute">Max RH${pod.material_rh_override ? ` · <b>${effMaxRh.toFixed(0)}% ${esc(pod.material)}</b>` : ''}${pod.desiccant_last_recharged_at ? ` · silica ${ago(pod.desiccant_last_recharged_at)}` : ''}</span>
+        <span class="mute">Max RH${node.material_rh_override ? ` · <b>${effMaxRh.toFixed(0)}% ${esc(node.material)}</b>` : ''}${node.desiccant_last_recharged_at ? ` · silica ${ago(node.desiccant_last_recharged_at)}` : ''}</span>
         <div style="display:flex;gap:6px;align-items:center">
-          ${!isDesiccantAlert ? `<button type="button" class="alert-badge-btn" data-refresh-desiccant="${esc(pid)}" title="Record fresh silica gel recharge timestamp">💧 Refreshed</button>` : ''}
-          <button type="button" class="alert-badge-btn" data-toggle-rh="${esc(pid)}" title="Configure maximum RH% threshold for desiccant saturation alerts">${Math.round(podMaxRh)}% ✎</button>
+          ${!isDesiccantAlert ? `<button type="button" class="alert-badge-btn" data-refresh-desiccant="${esc(nid)}" title="Record fresh silica gel recharge timestamp">💧 Refreshed</button>` : ''}
+          <button type="button" class="alert-badge-btn" data-toggle-rh="${esc(nid)}" title="Configure maximum RH% threshold for desiccant saturation alerts">${Math.round(nodeMaxRh)}% ✎</button>
         </div>
       </div>
       ${rhEditorOpen ? `
-        <div class="alert-editor" data-rh-editor="${esc(pid)}">
+        <div class="alert-editor" data-rh-editor="${esc(nid)}">
           <div class="preset-row" style="margin:0 0 6px">
-            <button type="button" class="preset-btn" data-rh-preset="${esc(pid)}" data-rh="15">15% Nylon/TPU/PC</button>
-            <button type="button" class="preset-btn" data-rh-preset="${esc(pid)}" data-rh="20">20% Standard</button>
-            <button type="button" class="preset-btn" data-rh-preset="${esc(pid)}" data-rh="25">25% PLA</button>
+            <button type="button" class="preset-btn" data-rh-preset="${esc(nid)}" data-rh="15">15% Nylon/TPU/PC</button>
+            <button type="button" class="preset-btn" data-rh-preset="${esc(nid)}" data-rh="20">20% Standard</button>
+            <button type="button" class="preset-btn" data-rh-preset="${esc(nid)}" data-rh="25">25% PLA</button>
           </div>
           <div class="alert-editor-row">
-            <input type="number" min="5" max="95" step="1" data-rh-input="${esc(pid)}" value="${podMaxRh}" aria-label="Max RH (%) for ${esc(pod.bay_name)}">
-            <button type="button" class="p btn-sm" data-rh-save="${esc(pid)}">Save</button>
+            <input type="number" min="5" max="95" step="1" data-rh-input="${esc(nid)}" value="${nodeMaxRh}" aria-label="Max RH (%) for ${esc(node.bay_name)}">
+            <button type="button" class="p btn-sm" data-rh-save="${esc(nid)}">Save</button>
           </div>
         </div>
       ` : ''}
       <div class="env-pills" style="flex-wrap:wrap">
-        <span class="env-pill ${rhCls}">💧 ${rh != null ? rh.toFixed(1) + '%' : '--'} RH${pod.high_humidity_alert && !isDesiccantAlert ? ' ⚠️' : ''}</span>
+        <span class="env-pill ${rhCls}">💧 ${rh != null ? rh.toFixed(1) + '%' : '--'} RH${node.high_humidity_alert && !isDesiccantAlert ? ' ⚠️' : ''}</span>
         ${rhTrendText ? `<span class="env-pill ${rhTrendCls}" title="24-hour humidity rate-of-rise">${rhTrendText}</span>` : ''}
-        <span class="env-pill">🌡️ ${fmtTemp(pod.temp_c)}</span>
+        <span class="env-pill">🌡️ ${fmtTemp(node.temp_c)}</span>
         <span class="env-pill ${!isOnline ? 'env-bad' : 'mute'}" style="margin-left:auto">⏱️ ${lastHb ? ago(lastHb) : 'never'}</span>
       </div>
     </div>`;
@@ -651,7 +644,7 @@ async function viewDash() {
     const vCls = rep.overall_status === 'PASS' ? 'st-idle' : rep.overall_status === 'WARN' ? 'st-attention' : 'st-error';
     const vLabel = rep.overall_status === 'PASS' ? 'PASS · Ready to Print' : rep.overall_status === 'WARN' ? 'WARN · Check Humidity / Margin' : 'FAIL · Cannot Print';
     const rows = (rep.tools || []).map(t => {
-      const tNode = t.node || t.pod;
+      const tNode = t.node;
       const rCls = t.status === 'PASS' ? 'pf-pass' : t.status === 'WARN' ? 'pf-warn' : 'pf-fail';
       const pCls = t.status === 'PASS' ? 'st-idle' : t.status === 'WARN' ? 'st-attention' : 'st-error';
       const badge = t.status === 'PASS' ? 'OK' : t.status;
@@ -696,7 +689,7 @@ async function viewDash() {
   </div>`;
 
   // 4. Node Configuration & Fleet OTA Firmware Management Card
-  const podConfigCard = `<div class="card" style="margin-top:14px">
+  const nodeConfigCard = `<div class="card" style="margin-top:14px">
     <div class="row" style="flex-wrap:wrap">
       <h3 style="margin:0">Smart Drybox Fleet Config &amp; Local LAN OTA Updates</h3>
       <span class="pill st-idle">Staged v${esc(latestFwVersion)}</span>
@@ -717,8 +710,8 @@ async function viewDash() {
           <button type="button" class="s btn-sm" id="otaRolloutAllBtn">🚀 Update All Nodes</button>
         </div>
         <div class="row" style="margin-top:8px;gap:6px">
-          <select id="otaSinglePod" style="margin:0;flex:1">
-            ${lastDashPods.map(p => `<option value="${esc(nodeIdOf(p))}">${esc(p.bay_name)} (v${esc(p.firmware_version || '1.0')})</option>`).join('') || '<option value="">No nodes registered</option>'}
+          <select id="otaSingleNode" style="margin:0;flex:1">
+            ${lastDashNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name)} (v${esc(p.firmware_version || '1.0')})</option>`).join('') || '<option value="">No nodes registered</option>'}
           </select>
           <button type="button" class="s btn-sm" id="otaRolloutOneBtn">Update Node</button>
         </div>
@@ -728,26 +721,26 @@ async function viewDash() {
     <div class="two">
       <div>
         <label>Storefront Redirect URL Template (NDEF URI)</label>
-        <input id="cfgStoreUrl" placeholder="https://mystore.square.site" value="${esc(podCfg.target_tag_url || '')}">
+        <input id="cfgStoreUrl" placeholder="https://mystore.square.site" value="${esc(nodeCfg.target_tag_url || '')}">
       </div>
       <div>
         <label>Target Node</label>
-        <select id="cfgPodSelect">
+        <select id="cfgNodeSelect">
           <option value="all">All reporting nodes</option>
-          ${lastDashPods.map(p => `<option value="${esc(nodeIdOf(p))}">${esc(p.bay_name || nodeIdOf(p))} (seq ${p.cfg_seq})</option>`).join('')}
+          ${lastDashNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name || p.node_id)} (seq ${p.cfg_seq})</option>`).join('')}
         </select>
       </div>
     </div>
     <div class="two" style="margin-top:4px">
       <div>
         <label>Settled Consumption Deadband (g)</label>
-        <input id="cfgDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(podCfg.consumption_threshold_g ?? 2).toFixed(1)}">
+        <input id="cfgDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(nodeCfg.consumption_threshold_g ?? 2).toFixed(1)}">
       </div>
       <div class="mute" style="display:flex;align-items:center;font-size:.8rem">Minimum settled weight drop required to log a <code>weight_usage_events</code> consumption row (default 2.0 g).</div>
     </div>
     <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap;gap:8px">
       <div>
-        <b>Config Sequence:</b> <code id="cfgSeqDisplay">#${podCfg.cfg_seq || 1}</code>
+        <b>Config Sequence:</b> <code id="cfgSeqDisplay">#${nodeCfg.cfg_seq || 1}</code>
         &nbsp;·&nbsp;
         <b>Firmware:</b> <code>${esc(latestFwVersion)}</code> (${otaInfo.firmware_size_bytes ? `${otaInfo.firmware_size_bytes} B` : 'No bin'})
         &nbsp;·&nbsp;
@@ -758,7 +751,7 @@ async function viewDash() {
         <b>Spoolman API:</b> <a href="/api/v1/spool" target="_blank" class="lnk">/api/v1/spool</a> · <a href="/api/v1/filament" target="_blank" class="lnk">/api/v1/filament</a>
       </div>
       <div style="margin-left:auto">
-        <button class="p" id="savePodConfig">Save & Bump Seq</button>
+        <button class="p" id="saveNodeConfig">Save & Bump Seq</button>
       </div>
     </div>
     <p id="cfgMsg" class="mute" style="margin-top:6px"></p>
@@ -772,23 +765,23 @@ async function viewDash() {
 
   const renderSlotTile = (p, s) => {
     const hasSpool = Boolean(s.spool_id);
-    const assignedNodeId = s.assigned_node_id || s.assigned_pod_id;
-    const hasPod = Boolean(assignedNodeId);
-    const linkedPodObj = hasPod ? lastDashPods.find(lp => nodeIdOf(lp) === assignedNodeId) : null;
-    const nodeBayName = s.node_bay_name || s.pod_bay_name || assignedNodeId;
-    const podIsOffline = linkedPodObj ? isPodOffline(linkedPodObj) : false;
+    const assignedNodeId = s.assigned_node_id;
+    const hasNode = Boolean(assignedNodeId);
+    const linkedNodeObj = hasNode ? lastDashNodes.find(ln => ln.node_id === assignedNodeId) : null;
+    const nodeBayName = s.node_bay_name || assignedNodeId;
+    const nodeIsOffline = linkedNodeObj ? isNodeOffline(linkedNodeObj) : false;
     const isSrc = swapSourceSlot && swapSourceSlot.id === s.id;
     const isTarget = swapSourceSlot && swapSourceSlot.id !== s.id;
     const netG = s.net_filament_grams != null ? Number(s.net_filament_grams) : null;
     const swatchColor = hasSpool ? hexFor(s.color_hex, s.color_name) : '';
-    const tileCls = isSrc ? 'slot-swap-src' : isTarget ? 'slot-swap-target' : (podIsOffline || s.low_filament) ? 'slot-low' : '';
+    const tileCls = isSrc ? 'slot-swap-src' : isTarget ? 'slot-swap-target' : (nodeIsOffline || s.low_filament) ? 'slot-low' : '';
 
     return `<div class="slot-tile ${tileCls}" data-slot-click="${esc(p.id)}|${s.slot_number}" data-slot-id="${s.id}" title="${isTarget ? 'Click to swap with selected slot' : 'Click to assign spool/node or edit slot label'}">
       <div class="slot-swatch-top ${hasSpool ? '' : 'empty'}" ${hasSpool ? `style="background:${swatchColor}"` : ''}></div>
       <div class="slot-body">
         <div class="row" style="gap:4px">
           <b>#${s.slot_number} ${esc(s.label)}</b>
-          ${hasPod ? (podIsOffline
+          ${hasNode ? (nodeIsOffline
             ? `<span class="pill st-error" style="font-size:.66rem;padding:1px 6px" title="Node ${esc(nodeBayName)} is offline — check power or Wi-Fi">⚠️ ${esc(nodeBayName)} Offline</span>`
             : `<span class="pill st-idle" style="font-size:.66rem;padding:1px 6px" title="Automated live by Smart Drybox Node ${esc(nodeBayName)}">⚡ ${esc(nodeBayName)}</span>`) : ''}
         </div>
@@ -798,8 +791,8 @@ async function viewDash() {
           <div class="slot-grams" style="${s.low_filament ? 'color:var(--warn)' : ''}">${netG != null ? `${Math.round(netG)} g` : '--'} <span class="mute" style="font-weight:400;font-size:.72rem">${s.remaining_percentage != null ? `${Math.round(s.remaining_percentage)}%` : ''}</span></div>
           ${s.low_filament ? `<button type="button" class="match-btn" data-find-match="${s.id}" data-printer-id="${esc(p.id)}" data-slot-num="${s.slot_number}">🔍 Find Match</button>` : ''}
         ` : `
-          <div class="mute" style="font-size:.75rem;margin-top:4px">${hasPod ? `⚡ Auto (${esc(nodeBayName)}) · Waiting for NFC spool` : 'Empty slot'}</div>
-          <div class="mute" style="font-size:.7rem;margin-top:auto">${hasPod ? 'Change node' : '+ Link Node / Spool'}</div>
+          <div class="mute" style="font-size:.75rem;margin-top:4px">${hasNode ? `⚡ Auto (${esc(nodeBayName)}) · Waiting for NFC spool` : 'Empty slot'}</div>
+          <div class="mute" style="font-size:.7rem;margin-top:auto">${hasNode ? 'Change node' : '+ Link Node / Spool'}</div>
         `}
       </div>
     </div>`;
@@ -840,9 +833,9 @@ async function viewDash() {
 
   const usageRows = d.usage_events || [];
   const usageTable = usageRows.length ? `<table><tr><th>Event</th><th>Spool</th><th>Node / Printer</th><th>Delta (g)</th><th>Net After</th><th>When</th></tr>${usageRows.map(ev =>
-    `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.pod_bay_name || ev.node_id || ev.pod_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>';
+    `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.node_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="pods-grid">${podCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${preflightCard}${podConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${preflightCard}${nodeConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
@@ -892,7 +885,7 @@ async function viewDash() {
     $('#otaMsg').textContent = `Triggering OTA rollout (${target})...`;
     try {
       const res = await api('/api/firmware/rollout', 'POST', { target });
-      const updCount = res.updated_nodes ?? res.updated_pods ?? 0;
+      const updCount = res.updated_nodes ?? 0;
       $('#otaMsg').className = 'okmsg';
       $('#otaMsg').textContent = `OTA v${res.version} queued for ${updCount} node(s) (cfg_seq #${res.cfg_seq}). Idle nodes will pull /ota/firmware.bin automatically.`;
       viewDash();
@@ -903,8 +896,8 @@ async function viewDash() {
   };
   $('#otaRolloutAllBtn')?.addEventListener('click', () => triggerOtaRollout('all'));
   $('#otaRolloutOneBtn')?.addEventListener('click', () => {
-    const pid = $('#otaSinglePod')?.value;
-    if (pid) triggerOtaRollout(pid);
+    const nid = $('#otaSingleNode')?.value;
+    if (nid) triggerOtaRollout(nid);
   });
 
   // Bind Pre-Flight Dropzone events
@@ -956,13 +949,13 @@ async function viewDash() {
   }
   $('#pfClearBtn')?.addEventListener('click', () => { lastPreflightResult = null; $('#pfResult').innerHTML = ''; });
 
-  const btnSaveCfg = $('#savePodConfig');
+  const btnSaveCfg = $('#saveNodeConfig');
   if (btnSaveCfg) {
     btnSaveCfg.onclick = async () => {
       const url = $('#cfgStoreUrl').value.trim() || null;
-      const pod_id = $('#cfgPodSelect').value;
+      const node_id = $('#cfgNodeSelect').value;
       const deadbandRaw = Number($('#cfgDeadband')?.value);
-      const payload = { target_tag_url: url, node_id: pod_id, pod_id };
+      const payload = { target_tag_url: url, node_id };
       if (Number.isFinite(deadbandRaw) && deadbandRaw >= 0.1) payload.consumption_threshold_g = deadbandRaw;
       $('#cfgMsg').className = 'mute';
       $('#cfgMsg').textContent = 'Saving configuration...';
@@ -979,18 +972,18 @@ async function viewDash() {
   }
 
   // Automatically open the 1-click swap modal when a node reports swap_pending
-  const autoSwap = pendingSwaps.find(p => !dismissedSwapKeys.has(`${nodeIdOf(p)}:${p.pending_swap_gross_g}`));
+  const autoSwap = pendingSwaps.find(p => !dismissedSwapKeys.has(`${p.node_id}:${p.pending_swap_gross_g}`));
   if (autoSwap && !$('#dlg').open) {
     openSwapModal(autoSwap);
   }
 }
 
-async function openScaleCalibrationModal(pod) {
-  const pid = nodeIdOf(pod);
+async function openScaleCalibrationModal(node) {
+  const nid = node.node_id;
   const dlg = $('#dlg');
   dlg.innerHTML = `<form id="scaleCalForm">
-    <h3>2-Point Scale Calibration — ${esc(pod.bay_name)}</h3>
-    <p class="mute" style="margin-top:-6px">Recalibrates the HX711 load cell factor directly over LAN (${pod.ip_address ? `<code>${esc(pod.ip_address)}</code>` : 'needs Hub LAN IP'}).</p>
+    <h3>2-Point Scale Calibration — ${esc(node.bay_name)}</h3>
+    <p class="mute" style="margin-top:-6px">Recalibrates the HX711 load cell factor directly over LAN (${node.ip_address ? `<code>${esc(node.ip_address)}</code>` : 'needs Hub LAN IP'}).</p>
     <div class="card" style="margin:10px 0;background:var(--bg)">
       <b>Step 1: Zero Empty Scale</b>
       <div class="mute" style="margin:4px 0 8px">Remove any spool from the drybox tray, then click Zero.</div>
@@ -1023,7 +1016,7 @@ async function openScaleCalibrationModal(pod) {
     $('#scZeroMsg').className = 'mute';
     $('#scZeroMsg').textContent = 'Zeroing...';
     try {
-      const r = await api(`/api/nodes/${encodeURIComponent(pid)}/remote-tare`, 'POST');
+      const r = await api(`/api/nodes/${encodeURIComponent(nid)}/remote-tare`, 'POST');
       $('#scZeroMsg').className = 'okmsg';
       $('#scZeroMsg').textContent = r.pushed_directly ? 'Zeroed! Proceed to Step 2.' : 'Tare queued (wait ~15s before Step 2).';
     } catch (err) {
@@ -1043,7 +1036,7 @@ async function openScaleCalibrationModal(pod) {
     $('#scRunBtn').disabled = true;
     $('#scRunBtn').textContent = 'Calibrating...';
     try {
-      const r = await api(`/api/nodes/${encodeURIComponent(pid)}/calibrate-scale`, 'POST', { known_grams });
+      const r = await api(`/api/nodes/${encodeURIComponent(nid)}/calibrate-scale`, 'POST', { known_grams });
       $('#scOk').textContent = `Calibrated! New scale factor: ${Number(r.scale_factor).toFixed(2)} (live reading: ${Number(r.measured_g).toFixed(1)} g). Saved to node NVS.`;
       setTimeout(() => viewDash(), 1200);
     } catch (err) {
@@ -1056,20 +1049,20 @@ async function openScaleCalibrationModal(pod) {
   dlg.showModal();
 }
 
-async function openManualSpoolModal(pod) {
-  const pid = nodeIdOf(pod);
+async function openManualSpoolModal(node) {
+  const nid = node.node_id;
   const [spools, profiles] = await Promise.all([api('/api/spools'), loadTareProfiles()]);
   const avail = spools.filter(s => s.status !== 'archived' && s.status !== 'empty');
-  const prnInfo = pod.linked_printer_name
-    ? `${pod.linked_printer_name}${pod.linked_slot_label ? ` · ${pod.linked_slot_label}` : ''}`
-    : (pod.printer_label || 'Unlinked node');
-  const grossLabel = pod.gross_weight_g != null ? `${Number(pod.gross_weight_g).toFixed(1)} g gross` : 'unknown weight';
+  const prnInfo = node.linked_printer_name
+    ? `${node.linked_printer_name}${node.linked_slot_label ? ` · ${node.linked_slot_label}` : ''}`
+    : (node.printer_label || 'Unlinked node');
+  const grossLabel = node.gross_weight_g != null ? `${Number(node.gross_weight_g).toFixed(1)} g gross` : 'unknown weight';
   const defCardboard = profiles.find(p => /generic/i.test(p.brand) && /cardboard/i.test(p.spool_material))
     || profiles.find(p => /cardboard/i.test(p.spool_material));
 
   const dlg = $('#dlg');
   dlg.innerHTML = `<form id="manualSpoolForm">
-    <h3>Identify Spool on ${esc(pod.bay_name)}</h3>
+    <h3>Identify Spool on ${esc(node.bay_name)}</h3>
     <p class="mute" style="margin-top:-6px">Printer: <b>${esc(prnInfo)}</b> · Scale: <b>${esc(grossLabel)}</b><br>Assign a spool manually without an RFID tag — live scale depletion will track automatically until lifted off.</p>
     <label>Assignment Mode</label>
     <select id="msMode">
@@ -1079,7 +1072,7 @@ async function openManualSpoolModal(pod) {
     <div id="msExistingBox">
       <label>Select Spool</label>
       <select id="msSpoolId">
-        ${avail.length ? avail.map(s => `<option value="${s.id}"${Number(pod.manual_spool_id) === Number(s.id) ? ' selected' : ''}>${esc(s.qr_code_id)} — ${esc(s.brand)} ${esc(s.material)} ${esc(s.color_name)} (${Math.round(Number(s.remaining_weight_g || 0))}g · tare ${Math.round(Number(s.effective_tare_grams || s.empty_spool_tare_g || 140))}g)</option>`).join('') : '<option value="">No spools in inventory — switch to Create New</option>'}
+        ${avail.length ? avail.map(s => `<option value="${s.id}"${Number(node.manual_spool_id) === Number(s.id) ? ' selected' : ''}>${esc(s.qr_code_id)} — ${esc(s.brand)} ${esc(s.material)} ${esc(s.color_name)} (${Math.round(Number(s.remaining_weight_g || 0))}g · tare ${Math.round(Number(s.effective_tare_grams || s.empty_spool_tare_g || 140))}g)</option>`).join('') : '<option value="">No spools in inventory — switch to Create New</option>'}
       </select>
     </div>
     <div id="msNewBox" class="hide">
@@ -1141,7 +1134,7 @@ async function openManualSpoolModal(pod) {
           }
         };
       }
-      await api(`/api/nodes/${encodeURIComponent(pid)}/assign-spool`, 'POST', body);
+      await api(`/api/nodes/${encodeURIComponent(nid)}/assign-spool`, 'POST', body);
       dlg.close();
       await viewDash();
     } catch (err) {
@@ -1151,30 +1144,30 @@ async function openManualSpoolModal(pod) {
   dlg.showModal();
 }
 
-async function savePodAlertThreshold(podId, grams) {
+async function saveNodeAlertThreshold(nodeId, grams) {
   const val = Number(grams);
   if (!Number.isFinite(val) || val < 0) {
     alert('Enter a non-negative gram value (0 disables the alert).');
     return;
   }
-  await api(`/api/nodes/${encodeURIComponent(podId)}/alert-threshold`, 'PATCH', { low_weight_alert_g: val });
-  openAlertEditorPodId = null;
+  await api(`/api/nodes/${encodeURIComponent(nodeId)}/alert-threshold`, 'PATCH', { low_weight_alert_g: val });
+  openAlertEditorNodeId = null;
   await viewDash();
 }
 
-async function savePodRhThreshold(podId, rh) {
+async function saveNodeRhThreshold(nodeId, rh) {
   const val = Number(rh);
   if (!Number.isFinite(val) || val < 5 || val > 95) {
     alert('Enter a max RH% threshold between 5 and 95.');
     return;
   }
-  await api(`/api/nodes/${encodeURIComponent(podId)}/env-threshold`, 'PATCH', { max_rh_threshold: val });
-  openRhEditorPodId = null;
+  await api(`/api/nodes/${encodeURIComponent(nodeId)}/env-threshold`, 'PATCH', { max_rh_threshold: val });
+  openRhEditorNodeId = null;
   await viewDash();
 }
 
-async function markDesiccantRefreshed(podId) {
-  await api(`/api/nodes/${encodeURIComponent(podId)}/desiccant-refreshed`, 'POST');
+async function markDesiccantRefreshed(nodeId) {
+  await api(`/api/nodes/${encodeURIComponent(nodeId)}/desiccant-refreshed`, 'POST');
   await viewDash();
 }
 
@@ -1196,7 +1189,7 @@ $('#dash').addEventListener('click', async e => {
   const startSwapBtn = e.target.closest('[data-start-swap]');
   if (startSwapBtn) {
     const p = lastDashPrinters.find(x => x.id === startSwapBtn.dataset.startSwap);
-    const firstAssigned = p?.slots.find(s => s.spool_id || s.assigned_node_id || s.assigned_pod_id) || p?.slots[0];
+    const firstAssigned = p?.slots.find(s => s.spool_id || s.assigned_node_id) || p?.slots[0];
     if (p && firstAssigned) {
       swapSourceSlot = { id: firstAssigned.id, printer_id: p.id, slot_number: firstAssigned.slot_number, label: firstAssigned.label, printer_name: p.name };
       await viewDash();
@@ -1259,37 +1252,37 @@ $('#dash').addEventListener('click', async e => {
     } catch (err) { alert(err.message); }
     return;
   }
-  const renPod = e.target.closest('[data-rename-pod]');
-  if (renPod) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === renPod.dataset.renamePod);
-    if (!pod) return;
-    const entered = prompt(`Rename node "${pod.bay_name}" (syncs automatically to the node's OLED screen):`, pod.bay_name || nodeIdOf(pod));
+  const renNode = e.target.closest('[data-rename-node]');
+  if (renNode) {
+    const node = lastDashNodes.find(p => p.node_id === renNode.dataset.renameNode);
+    if (!node) return;
+    const entered = prompt(`Rename node "${node.bay_name}" (syncs automatically to the node's OLED screen):`, node.bay_name || node.node_id);
     if (entered === null || !entered.trim()) return;
     try {
-      await api(`/api/nodes/${encodeURIComponent(nodeIdOf(pod))}/zone`, 'PATCH', { bay_name: entered.trim() });
+      await api(`/api/nodes/${encodeURIComponent(node.node_id)}/zone`, 'PATCH', { bay_name: entered.trim() });
       await viewDash();
     } catch (err) { alert(err.message); }
     return;
   }
   const epLbl = e.target.closest('[data-edit-printer-label]');
   if (epLbl) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === epLbl.dataset.editPrinterLabel);
-    if (pod) openLinkPodPrinterModal(pod);
+    const node = lastDashNodes.find(p => p.node_id === epLbl.dataset.editPrinterLabel);
+    if (node) openLinkNodePrinterModal(node);
     return;
   }
-  const podDet = e.target.closest('[data-pod-details]');
-  if (podDet) {
-    openPodDetailModal(podDet.dataset.podDetails);
+  const nodeDet = e.target.closest('[data-node-details]');
+  if (nodeDet) {
+    openNodeDetailModal(nodeDet.dataset.nodeDetails);
     return;
   }
   const ez = e.target.closest('[data-edit-zone]');
   if (ez) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === ez.dataset.editZone);
-    if (!pod) return;
-    const entered = prompt(`Zone name for ${pod.bay_name} (e.g. "Bay 1 - CORE One", "Rack A"; blank to clear):`, pod.zone_name || '');
+    const node = lastDashNodes.find(p => p.node_id === ez.dataset.editZone);
+    if (!node) return;
+    const entered = prompt(`Zone name for ${node.bay_name} (e.g. "Bay 1 - CORE One", "Rack A"; blank to clear):`, node.zone_name || '');
     if (entered === null) return;
     try {
-      await api(`/api/nodes/${encodeURIComponent(nodeIdOf(pod))}/zone`, 'PATCH', { zone_name: entered.trim() || null });
+      await api(`/api/nodes/${encodeURIComponent(node.node_id)}/zone`, 'PATCH', { zone_name: entered.trim() || null });
       await viewDash();
     } catch (err) { alert(err.message); }
     return;
@@ -1319,22 +1312,22 @@ $('#dash').addEventListener('click', async e => {
   }
   const calScaleBtn = e.target.closest('[data-calibrate-scale]');
   if (calScaleBtn) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === calScaleBtn.dataset.calibrateScale);
-    if (pod) openScaleCalibrationModal(pod);
+    const node = lastDashNodes.find(p => p.node_id === calScaleBtn.dataset.calibrateScale);
+    if (node) openScaleCalibrationModal(node);
     return;
   }
-  const otaPodBtn = e.target.closest('[data-ota-pod]');
-  if (otaPodBtn) {
+  const otaNodeBtn = e.target.closest('[data-ota-node]');
+  if (otaNodeBtn) {
     try {
-      await api('/api/firmware/rollout', 'POST', { target: otaPodBtn.dataset.otaPod });
+      await api('/api/firmware/rollout', 'POST', { target: otaNodeBtn.dataset.otaNode });
       await viewDash();
     } catch (err) { alert(err.message); }
     return;
   }
   const adoptBtn = e.target.closest('[data-adopt-mac]');
   if (adoptBtn) {
-    const disc = lastDiscoveredPods.find(d => d.mac_address === adoptBtn.dataset.adoptMac);
-    if (disc) openAdoptPodModal(disc);
+    const disc = lastDiscoveredNodes.find(d => d.mac_address === adoptBtn.dataset.adoptMac);
+    if (disc) openAdoptNodeModal(disc);
     return;
   }
   const refreshDes = e.target.closest('[data-refresh-desiccant]');
@@ -1345,58 +1338,58 @@ $('#dash').addEventListener('click', async e => {
   }
   const togRh = e.target.closest('[data-toggle-rh]');
   if (togRh) {
-    const pid = togRh.dataset.toggleRh;
-    openRhEditorPodId = openRhEditorPodId === pid ? null : pid;
+    const nid = togRh.dataset.toggleRh;
+    openRhEditorNodeId = openRhEditorNodeId === nid ? null : nid;
     await viewDash();
-    if (openRhEditorPodId) {
-      const inp = document.querySelector(`[data-rh-input="${CSS.escape(pid)}"]`);
+    if (openRhEditorNodeId) {
+      const inp = document.querySelector(`[data-rh-input="${CSS.escape(nid)}"]`);
       if (inp) { inp.focus(); inp.select(); }
     }
     return;
   }
   const presetRh = e.target.closest('[data-rh-preset]');
   if (presetRh) {
-    try { await savePodRhThreshold(presetRh.dataset.rhPreset, presetRh.dataset.rh); }
+    try { await saveNodeRhThreshold(presetRh.dataset.rhPreset, presetRh.dataset.rh); }
     catch (err) { alert(err.message); }
     return;
   }
   const saveRh = e.target.closest('[data-rh-save]');
   if (saveRh) {
-    const pid = saveRh.dataset.rhSave;
-    const inp = document.querySelector(`[data-rh-input="${CSS.escape(pid)}"]`);
-    try { await savePodRhThreshold(pid, inp ? inp.value : 20); }
+    const nid = saveRh.dataset.rhSave;
+    const inp = document.querySelector(`[data-rh-input="${CSS.escape(nid)}"]`);
+    try { await saveNodeRhThreshold(nid, inp ? inp.value : 20); }
     catch (err) { alert(err.message); }
     return;
   }
   const togAlert = e.target.closest('[data-toggle-alert]');
   if (togAlert) {
-    const pid = togAlert.dataset.toggleAlert;
-    openAlertEditorPodId = openAlertEditorPodId === pid ? null : pid;
+    const nid = togAlert.dataset.toggleAlert;
+    openAlertEditorNodeId = openAlertEditorNodeId === nid ? null : nid;
     await viewDash();
-    if (openAlertEditorPodId) {
-      const inp = document.querySelector(`[data-alert-input="${CSS.escape(pid)}"]`);
+    if (openAlertEditorNodeId) {
+      const inp = document.querySelector(`[data-alert-input="${CSS.escape(nid)}"]`);
       if (inp) { inp.focus(); inp.select(); }
     }
     return;
   }
   const presetAlert = e.target.closest('[data-alert-preset]');
   if (presetAlert) {
-    try { await savePodAlertThreshold(presetAlert.dataset.alertPreset, presetAlert.dataset.g); }
+    try { await saveNodeAlertThreshold(presetAlert.dataset.alertPreset, presetAlert.dataset.g); }
     catch (err) { alert(err.message); }
     return;
   }
   const saveAlert = e.target.closest('[data-alert-save]');
   if (saveAlert) {
-    const pid = saveAlert.dataset.alertSave;
-    const inp = document.querySelector(`[data-alert-input="${CSS.escape(pid)}"]`);
-    try { await savePodAlertThreshold(pid, inp ? inp.value : 65); }
+    const nid = saveAlert.dataset.alertSave;
+    const inp = document.querySelector(`[data-alert-input="${CSS.escape(nid)}"]`);
+    try { await saveNodeAlertThreshold(nid, inp ? inp.value : 65); }
     catch (err) { alert(err.message); }
     return;
   }
   const calBtn = e.target.closest('[data-calibrate-tare]');
   if (calBtn) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === calBtn.dataset.calibrateTare);
-    if (pod) openCalibrateTareModal(pod);
+    const node = lastDashNodes.find(p => p.node_id === calBtn.dataset.calibrateTare);
+    if (node) openCalibrateTareModal(node);
     return;
   }
   const dismissSwapBtn = e.target.closest('[data-dismiss-swap]');
@@ -1407,29 +1400,29 @@ $('#dash').addEventListener('click', async e => {
     } catch (err) { alert(err.message); }
     return;
   }
-  const swapBtn = e.target.closest('[data-swap-pod]');
+  const swapBtn = e.target.closest('[data-swap-node]');
   if (swapBtn) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === swapBtn.dataset.swapPod);
-    if (pod) openSwapModal(pod);
+    const node = lastDashNodes.find(p => p.node_id === swapBtn.dataset.swapNode);
+    if (node) openSwapModal(node);
     return;
   }
   const qa = e.target.closest('[data-quick-assign]');
   if (qa) {
-    openQuickAssign(qa.dataset.quickAssign || qa.dataset.pod, qa.dataset.nfc);
+    openQuickAssign(qa.dataset.quickAssign, qa.dataset.nfc);
     return;
   }
   const manualSpoolBtn = e.target.closest('[data-manual-spool]');
   if (manualSpoolBtn) {
-    const pod = lastDashPods.find(p => nodeIdOf(p) === manualSpoolBtn.dataset.manualSpool);
-    if (pod) openManualSpoolModal(pod);
+    const node = lastDashNodes.find(p => p.node_id === manualSpoolBtn.dataset.manualSpool);
+    if (node) openManualSpoolModal(node);
     return;
   }
   const clearManualBtn = e.target.closest('[data-clear-manual-spool]');
   if (clearManualBtn) {
-    const pid = clearManualBtn.dataset.clearManualSpool;
+    const nid = clearManualBtn.dataset.clearManualSpool;
     if (!confirm('Release this manually assigned spool from the node and mark it shelved?')) return;
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/assign-spool`, 'POST', { clear: true });
+      await api(`/api/nodes/${encodeURIComponent(nid)}/assign-spool`, 'POST', { clear: true });
       await viewDash();
     } catch (err) { alert(err.message); }
     return;
@@ -1462,23 +1455,23 @@ $('#dash').addEventListener('keydown', async e => {
   const rhInp = e.target.closest('[data-rh-input]');
   if (rhInp) {
     e.preventDefault();
-    try { await savePodRhThreshold(rhInp.dataset.rhInput, rhInp.value); }
+    try { await saveNodeRhThreshold(rhInp.dataset.rhInput, rhInp.value); }
     catch (err) { alert(err.message); }
     return;
   }
   const inp = e.target.closest('[data-alert-input]');
   if (!inp) return;
   e.preventDefault();
-  try { await savePodAlertThreshold(inp.dataset.alertInput, inp.value); }
+  try { await saveNodeAlertThreshold(inp.dataset.alertInput, inp.value); }
   catch (err) { alert(err.message); }
 });
 
-async function openLinkPodPrinterModal(pod) {
-  const pid = nodeIdOf(pod);
+async function openLinkNodePrinterModal(node) {
+  const nid = node.node_id;
   const printers = lastDashPrinters.length ? lastDashPrinters : await api('/api/printers').catch(() => []);
-  openDlg(`Link ${pod.bay_name} to Printer Slot`);
-  const curPrinterId = pod.linked_printer_id || pod.assigned_printer_id || '';
-  const curSlotNum = pod.linked_slot_number || 1;
+  openDlg(`Link ${node.bay_name} to Printer Slot`);
+  const curPrinterId = node.linked_printer_id || node.assigned_printer_id || '';
+  const curSlotNum = node.linked_slot_number || 1;
 
   $('#m').innerHTML = `
     <div class="calc-box" style="margin-top:0">
@@ -1496,7 +1489,7 @@ async function openLinkPodPrinterModal(pod) {
     <p id="lpErr" class="err"></p>
     <div class="row" style="flex-wrap:wrap;gap:8px">
       <button type="button" class="p" id="lpSave">Link Node to Slot</button>
-      ${pod.linked_printer_id ? '<button type="button" class="d" id="lpUnlink">Unlink</button>' : ''}
+      ${node.linked_printer_id ? '<button type="button" class="d" id="lpUnlink">Unlink</button>' : ''}
     </div>
   `;
 
@@ -1510,8 +1503,8 @@ async function openLinkPodPrinterModal(pod) {
       ? pr.slots
       : Array.from({ length: Number(pr.slot_count) || 1 }, (_, i) => ({ slot_number: i + 1, label: `Tool ${i + 1}` }));
     $('#lpSlot').innerHTML = slots.map(s => {
-      const sNodeId = s.assigned_node_id || s.assigned_pod_id;
-      const taken = sNodeId && sNodeId !== pid ? ` [currently: ${esc(s.node_bay_name || s.pod_bay_name || sNodeId)}]` : '';
+      const sNodeId = s.assigned_node_id;
+      const taken = sNodeId && sNodeId !== nid ? ` [currently: ${esc(s.node_bay_name || sNodeId)}]` : '';
       return `<option value="${s.slot_number}"${Number(s.slot_number) === Number(curSlotNum) && prId === curPrinterId ? ' selected' : ''}>#${s.slot_number} ${esc(s.label)}${taken}</option>`;
     }).join('');
   };
@@ -1522,7 +1515,7 @@ async function openLinkPodPrinterModal(pod) {
     const printer_id = $('#lpPrinter').value || null;
     const slot_number = printer_id ? Number($('#lpSlot').value || 1) : null;
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/printer-assignment`, 'PATCH', {
+      await api(`/api/nodes/${encodeURIComponent(nid)}/printer-assignment`, 'PATCH', {
         printer_id,
         slot_number
       });
@@ -1532,7 +1525,7 @@ async function openLinkPodPrinterModal(pod) {
   };
   $('#lpUnlink')?.addEventListener('click', async () => {
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/printer-assignment`, 'PATCH', { printer_id: null, slot_number: null, printer_label: null });
+      await api(`/api/nodes/${encodeURIComponent(nid)}/printer-assignment`, 'PATCH', { printer_id: null, slot_number: null, printer_label: null });
       dlg.close();
       viewDash();
     } catch (e) { $('#lpErr').textContent = e.message; }
@@ -1540,21 +1533,21 @@ async function openLinkPodPrinterModal(pod) {
 }
 
 async function openAssignSlotModal(printer, slot) {
-  const [{ spools }, pods] = await Promise.all([
+  const [{ spools }, nodes] = await Promise.all([
     api('/api/inventory'),
     api('/api/nodes').catch(() => [])
   ]);
   const activeSpools = spools.filter(s => !['archived', 'empty', 'depleted'].includes(s.status));
-  const curAssignedNode = slot.assigned_node_id || slot.assigned_pod_id || '';
+  const curAssignedNode = slot.assigned_node_id || '';
 
   openDlg(`${printer.name} · ${slot.label}`);
   $('#m').innerHTML = `
     <label>Slot Label</label>
     <input id="slLabel" value="${esc(slot.label)}" placeholder="e.g. Tool 1, Slot 3">
     <label>⚡ Automated Smart Drybox Node (recommended — NFC &amp; scale drive this slot)</label>
-    <select id="slPod">
+    <select id="slNode">
       <option value="">No linked node (manual spool mode)</option>
-      ${pods.map(p => `<option value="${esc(nodeIdOf(p))}"${curAssignedNode === nodeIdOf(p) ? ' selected' : ''}>${esc(p.bay_name)}${p.zone_name ? ` [${esc(p.zone_name)}]` : ''} · ${p.spool_id ? `${esc(p.brand)} ${esc(p.color_name)} ${esc(p.material)} (${Math.round(Number(p.net_filament_grams ?? p.net_filament_g ?? 0))}g)` : 'Empty bay'}</option>`).join('')}
+      ${nodes.map(p => `<option value="${esc(p.node_id)}"${curAssignedNode === p.node_id ? ' selected' : ''}>${esc(p.bay_name)}${p.zone_name ? ` [${esc(p.zone_name)}]` : ''} · ${p.spool_id ? `${esc(p.brand)} ${esc(p.color_name)} ${esc(p.material)} (${Math.round(Number(p.net_filament_grams ?? p.net_filament_g ?? 0))}g)` : 'Empty bay'}</option>`).join('')}
     </select>
     <div id="slManualWrap" class="${curAssignedNode ? 'hide' : ''}">
       <label>Manual Fallback Spool (only when no Smart Drybox Node is linked)</label>
@@ -1572,19 +1565,19 @@ async function openAssignSlotModal(printer, slot) {
     </div>
   `;
 
-  $('#slPod').onchange = () => {
-    const hasPod = Boolean($('#slPod').value);
-    $('#slManualWrap').classList.toggle('hide', hasPod);
-    $('#slAutoHint').classList.toggle('hide', !hasPod);
+  $('#slNode').onchange = () => {
+    const hasNode = Boolean($('#slNode').value);
+    $('#slManualWrap').classList.toggle('hide', hasNode);
+    $('#slAutoHint').classList.toggle('hide', !hasNode);
   };
 
   $('#slSave').onclick = async () => {
     const label = $('#slLabel').value.trim() || slot.label;
-    const assigned_pod_id = $('#slPod').value || null;
-    const rawSpool = !assigned_pod_id ? $('#slSpool').value : '';
-    const payload = { label, assigned_node_id: assigned_pod_id, assigned_pod_id };
+    const assigned_node_id = $('#slNode').value || null;
+    const rawSpool = !assigned_node_id ? $('#slSpool').value : '';
+    const payload = { label, assigned_node_id };
     if (rawSpool) payload.assigned_spool_id = Number(rawSpool);
-    else if (!assigned_pod_id) payload.assigned_spool_id = null;
+    else if (!assigned_node_id) payload.assigned_spool_id = null;
     try {
       await api(`/api/printers/${encodeURIComponent(printer.id)}/slots/${slot.slot_number}`, 'PUT', payload);
       dlg.close();
@@ -1598,7 +1591,7 @@ async function openAssignSlotModal(printer, slot) {
   };
   $('#slClear')?.addEventListener('click', async () => {
     try {
-      await api(`/api/printers/${encodeURIComponent(printer.id)}/slots/${slot.slot_number}`, 'PUT', { assigned_node_id: null, assigned_pod_id: null, assigned_spool_id: null });
+      await api(`/api/printers/${encodeURIComponent(printer.id)}/slots/${slot.slot_number}`, 'PUT', { assigned_node_id: null, assigned_spool_id: null });
       dlg.close();
       viewDash();
     } catch (e) { $('#slErr').textContent = e.message; }
@@ -1619,7 +1612,7 @@ async function openMatchmakerModal(printer, slot) {
   const renderMatch = m => {
     const sw = hexFor(m.color_hex, m.color_name);
     const badge = m.exact_brand_material ? '<span class="pill st-idle" style="font-size:.72rem">Exact Brand+Mat</span>' : '<span class="pill st-attention" style="font-size:.72rem">Same Material</span>';
-    const isNodeSrc = m.source === 'node' || m.source === 'pod';
+    const isNodeSrc = m.source === 'node';
     const srcLabel = isNodeSrc ? `💧 Node: ${esc(m.location_label)}` : m.source === 'shelf_spool' ? `📦 ${esc(m.location_label)}` : `🏷️ ${esc(m.location_label)}`;
     const canQuickAssign = isNodeSrc || m.source === 'shelf_spool';
     return `<div class="match-row ${m.exact_brand_material ? 'exact' : ''}">
@@ -1631,7 +1624,7 @@ async function openMatchmakerModal(printer, slot) {
         </div>
       </div>
       ${canQuickAssign
-        ? `<button type="button" class="p btn-sm" data-apply-match-pod="${esc(m.node_id || m.pod_id || '')}" data-apply-match-spool="${esc(m.spool_id || '')}">Assign</button>`
+        ? `<button type="button" class="p btn-sm" data-apply-match-node="${esc(m.node_id || '')}" data-apply-match-spool="${esc(m.spool_id || '')}">Assign</button>`
         : `<span class="mute" style="font-size:.76rem">Open stock</span>`}
     </div>`;
   };
@@ -1656,12 +1649,11 @@ async function openMatchmakerModal(printer, slot) {
 
   $('#m').querySelectorAll('[data-apply-match-spool]').forEach(btn => {
     btn.onclick = async () => {
-      const podId = btn.dataset.applyMatchPod || null;
+      const nodeId = btn.dataset.applyMatchNode || null;
       const spoolId = btn.dataset.applyMatchSpool ? Number(btn.dataset.applyMatchSpool) : null;
       try {
         await api(`/api/printers/${encodeURIComponent(printer.id)}/slots/${slot.slot_number}`, 'PUT', {
-          assigned_node_id: podId,
-          assigned_pod_id: podId,
+          assigned_node_id: nodeId,
           assigned_spool_id: spoolId
         });
         dlg.close();
@@ -1671,11 +1663,11 @@ async function openMatchmakerModal(printer, slot) {
   });
 }
 
-async function openAdoptPodModal(disc) {
-  const hubs = lastDashPods.filter(p => isHubRole(p.role) && !isStandardNodeRole(p.role));
-  const existingZones = [...new Set(lastDashPods.map(p => (p.zone_name || '').trim()).filter(Boolean))].sort();
+async function openAdoptNodeModal(disc) {
+  const hubs = lastDashNodes.filter(p => isHubRole(p.role) && !isStandardNodeRole(p.role));
+  const existingZones = [...new Set(lastDashNodes.map(p => (p.zone_name || '').trim()).filter(Boolean))].sort();
   const shortId = disc.short_id || disc.mac_address.replace(/:/g, '').slice(-4);
-  const detHubId = disc.detected_by_hub_id || disc.detected_by_master_id;
+  const detHubId = disc.detected_by_hub_id;
 
   openDlg(`Adopt New Node · ${shortId}`);
   $('#m').innerHTML = `
@@ -1683,28 +1675,28 @@ async function openAdoptPodModal(disc) {
       <div class="row">
         <div>
           <b><code>${esc(disc.mac_address)}</code></b>
-          <div class="mute">RSSI: ${disc.rssi != null ? `${disc.rssi} dBm` : '--'} · Nearest Hub: <b>${esc(disc.hub_bay_name || disc.master_bay_name || detHubId)}</b> · fw ${esc(disc.firmware_version || '--')}</div>
+          <div class="mute">RSSI: ${disc.rssi != null ? `${disc.rssi} dBm` : '--'} · Nearest Hub: <b>${esc(disc.hub_bay_name || detHubId)}</b> · fw ${esc(disc.firmware_version || '--')}</div>
         </div>
         <button type="button" class="s btn-sm" id="adIdentifyBtn">🔦 Flash OLED</button>
       </div>
     </div>
     <div class="seg">
       <button type="button" id="adClusterTab" aria-pressed="true">Join Existing Cluster</button>
-      <button type="button" id="adMasterTab" aria-pressed="false">Promote to Wi-Fi Hub</button>
+      <button type="button" id="adHubTab" aria-pressed="false">Promote to Wi-Fi Hub</button>
     </div>
     <label>Node Name (Bay Name)</label>
     <input id="adName" value="Node ${esc(shortId)}" placeholder="e.g. Drybox Bay 2">
     <label>Zone Name</label>
-    <input id="adZone" list="adZoneList" value="${esc(disc.hub_zone_name || disc.master_zone_name || '')}" placeholder="e.g. Bay 1 - CORE One, Rack A">
+    <input id="adZone" list="adZoneList" value="${esc(disc.hub_zone_name || '')}" placeholder="e.g. Bay 1 - CORE One, Rack A">
     <datalist id="adZoneList">${existingZones.map(z => `<option value="${esc(z)}">`).join('')}</datalist>
     <div id="adClusterBox">
       <label>Parent Hub Node</label>
-      <select id="adMasterSel">
-        ${hubs.map(m => `<option value="${esc(nodeIdOf(m))}"${nodeIdOf(m) === detHubId ? ' selected' : ''}>${esc(m.bay_name)} (${esc(nodeIdOf(m))})</option>`).join('') || `<option value="${esc(detHubId)}">${esc(detHubId)}</option>`}
+      <select id="adHubSel">
+        ${hubs.map(m => `<option value="${esc(m.node_id)}"${m.node_id === detHubId ? ' selected' : ''}>${esc(m.bay_name)} (${esc(m.node_id)})</option>`).join('') || `<option value="${esc(detHubId)}">${esc(detHubId)}</option>`}
       </select>
       <p class="mute">Pairs via encrypted ESP-NOW unicast directly to this Hub node—no Wi-Fi credentials required.</p>
     </div>
-    <div id="adMasterBox" class="hide">
+    <div id="adHubBox" class="hide">
       <label>Wi-Fi SSID</label>
       <input id="adSsid" placeholder="Your 2.4 GHz Wi-Fi SSID">
       <label>Wi-Fi Password</label>
@@ -1720,15 +1712,15 @@ async function openAdoptPodModal(disc) {
   let mode = 'JOIN_CLUSTER';
   const syncMode = nextMode => {
     mode = nextMode;
-    const isMaster = mode === 'PROMOTE_MASTER';
-    $('#adClusterTab').setAttribute('aria-pressed', String(!isMaster));
-    $('#adMasterTab').setAttribute('aria-pressed', String(isMaster));
-    $('#adClusterBox').classList.toggle('hide', isMaster);
-    $('#adMasterBox').classList.toggle('hide', !isMaster);
-    $('#adSaveBtn').textContent = isMaster ? 'Encrypt & Promote to Hub' : 'Join Existing Cluster';
+    const isHub = mode === 'PROMOTE_HUB';
+    $('#adClusterTab').setAttribute('aria-pressed', String(!isHub));
+    $('#adHubTab').setAttribute('aria-pressed', String(isHub));
+    $('#adClusterBox').classList.toggle('hide', isHub);
+    $('#adHubBox').classList.toggle('hide', !isHub);
+    $('#adSaveBtn').textContent = isHub ? 'Encrypt & Promote to Hub' : 'Join Existing Cluster';
   };
   $('#adClusterTab').onclick = () => syncMode('JOIN_CLUSTER');
-  $('#adMasterTab').onclick = () => syncMode('PROMOTE_MASTER');
+  $('#adHubTab').onclick = () => syncMode('PROMOTE_HUB');
   $('#adIdentifyBtn').onclick = async () => {
     try {
       await api(`/api/nodes/${encodeURIComponent(disc.mac_address)}/identify`, 'POST', { duration_sec: 10 });
@@ -1744,13 +1736,10 @@ async function openAdoptPodModal(disc) {
       mode,
       bay_name,
       zone_name,
-      detected_by_hub_id: detHubId,
-      detected_by_master_id: detHubId
+      detected_by_hub_id: detHubId
     };
     if (mode === 'JOIN_CLUSTER') {
-      const parentId = $('#adMasterSel').value;
-      payload.hub_node_id = parentId;
-      payload.master_pod_id = parentId;
+      payload.hub_node_id = $('#adHubSel').value;
     } else {
       payload.wifi_ssid = $('#adSsid').value.trim();
       payload.wifi_password = $('#adPass').value;
@@ -1765,27 +1754,27 @@ async function openAdoptPodModal(disc) {
   };
 }
 
-async function openCalibrateTareModal(pod) {
+async function openCalibrateTareModal(node) {
   await loadTareProfiles();
-  const gross = Number(pod.gross_weight_g || 0);
-  const hasExistingProfile = pod.tare_profile_id != null;
-  openDlg(`Calibrate Empty Spool · ${pod.bay_name}`);
+  const gross = Number(node.gross_weight_g || 0);
+  const hasExistingProfile = node.tare_profile_id != null;
+  openDlg(`Calibrate Empty Spool · ${node.bay_name}`);
   $('#m').innerHTML = `
     <div class="calc-box" style="margin-top:0">
       Live Scale Reading: <b>${gross.toFixed(1)} g</b>
-      <div class="mute">Place the completely empty spool on <b>${esc(pod.bay_name)}</b> and record this reading as its empty tare weight.</div>
+      <div class="mute">Place the completely empty spool on <b>${esc(node.bay_name)}</b> and record this reading as its empty tare weight.</div>
     </div>
-    ${pod.spool_id ? `<div class="job" style="margin-top:0"><b>${esc(pod.brand || '')} ${esc(pod.material || '')} ${esc(pod.color_name || '')}</b><div class="mute">${esc(pod.qr_code_id || '')}${pod.tare_profile_label ? ` · Current profile: ${esc(pod.tare_profile_label)}` : ''}</div></div>` : ''}
+    ${node.spool_id ? `<div class="job" style="margin-top:0"><b>${esc(node.brand || '')} ${esc(node.material || '')} ${esc(node.color_name || '')}</b><div class="mute">${esc(node.qr_code_id || '')}${node.tare_profile_label ? ` · Current profile: ${esc(node.tare_profile_label)}` : ''}</div></div>` : ''}
     <div class="seg">
       <button id="calUpdBtn" type="button" aria-pressed="${hasExistingProfile}">Update Existing Profile</button>
       <button id="calNewBtn" type="button" aria-pressed="${!hasExistingProfile}">Create New Profile</button>
     </div>
     <div id="calUpdBox" class="${hasExistingProfile ? '' : 'hide'}">
       <label>Tare Profile to Update</label>
-      <select id="calProfileId">${tareProfileOptions(pod.tare_profile_id, 'Select a profile...')}</select>
+      <select id="calProfileId">${tareProfileOptions(node.tare_profile_id, 'Select a profile...')}</select>
     </div>
     <div id="calNewBox" class="${hasExistingProfile ? 'hide' : ''}">
-      <label>Brand</label><input id="calBrand" value="${esc(pod.brand || 'Generic')}" placeholder="e.g. Prusament">
+      <label>Brand</label><input id="calBrand" value="${esc(node.brand || 'Generic')}" placeholder="e.g. Prusament">
       <div class="two">
         <div>
           <label>Spool Material</label>
@@ -1797,12 +1786,12 @@ async function openCalibrateTareModal(pod) {
         </div>
         <div>
           <label>Spool Size (g)</label>
-          <input id="calSize" type="number" min="50" step="50" value="${Math.round(Number(pod.spool_initial_g) || 1000)}">
+          <input id="calSize" type="number" min="50" step="50" value="${Math.round(Number(node.spool_initial_g) || 1000)}">
         </div>
       </div>
     </div>
     <label>Notes (optional)</label>
-    <input id="calNotes" placeholder="e.g. Calibrated empty on ${esc(pod.bay_name)}">
+    <input id="calNotes" placeholder="e.g. Calibrated empty on ${esc(node.bay_name)}">
     <p id="calErr" class="err"></p>
     <button class="p" id="calSave">Record ${gross.toFixed(1)} g as Empty Tare</button>
   `;
@@ -1829,12 +1818,12 @@ async function openCalibrateTareModal(pod) {
       payload.spool_material = $('#calMat').value;
       payload.spool_size_grams = Number($('#calSize').value) || 1000;
     } else {
-      const pid = $('#calProfileId').value;
-      if (!pid) { $('#calErr').textContent = 'Select a profile to update or switch to Create New Profile.'; return; }
-      payload.tare_profile_id = Number(pid);
+      const profId = $('#calProfileId').value;
+      if (!profId) { $('#calErr').textContent = 'Select a profile to update or switch to Create New Profile.'; return; }
+      payload.tare_profile_id = Number(profId);
     }
     try {
-      await api(`/api/nodes/${encodeURIComponent(nodeIdOf(pod))}/record-empty-tare`, 'POST', payload);
+      await api(`/api/nodes/${encodeURIComponent(node.node_id)}/record-empty-tare`, 'POST', payload);
       await loadTareProfiles(true);
       dlg.close();
       viewDash();
@@ -1844,7 +1833,7 @@ async function openCalibrateTareModal(pod) {
   };
 }
 
-function renderUsageTimelineHtml(data, mode = 'pod') {
+function renderUsageTimelineHtml(data, mode = 'node') {
   const sum = data.summary || { total_consumed_g: 0, consumption_sessions: 0, event_count: 0 };
   const byDay = data.by_day || [];
   const byPrinter = data.by_printer || [];
@@ -1879,13 +1868,13 @@ function renderUsageTimelineHtml(data, mode = 'pod') {
     </div>` : ''}
     <div style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:7px">
       ${events.length ? `<table style="font-size:.8rem">
-        <tr><th>When</th><th>Event</th><th>${mode === 'pod' ? 'Spool' : 'Node / Printer'}</th><th>Delta</th><th>Net After</th></tr>
+        <tr><th>When</th><th>Event</th><th>${mode === 'node' ? 'Spool' : 'Node / Printer'}</th><th>Delta</th><th>Net After</th></tr>
         ${events.map(ev => {
           const delta = Number(ev.delta_g || 0);
           const deltaTxt = ev.event_type === 'consumption' ? `-${delta.toFixed(1)} g` : (delta > 0 ? `-${delta.toFixed(1)} g` : delta < 0 ? `+${Math.abs(delta).toFixed(1)} g` : '0.0 g');
-          const col3 = mode === 'pod'
+          const col3 = mode === 'node'
             ? `${esc(ev.color_name || '')} ${esc(ev.material || '')}<div class="mute">${esc(ev.qr_code_id || '')}${ev.printer_name ? ` · ${esc(ev.printer_name)}` : ''}</div>`
-            : `${esc(ev.printer_name || 'Unassigned')}<div class="mute">${esc(ev.node_bay_name || ev.pod_bay_name || ev.node_id || ev.pod_id || 'Manual')}</div>`;
+            : `${esc(ev.printer_name || 'Unassigned')}<div class="mute">${esc(ev.node_bay_name || ev.node_id || 'Manual')}</div>`;
           return `<tr>
             <td style="white-space:nowrap">${ago(ev.created_at)}</td>
             <td><span class="pill ${typeCls(ev.event_type)}" style="font-size:.7rem">${esc(typeLabel(ev.event_type))}</span></td>
@@ -1898,18 +1887,18 @@ function renderUsageTimelineHtml(data, mode = 'pod') {
     </div>`;
 }
 
-async function openPodDetailModal(podId) {
-  openDlg(`Node Details · ${podId}`);
+async function openNodeDetailModal(nodeId) {
+  openDlg(`Node Details · ${nodeId}`);
   $('#m').innerHTML = '<p class="mute">Loading node telemetry and usage timeline...</p>';
   let data;
   try {
-    data = await api(`/api/nodes/${encodeURIComponent(podId)}/timeline`);
+    data = await api(`/api/nodes/${encodeURIComponent(nodeId)}/timeline`);
   } catch (e) {
     $('#m').innerHTML = `<p class="err">${esc(e.message)}</p>`;
     return;
   }
-  const p = data.node || data.pod;
-  const pid = nodeIdOf(p);
+  const p = data.node;
+  const nid = p.node_id;
   const netG = p.net_filament_grams != null ? Number(p.net_filament_grams) : null;
   const grossG = p.gross_weight_g != null ? Number(p.gross_weight_g) : null;
   const tareG = p.effective_tare_grams != null ? Number(p.effective_tare_grams) : 200;
@@ -1942,12 +1931,12 @@ async function openPodDetailModal(podId) {
       <button type="button" class="p btn-sm" id="pdPrinterSave">Save</button>
     </div>
     <p id="pdMsg" class="mute" style="margin:0 0 6px"></p>
-    ${renderUsageTimelineHtml(data, 'pod')}
+    ${renderUsageTimelineHtml(data, 'node')}
   `;
 
   $('#pdPrinterSave').onclick = async () => {
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/printer-assignment`, 'PATCH', {
+      await api(`/api/nodes/${encodeURIComponent(nid)}/printer-assignment`, 'PATCH', {
         printer_label: $('#pdPrinterLabel').value.trim() || null
       });
       $('#pdMsg').className = 'okmsg';
@@ -1971,7 +1960,7 @@ async function openSpoolDetailModal(spoolId) {
     return;
   }
   const s = data.spool;
-  const mp = data.mounted_node || data.mounted_pod;
+  const mp = data.mounted_node;
   const effTare = Number(s.effective_tare_grams ?? s.empty_spool_tare_g ?? 200);
   const netG = Number(s.remaining_weight_g || 0);
 
@@ -2006,34 +1995,34 @@ async function openSpoolDetailModal(spoolId) {
   `;
 }
 
-function openSwapModal(pod) {
-  const pid = nodeIdOf(pod);
-  const isPending = pod.status === 'swap_pending' && pod.pending_swap_gross_g != null;
-  const outRem = Number(pod.spool_remaining_g ?? pod.net_filament_g ?? 0);
-  const outTare = Number(pod.empty_spool_tare_g ?? 200);
+function openSwapModal(node) {
+  const nid = node.node_id;
+  const isPending = node.status === 'swap_pending' && node.pending_swap_gross_g != null;
+  const outRem = Number(node.spool_remaining_g ?? node.net_filament_g ?? 0);
+  const outTare = Number(node.empty_spool_tare_g ?? 200);
   const defaultGross = isPending
-    ? Number(pod.pending_swap_gross_g)
-    : Number(pod.gross_weight_g ?? (1000 + outTare));
-  const bayAlertG = pod.low_weight_alert_g != null ? Number(pod.low_weight_alert_g) : 65;
-  const swapKey = isPending ? `${pid}:${pod.pending_swap_gross_g}` : null;
+    ? Number(node.pending_swap_gross_g)
+    : Number(node.gross_weight_g ?? (1000 + outTare));
+  const bayAlertG = node.low_weight_alert_g != null ? Number(node.low_weight_alert_g) : 65;
+  const swapKey = isPending ? `${nid}:${node.pending_swap_gross_g}` : null;
 
-  openDlg(isPending ? `Confirm Spool Swap · ${pod.bay_name}` : `Swap Spool · ${pod.bay_name}`);
+  openDlg(isPending ? `Confirm Spool Swap · ${node.bay_name}` : `Swap Spool · ${node.bay_name}`);
   $('#m').innerHTML = `
     <div class="job" style="margin-top:0">
-      <div><b>Outgoing Spool:</b> ${esc(pod.brand || '')} ${esc(pod.material || '')} ${esc(pod.color_name || '')}</div>
-      <div class="mute">${esc(pod.qr_code_id || '')} · Tag <code>${esc(pod.current_nfc_uid || '')}</code> · <b>${outRem.toFixed(1)} g left</b></div>
+      <div><b>Outgoing Spool:</b> ${esc(node.brand || '')} ${esc(node.material || '')} ${esc(node.color_name || '')}</div>
+      <div class="mute">${esc(node.qr_code_id || '')} · Tag <code>${esc(node.current_nfc_uid || '')}</code> · <b>${outRem.toFixed(1)} g left</b></div>
     </div>
     ${isPending
       ? `<div class="mute" style="margin-bottom:8px">Detected incoming scale gross weight: <b>${defaultGross.toFixed(1)} g</b></div>`
       : `<label>Incoming Spool Gross Weight on Scale (g)</label><input id="swGross" type="number" step="0.1" value="${defaultGross.toFixed(1)}">`}
-    <label>Brand</label><select id="swBrand">${optList(BRANDS, pod.brand || 'Overture')}</select><input id="swBrand2" class="hide" placeholder="Brand name">
-    <label>Material</label><select id="swMat">${optList(MATERIALS, pod.material || 'PLA')}</select><input id="swMat2" class="hide" placeholder="Material">
+    <label>Brand</label><select id="swBrand">${optList(BRANDS, node.brand || 'Overture')}</select><input id="swBrand2" class="hide" placeholder="Brand name">
+    <label>Material</label><select id="swMat">${optList(MATERIALS, node.material || 'PLA')}</select><input id="swMat2" class="hide" placeholder="Material">
     <div class="two">
-      <div><label>Color</label><input id="swColor" value="${esc(pod.color_name || '')}" placeholder="e.g. Jet Black"></div>
-      <div><label>Swatch</label><input id="swHex" type="color" value="${esc(hexFor(pod.color_hex, pod.color_name))}"></div>
+      <div><label>Color</label><input id="swColor" value="${esc(node.color_name || '')}" placeholder="e.g. Jet Black"></div>
+      <div><label>Swatch</label><input id="swHex" type="color" value="${esc(hexFor(node.color_hex, node.color_name))}"></div>
     </div>
     <label>Empty Spool Tare Profile</label>
-    <select id="swTareProf">${tareProfileOptions(pod.tare_profile_id)}</select>
+    <select id="swTareProf">${tareProfileOptions(node.tare_profile_id)}</select>
     <label>Empty Spool Tare (g)</label>
     <input id="swTare" type="number" step="0.1" value="${outTare.toFixed(1)}">
     <div class="preset-row">
@@ -2045,7 +2034,7 @@ function openSwapModal(pod) {
       <button type="button" class="preset-btn" data-t="200">Generic (200g)</button>
     </div>
     <label>Custom Spool Alert (g) <span class="mute">(optional override; blank = bay default ${Math.round(bayAlertG)}g)</span></label>
-    <input id="swAlert" type="number" min="0" step="1" placeholder="Bay default (${Math.round(bayAlertG)}g)" value="${pod.spool_low_weight_alert_g != null ? Number(pod.spool_low_weight_alert_g) : ''}">
+    <input id="swAlert" type="number" min="0" step="1" placeholder="Bay default (${Math.round(bayAlertG)}g)" value="${node.spool_low_weight_alert_g != null ? Number(node.spool_low_weight_alert_g) : ''}">
     <label>Shelf / Storage Location (if shelving outgoing partial spool)</label>
     <input id="swShelveLoc" placeholder="e.g. Rack A - Shelf 2, Dry Tote 1">
     <div class="calc-box" id="swNetPreview"></div>
@@ -2059,8 +2048,8 @@ function openSwapModal(pod) {
 
   bindOther('#swBrand', '#swBrand2');
   bindOther('#swMat', '#swMat2');
-  setPick('#swBrand', '#swBrand2', BRANDS, pod.brand || 'Overture');
-  setPick('#swMat', '#swMat2', MATERIALS, pod.material || 'PLA');
+  setPick('#swBrand', '#swBrand2', BRANDS, node.brand || 'Overture');
+  setPick('#swMat', '#swMat2', MATERIALS, node.material || 'PLA');
 
   const updateNet = () => {
     const gross = isPending ? defaultGross : (Number($('#swGross')?.value) || 0);
@@ -2111,7 +2100,7 @@ function openSwapModal(pod) {
       payload.gross_weight_g = Number($('#swGross').value);
     }
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/swap-confirm`, 'POST', payload);
+      await api(`/api/nodes/${encodeURIComponent(nid)}/swap-confirm`, 'POST', payload);
       confirmed = true;
       if (swapKey) dismissedSwapKeys.delete(swapKey);
       dlg.close();
@@ -2125,7 +2114,7 @@ function openSwapModal(pod) {
   $('#swShelveBtn').onclick = () => submitSwap('shelve_partial');
   $('#swDismissBtn')?.addEventListener('click', async () => {
     try {
-      await api(`/api/nodes/${encodeURIComponent(pid)}/swap-dismiss`, 'POST');
+      await api(`/api/nodes/${encodeURIComponent(nid)}/swap-dismiss`, 'POST');
       confirmed = true;
       if (swapKey) dismissedSwapKeys.delete(swapKey);
       dlg.close();
@@ -2136,14 +2125,14 @@ function openSwapModal(pod) {
   });
 }
 
-async function openQuickAssign(podId, nfcUid) {
-  const [{ spools }, podInfo] = await Promise.all([
+async function openQuickAssign(nodeId, nfcUid) {
+  const [{ spools }, nodeInfo] = await Promise.all([
     api('/api/inventory'),
-    Promise.resolve(lastDashPods.find(p => nodeIdOf(p) === podId)).then(p => p || api(`/api/nodes/${encodeURIComponent(podId)}`).catch(() => null)),
+    Promise.resolve(lastDashNodes.find(p => p.node_id === nodeId)).then(p => p || api(`/api/nodes/${encodeURIComponent(nodeId)}`).catch(() => null)),
     loadTareProfiles()
   ]);
   const unlinkedSpools = spools.filter(s => !s.nfc_uid && !['depleted', 'empty'].includes(s.status));
-  const defaults = podInfo?.suggested_defaults || null;
+  const defaults = nodeInfo?.suggested_defaults || null;
   const startOnNew = Boolean(defaults) || !unlinkedSpools.length;
   const defaultBrand = defaults?.brand || 'Overture';
   const defaultMat = defaults?.material || 'PLA';
@@ -2157,7 +2146,7 @@ async function openQuickAssign(podId, nfcUid) {
   openDlg('Link NFC Tag to Spool');
   $('#m').innerHTML = `
     <div style="margin-bottom:10px">
-      <b>Node:</b> <code>${esc(podId)}</code> &nbsp; <b>NFC Tag UID:</b> <code>${esc(nfcUid)}</code>
+      <b>Node:</b> <code>${esc(nodeId)}</code> &nbsp; <b>NFC Tag UID:</b> <code>${esc(nfcUid)}</code>
     </div>
     ${defaults ? `<div class="calc-box" style="margin-top:0">✨ Pre-filled from this bay's previous spool (<b>${esc(defaults.brand)} ${esc(defaults.material)} ${esc(defaults.color)}</b>) &mdash; 1 click to confirm repeat restock.</div>` : ''}
     <div class="seg">
@@ -2234,7 +2223,7 @@ async function openQuickAssign(podId, nfcUid) {
         const alertRaw = $('#qaAlert').value.trim();
         const low_weight_alert_g = alertRaw === '' ? null : Number(alertRaw);
         await api('/api/nodes/bind', 'POST', {
-          node_id: podId, pod_id: podId, nfc_uid: nfcUid, empty_spool_tare_g: tare, tare_profile_id: tareProfId,
+          node_id: nodeId, nfc_uid: nfcUid, empty_spool_tare_g: tare, tare_profile_id: tareProfId,
           empty_tare_grams: tareProfId ? null : tare,
           new_spool: { brand, material, color_name, color_hex, initial_weight_g, empty_spool_tare_g: tare, tare_profile_id: tareProfId, empty_tare_grams: tareProfId ? null : tare, low_weight_alert_g }
         });
@@ -2242,7 +2231,7 @@ async function openQuickAssign(podId, nfcUid) {
         const spool_id = $('#qaSpoolSelect').value;
         if (!spool_id) throw new Error('Please select an existing spool or switch to New Spool');
         await api('/api/nodes/bind', 'POST', {
-          node_id: podId, pod_id: podId, nfc_uid: nfcUid, spool_id: Number(spool_id), empty_spool_tare_g: tare,
+          node_id: nodeId, nfc_uid: nfcUid, spool_id: Number(spool_id), empty_spool_tare_g: tare,
           tare_profile_id: tareProfId, empty_tare_grams: tareProfId ? null : tare
         });
       }
@@ -2307,7 +2296,7 @@ async function openBatchDetailModal(batchId) {
       ${evs.length ? `<table style="font-size:.8rem"><tr><th>When</th><th>Spool</th><th>Node</th><th>Used</th></tr>${evs.map(e => `<tr>
         <td>${ago(e.created_at)}</td>
         <td>${esc(e.brand || '')} ${esc(e.color_name || '')} ${esc(e.material || '')}</td>
-        <td>${esc(e.node_bay_name || e.pod_bay_name || e.node_id || e.pod_id || '—')}</td>
+        <td>${esc(e.node_bay_name || e.node_id || '—')}</td>
         <td><b>-${Number(e.delta_g || 0).toFixed(1)} g</b></td>
       </tr>`).join('')}</table>` : '<p class="mute" style="padding:8px;margin:0">No events attached yet.</p>'}
     </div>
@@ -2526,7 +2515,7 @@ function typeStep(t) {
 async function addForm(opt = {}) {
   const [types, printers, slots] = await Promise.all([api('/api/types'), api('/api/printers'), api('/api/slots'), loadTareProfiles()]);
   window.printerNames = Object.fromEntries(printers.map(p => [p.id, p.name]));
-  const last = JSON.parse(localStorage.getItem('sc_last') || localStorage.getItem('ss_last') || '{}');
+  const last = JSON.parse(localStorage.getItem('sc_last') || '{}');
   openDlg(opt.code ? `New label ${opt.code}` : 'Add filament');
   $('#m').innerHTML = `<label>Copy from existing filament</label><select id="cp"><option value="">New filament</option>${types.map(t =>
       `<option value="${t.id}">${esc(t.brand)} ${esc(t.material)} ${esc(t.color_name)} (${t.quantity} in stock)</option>`).join('')}</select>
@@ -2622,7 +2611,7 @@ function savedStep(r) {
 // ---------- Label printing ----------
 const FORMATS = { dymo: 'Dymo 30252 label (1-1/8" x 3-1/2")', avery5160: 'Sheet, 30 per page (Avery 5160)', avery5163: 'Sheet, 10 per page (Avery 5163)', plain: 'Sheet, 20 per page (QR grid)' };
 function printDialog(items) {
-  const fmt = localStorage.getItem('sc_fmt') || localStorage.getItem('ss_fmt') || 'dymo';
+  const fmt = localStorage.getItem('sc_fmt') || 'dymo';
   openDlg('Print labels');
   $('#m').innerHTML = `<label>Label type</label><select id="pf">${Object.entries(FORMATS).map(([k, v]) => `<option value="${k}"${k === fmt ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>
     <label>Copies</label>${items.map((it, i) => `<div class="row" style="margin-bottom:8px"><span>${esc(it.name)}<div class="mute">${esc(it.code)}</div></span>
@@ -2742,7 +2731,7 @@ async function viewSpools() {
         </td>
         <td>${loc(s)}</td>
         <td style="white-space:nowrap">${isShelved ? `
-          <button class="p btn-sm" data-assign-pod="${s.id}">Assign to Node / Tag</button>
+          <button class="p btn-sm" data-assign-node="${s.id}">Assign to Node / Tag</button>
           <button class="s btn-sm" data-set-loc="${s.id}">📍 Location</button>
           <button class="s btn-sm" data-spool-details="${s.id}">📊 Usage</button>
           <button class="s btn-sm" data-log-use="${s.id}">Log Manual Usage</button>
@@ -2799,7 +2788,7 @@ async function viewSpools() {
       viewSpools();
     } catch (e) { alert(e.message); viewSpools(); }
   });
-  document.querySelectorAll('[data-assign-pod]').forEach(b => b.onclick = () => openAssignShelvedModal(spools.find(s => String(s.id) === b.dataset.assignPod)));
+  document.querySelectorAll('[data-assign-node]').forEach(b => b.onclick = () => openAssignShelvedModal(spools.find(s => String(s.id) === b.dataset.assignNode)));
   document.querySelectorAll('[data-log-use]').forEach(b => b.onclick = async () => {
     const sp = spools.find(s => String(s.id) === b.dataset.logUse);
     if (!sp) return;
@@ -2891,21 +2880,21 @@ async function openBulkPackModal(existing = null, locationNames = []) {
 }
 
 async function openOpenedSpoolPrompt(spool) {
-  const pods = await api('/api/nodes').catch(() => []);
-  const unboundPods = pods.filter(p => p.current_nfc_uid && !p.spool_id);
+  const nodes = await api('/api/nodes').catch(() => []);
+  const unboundNodes = nodes.filter(p => p.current_nfc_uid && !p.spool_id);
   openDlg(`Spool Opened · ${spool.qr_code_id}`);
   $('#m').innerHTML = `
     <div class="calc-box" style="margin-top:0">
       ✅ Created active spool <b>${esc(spool.qr_code_id)}</b> (${esc(spool.brand)} ${esc(spool.color_name)} ${esc(spool.material)} · ${Number(spool.initial_weight_g).toFixed(0)}g · Tare ${Number(spool.empty_spool_tare_g || 200).toFixed(0)}g).
     </div>
     <p class="mute" style="margin:0 0 8px">Bind an NTAG215 NFC sticker right now (or place it on a drybox node to grab its detected UID) and optionally print its QR label:</p>
-    ${unboundPods.length ? `<label>Node with Unassigned Tag Detected</label>
-      <select id="osPod">
-        ${unboundPods.map(p => `<option value="${esc(nodeIdOf(p))}" data-nfc="${esc(p.current_nfc_uid)}">${esc(p.bay_name)} · Tag ${esc(p.current_nfc_uid)}</option>`).join('')}
+    ${unboundNodes.length ? `<label>Node with Unassigned Tag Detected</label>
+      <select id="osNode">
+        ${unboundNodes.map(p => `<option value="${esc(p.node_id)}" data-nfc="${esc(p.current_nfc_uid)}">${esc(p.bay_name)} · Tag ${esc(p.current_nfc_uid)}</option>`).join('')}
         <option value="">Manual NFC UID entry</option>
       </select>` : ''}
     <label>NTAG215 NFC UID</label>
-    <input id="osNfc" placeholder="e.g. 04A2B3C4D5E6F7" value="${esc(unboundPods[0]?.current_nfc_uid || '')}">
+    <input id="osNfc" placeholder="e.g. 04A2B3C4D5E6F7" value="${esc(unboundNodes[0]?.current_nfc_uid || '')}">
     <p id="osErr" class="err"></p>
     <div class="row" style="flex-wrap:wrap;gap:8px">
       <button type="button" class="p" id="osBindBtn">Bind NFC Tag</button>
@@ -2913,17 +2902,17 @@ async function openOpenedSpoolPrompt(spool) {
       <button type="button" class="s" id="osDoneBtn">Skip / Done</button>
     </div>
   `;
-  $('#osPod')?.addEventListener('change', () => {
-    const opt = $('#osPod').selectedOptions[0];
+  $('#osNode')?.addEventListener('change', () => {
+    const opt = $('#osNode').selectedOptions[0];
     if (opt?.dataset?.nfc) $('#osNfc').value = opt.dataset.nfc;
   });
   $('#osBindBtn').onclick = async () => {
     const nfc_uid = $('#osNfc').value.trim();
     if (!nfc_uid) { $('#osErr').textContent = 'Enter or scan an NFC UID first, or click Skip / Done.'; return; }
     try {
-      const pod_id = $('#osPod')?.value || null;
-      if (pod_id) {
-        await api('/api/nodes/bind', 'POST', { node_id: pod_id, pod_id, nfc_uid, spool_id: spool.id, empty_spool_tare_g: Number(spool.empty_spool_tare_g || 200) });
+      const node_id = $('#osNode')?.value || null;
+      if (node_id) {
+        await api('/api/nodes/bind', 'POST', { node_id, nfc_uid, spool_id: spool.id, empty_spool_tare_g: Number(spool.empty_spool_tare_g || 200) });
       } else {
         await api(`/api/spools/${spool.id}/nfc`, 'POST', { nfc_uid });
       }
@@ -2984,44 +2973,43 @@ async function logManualUsage(spool) {
 }
 
 async function openAssignShelvedModal(spool) {
-  const pods = await api('/api/nodes').catch(() => []);
-  const unboundPods = pods.filter(p => p.current_nfc_uid && !p.spool_id);
+  const nodes = await api('/api/nodes').catch(() => []);
+  const unboundNodes = nodes.filter(p => p.current_nfc_uid && !p.spool_id);
   openDlg('Assign Shelved Spool to Node / Tag');
   $('#m').innerHTML = `
     <div class="job" style="margin-top:0">
       <b>${esc(spool.brand)} ${esc(spool.material)} ${esc(spool.color_name)}</b>
       <div class="mute">${esc(spool.qr_code_id)} · <b>${Number(spool.remaining_weight_g).toFixed(1)} g</b> preserved · tare ${Number(spool.empty_spool_tare_g || 200).toFixed(1)}g</div>
     </div>
-    ${unboundPods.length ? `
+    ${unboundNodes.length ? `
       <label>Node with Unassigned Tag Detected</label>
-      <select id="asPod">
-        ${unboundPods.map(p => `<option value="${esc(nodeIdOf(p))}" data-nfc="${esc(p.current_nfc_uid)}">${esc(p.bay_name)} · Tag ${esc(p.current_nfc_uid)} (${Number(p.gross_weight_g || 0).toFixed(1)}g gross)</option>`).join('')}
+      <select id="asNode">
+        ${unboundNodes.map(p => `<option value="${esc(p.node_id)}" data-nfc="${esc(p.current_nfc_uid)}">${esc(p.bay_name)} · Tag ${esc(p.current_nfc_uid)} (${Number(p.gross_weight_g || 0).toFixed(1)}g gross)</option>`).join('')}
         <option value="">Manual NFC UID entry (no node)</option>
       </select>
     ` : `
       <label>Optional Node Bay</label>
-      <select id="asPod">
+      <select id="asNode">
         <option value="">Assign NFC tag only (reactivate spool)</option>
-        ${pods.map(p => `<option value="${esc(nodeIdOf(p))}" data-nfc="${esc(p.current_nfc_uid || '')}">${esc(p.bay_name)}${p.current_nfc_uid ? ` · Tag ${esc(p.current_nfc_uid)}` : ''}</option>`).join('')}
+        ${nodes.map(p => `<option value="${esc(p.node_id)}" data-nfc="${esc(p.current_nfc_uid || '')}">${esc(p.bay_name)}${p.current_nfc_uid ? ` · Tag ${esc(p.current_nfc_uid)}` : ''}</option>`).join('')}
       </select>
     `}
     <label>NTAG215 NFC Tag UID</label>
-    <input id="asNfc" placeholder="e.g. 04A2B3C4D5E6F7" value="${esc(unboundPods[0]?.current_nfc_uid || '')}">
+    <input id="asNfc" placeholder="e.g. 04A2B3C4D5E6F7" value="${esc(unboundNodes[0]?.current_nfc_uid || '')}">
     <p id="asErr" class="err"></p>
     <button class="p" id="asSave">Reactivate &amp; Bind to Tag</button>
   `;
-  $('#asPod').onchange = () => {
-    const opt = $('#asPod').selectedOptions[0];
+  $('#asNode').onchange = () => {
+    const opt = $('#asNode').selectedOptions[0];
     if (opt?.dataset?.nfc) $('#asNfc').value = opt.dataset.nfc;
   };
   $('#asSave').onclick = async () => {
-    const pod_id = $('#asPod').value || null;
+    const node_id = $('#asNode').value || null;
     const nfc_uid = $('#asNfc').value.trim();
     if (!nfc_uid) { $('#asErr').textContent = 'Please enter or select an NFC UID.'; return; }
     try {
       await api('/api/nodes/bind', 'POST', {
-        node_id: pod_id,
-        pod_id,
+        node_id,
         nfc_uid,
         spool_id: spool.id,
         empty_spool_tare_g: Number(spool.empty_spool_tare_g) || 200
@@ -3048,7 +3036,7 @@ async function setSpoolWeight(id, current, initial, refresh) {
 
 function openSpoolLabelModal(spool) {
   if (!spool) return;
-  let size = localStorage.getItem('sc_thermal_size') || localStorage.getItem('ss_thermal_size') || '2x1';
+  let size = localStorage.getItem('sc_thermal_size') || '2x1';
   openDlg(`Print Spool Label · ${spool.qr_code_id}`);
   const render = () => {
     const svgUrl = `/api/spools/${spool.id}/label?size=${encodeURIComponent(size)}&format=svg&t=${Date.now()}`;
@@ -3237,7 +3225,7 @@ async function viewAnalytics() {
     <h2>Consumption Ledger</h2>
     <div class="card" style="overflow-x:auto">
       ${data.logs.length ? `<table><tr><th>Completed</th><th>Spool</th><th>Node / Printer</th><th>Used</th><th>Est. Cost</th><th>Notes</th></tr>${data.logs.map(l =>
-        `<tr><td>${ago(l.ended_at)}</td><td><b>${esc(l.brand)} ${esc(l.color_name)} ${esc(l.material)}</b><div class="mute">${esc(l.qr_code_id)}${l.lot_batch_number ? ` · Lot ${esc(l.lot_batch_number)}` : ''}</div></td><td>${esc(l.printer_name || '—')}<div class="mute">${esc(l.node_bay_name || l.pod_bay_name || l.node_id || l.pod_id || '')}</div></td><td><b>${Number(l.grams_used).toFixed(1)} g</b></td><td>$${Number(l.estimated_cost).toFixed(4)}</td><td class="mute">${esc(l.notes || '')}</td></tr>`
+        `<tr><td>${ago(l.ended_at)}</td><td><b>${esc(l.brand)} ${esc(l.color_name)} ${esc(l.material)}</b><div class="mute">${esc(l.qr_code_id)}${l.lot_batch_number ? ` · Lot ${esc(l.lot_batch_number)}` : ''}</div></td><td>${esc(l.printer_name || '—')}<div class="mute">${esc(l.node_bay_name || l.node_id || '')}</div></td><td><b>${Number(l.grams_used).toFixed(1)} g</b></td><td>$${Number(l.estimated_cost).toFixed(4)}</td><td class="mute">${esc(l.notes || '')}</td></tr>`
       ).join('')}</table>` : '<p class="mute">No settled consumption cycles logged yet. Entries are recorded automatically whenever a smart drybox node settles after printing.</p>'}
     </div>`;
 
@@ -3303,17 +3291,17 @@ async function viewSquare() {
 
 // ---------- Printer & Webhook Settings ----------
 async function viewSettings() {
-  const [ps, webhooks, logData, podCfg, updStatus] = await Promise.all([
+  const [ps, webhooks, logData, nodeCfg, updStatus] = await Promise.all([
     api('/api/printers'),
     api('/api/webhooks').catch(() => []),
     api('/api/logs?limit=100').catch(() => ({ entries: [], files: [], retention_days: 7, log_dir: 'logs' })),
     api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
-    api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, auto_update_pods: false, update_check_minutes: 30 }, web: {}, firmware: {} }))
+    api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} }))
   ]);
-  const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, auto_update_pods: false, update_check_minutes: 30 };
-  const autoUpdNodes = Boolean(updSet.auto_update_nodes ?? updSet.auto_update_pods);
-  if (podCfg?.temp_unit === 'C' || podCfg?.temp_unit === 'F') tempUnit = podCfg.temp_unit;
-  if (typeof podCfg?.rfid_enabled === 'boolean') rfidEnabled = podCfg.rfid_enabled;
+  const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 };
+  const autoUpdNodes = Boolean(updSet.auto_update_nodes);
+  if (nodeCfg?.temp_unit === 'C' || nodeCfg?.temp_unit === 'F') tempUnit = nodeCfg.temp_unit;
+  if (typeof nodeCfg?.rfid_enabled === 'boolean') rfidEnabled = nodeCfg.rfid_enabled;
   const renderLogRows = entries => entries.length
     ? entries.map(e => {
       const stCls = (e.status >= 500 || e.level === 'error') ? 'st-error' : (e.status >= 400 || e.level === 'warn') ? 'st-attention' : 'st-idle';
@@ -3343,7 +3331,7 @@ async function viewSettings() {
         </div>
         <div>
           <label>Settled Consumption Deadband (g)</label>
-          <input id="setDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(podCfg?.consumption_threshold_g ?? 2.0).toFixed(1)}">
+          <input id="setDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(nodeCfg?.consumption_threshold_g ?? 2.0).toFixed(1)}">
         </div>
       </div>
       <div style="margin-top:8px">
@@ -3378,7 +3366,7 @@ async function viewSettings() {
         </div>
         <div>
           <label>ESP32-C3 Node OTA Updates (GitHub Releases → Local <code>/ota</code>)</label>
-          <select id="setAutoPods">
+          <select id="setAutoNodes">
             <option value="false"${!autoUpdNodes ? ' selected' : ''}>Notify &amp; Confirm Button (Recommended)</option>
             <option value="true"${autoUpdNodes ? ' selected' : ''}>Automatic (Download to /ota &amp; Roll Out Automatically)</option>
           </select>
@@ -3466,7 +3454,7 @@ async function viewSettings() {
           <div style="min-width:0">
             <b>${esc(w.name)}</b> <span class="pill ${w.enabled ? 'st-idle' : 'st-offline'}">${esc(w.format)}</span>
             <div class="mute" style="font-size:.78rem;word-break:break-all">${esc(w.url)}</div>
-            <div class="mute" style="font-size:.76rem">Events: ${esc(String(w.events || '').replace(/pod_offline/g, 'node_offline'))}${w.last_status_code ? ` · Last HTTP ${w.last_status_code} (${ago(w.last_triggered_at)})` : ''}</div>
+            <div class="mute" style="font-size:.76rem">Events: ${esc(w.events || '')}${w.last_status_code ? ` · Last HTTP ${w.last_status_code} (${ago(w.last_triggered_at)})` : ''}</div>
           </div>
           <div style="display:flex;gap:6px">
             <button type="button" class="s btn-sm" data-wh-test="${w.id}">Test</button>
@@ -3494,14 +3482,13 @@ async function viewSettings() {
   };
   $('#saveUpdSettingsBtn').onclick = async () => {
     try {
-      const nextAutoNodes = $('#setAutoPods').value === 'true';
+      const nextAutoNodes = $('#setAutoNodes').value === 'true';
       const res = await api('/api/updater/settings', 'POST', {
         auto_update_web: $('#setAutoWeb').value === 'true',
         auto_update_nodes: nextAutoNodes,
-        auto_update_pods: nextAutoNodes,
         update_check_minutes: Number($('#setUpdMins').value || 30)
       });
-      const savedAutoNodes = Boolean(res.settings.auto_update_nodes ?? res.settings.auto_update_pods);
+      const savedAutoNodes = Boolean(res.settings.auto_update_nodes);
       $('#setUpdMsg').className = 'okmsg';
       $('#setUpdMsg').textContent = `Saved! Web: ${res.settings.auto_update_web ? 'Auto' : 'Confirm'} · Nodes: ${savedAutoNodes ? 'Auto' : 'Confirm'} (every ${res.settings.update_check_minutes}m)`;
     } catch (e) {
@@ -3551,7 +3538,7 @@ async function viewSettings() {
     const events = [];
     if ($('#whEvLow').checked) events.push('low_filament');
     if ($('#whEvDes').checked) events.push('desiccant_recharge');
-    if ($('#whEvOff').checked) events.push('pod_offline');
+    if ($('#whEvOff').checked) events.push('node_offline');
     try {
       await api('/api/webhooks', 'POST', { name: $('#whName').value.trim(), url: $('#whUrl').value.trim(), format: $('#whFmt').value, events });
       viewSettings();
