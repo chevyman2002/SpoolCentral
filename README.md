@@ -11,7 +11,7 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 ### Smart Drybox Hardware & Firmware (`esp32-C3-SuperMini/SpoolCentral-Node.ino`)
 - **Unified Hub / Node Firmware:** Single Arduino sketch supporting both standalone Wi-Fi Hub Nodes and ESP-NOW Nodes (automatically forwarding fleet telemetry to SpoolCentral).
 - **Real Load-Cell Weight Tracking:** HX711 settled-weight filtering with configurable deadband (default `2.0 g`) ignores spool vibration, pulls, and bumps, and automatically calculates net filament remaining (`gross - empty_spool_tare`) and estimated **meters remaining** by material density.
-- **Weight-Anchored NFC Latching:** Identifies NTAG215 stickers by immutable 7-byte factory UID and keeps the spool latched to its scale weight even when the sticker rotates out of PN532 antenna range — unlatching cleanly on physical lift-off (`< 35 g`), a different tag scan, or a drastic swap jump.
+- **Weight-Anchored NFC Latching (Auto-Detect PN5180 / PN532):** Automatically detects **PN5180 (SPI)** or **PN532 (I2C)** at boot to read NTAG215 stickers, OpenSpool, Bambu Lab MIFARE Classic 1K, and **Prusa OpenPrintTag (ISO15693)** — keeping the spool latched to its scale weight even when the tag rotates out of antenna range, and unlatching cleanly on physical lift-off (`< 35 g`), a different tag scan, or a drastic swap jump.
 - **Missing-Tag Alerts, Manual Tracking & Optional RFID Disable:** Detects tagless spools on the scale (`!NO TAG` on OLED + dashboard alert banner showing the exact node & linked printer slot), supports 1-click **Manual Spool Identification** with full load-cell tracking, or lets you disable RFID scanning entirely in Settings.
 - **Live Net-Weight OLED Display:** Displays net filament grams, a 128 px percentage progress bar, material/color, temperature (`°F` default or `°C`), humidity, desiccant alerts, and prolonged-outage offline indicators.
 - **Captive Setup Portal with Wi-Fi Scanning:** Automatically scans nearby 2.4 GHz networks into a signal-sorted dropdown (with manual SSID entry for hidden networks), includes mesh-friendly AP selection, 60 s multi-attempt boot retries, and a 2-minute idle AP auto-recovery loop.
@@ -32,16 +32,19 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 
 ## Hardware Reference (ESP32-C3 SuperMini Node)
 
-| Peripheral | Interface | Default ESP32-C3 Pins |
+> **Build Documentation:** See the complete **[Hardware Bill of Materials (`docs/HARDWARE_BOM.md`)](docs/HARDWARE_BOM.md)** (parts list, 5V daisy-chain PSU sizing, and DIY/kit cost breakdown) and the **[Wiring Diagrams & Assembly Guide (`docs/WIRING_AND_ASSEMBLY.md`)](docs/WIRING_AND_ASSEMBLY.md)** (Mermaid power/signal schematics, print settings, and calibration walkthrough).
+
+| Peripheral | Interface | Default ESP32-C3 Pins (`SpoolCentral-Node.ino` v8.8) |
 |---|---|---|
 | SSD1306 128×64 OLED (`0x3C`) | I2C | `SDA = GPIO 6`, `SCL = GPIO 7` |
-| AHT20 Temp / Humidity Sensor | I2C | Shared `GPIO 6 / 7` |
-| PN532 NFC Reader (I2C mode) | I2C | Shared `GPIO 6 / 7` |
+| AHT20 Temp / Humidity Sensor (`0x38`) | I2C | Shared `GPIO 6 / 7` |
+| **PN5180 RFID Reader** *(Recommended)* | SPI | `BUSY = GPIO 0`, `RST = GPIO 1`, `NSS = GPIO 2`, `MOSI = GPIO 3`, `MISO = GPIO 20`, `SCK = GPIO 21` *(requires both `5V` RF + `3.3V` logic)* |
+| **PN532 NFC Reader** *(Budget DIY)* | I2C | Shared `GPIO 6 / 7` *(DIP switches: `SEL0 = ON`, `SEL1 = OFF`)* |
 | HX711 + 5 kg Load Cell | 2-Wire | `DOUT = GPIO 4`, `SCK = GPIO 5` |
 | Tare / Reset Button | Digital (`INPUT_PULLUP`) | `GPIO 10` (short press = tare, 5 s hold = Setup AP) |
 | Status LED | Digital | `GPIO 8` |
 
-> **Hardware Note on RFID Tag Standards:** The PN532 supports **NTAG213/215/216**, **OpenSpool**, and **Bambu Lab MIFARE Classic 1K** (ISO14443A). Supporting **Prusa OpenPrintTag** (ISO15693 / NFC-V) requires an ISO15693-capable reader IC such as the NXP **PN5180** (SPI).
+> **Automatic RFID Detection & Prusa OpenPrintTag Support:** `SpoolCentral-Node.ino` v8.8 automatically probes and detects either a **PN5180 (SPI)** or **PN532 (I2C)** at boot with no firmware edits. Both readers support **NTAG213/215/216**, **OpenSpool**, and **Bambu Lab MIFARE Classic 1K** (ISO14443A), while the **PN5180** adds full **Prusa OpenPrintTag (ISO15693 / NFC-V)** support.
 
 ---
 
@@ -83,6 +86,8 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 
 ## Flashing an ESP32-C3 Node
 
+> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.21.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
+
 1. Open `esp32-C3-SuperMini/SpoolCentral-Node.ino` in the **Arduino IDE** (ESP32 board package 3.x, board: `ESP32C3 Dev Module` with `USB CDC On Boot: Enabled` for Serial Monitor).
 2. Install required libraries: `Adafruit GFX`, `Adafruit SSD1306`, `Adafruit AHTX0`, `Adafruit PN532`, `HX711`, `ArduinoJson` (v7).
 3. Flash the board. On first boot, the node broadcasts `SpoolCentral-Setup` (password: `spoolcentral`).
@@ -121,9 +126,10 @@ SpoolCentral/
 ├── src/                         # Express REST API, telemetry engine, migrations, analytics, OTA
 ├── public/                      # Single-page web dashboard UI
 ├── test/                        # Node.js built-in test runner suite (43 automated tests)
+├── docs/                        # Hardware BOM (HARDWARE_BOM.md) & Wiring/Assembly Guide (WIRING_AND_ASSEMBLY.md)
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
-├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.20.scad)
+├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.21.scad)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```

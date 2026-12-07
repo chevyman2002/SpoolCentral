@@ -1,10 +1,10 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.20 - ALL-PLA, MANIFOLD)
-// Built on v9.19 rounded manifold chassis + center-straddle roller cradle
-// v9.20 electronics updates:
-//   - Removed upper wall_wire_channel_z above RFID C-channel for unobstructed top-down insertion
-//   - Relocated HX711 snap mount from rear bay to protected front floor center (rotated 90 deg under OLED)
-//   - Added rear PWR BUS perfboard snap mount (1.12" W x 0.33" D + fit clearance) centered behind PWR IN / PWR OUT
-//   - Added parametric rfid_type ("pn532" | "pn5180") side-wall C-channel sizing + optional "pwr_test" swatch
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.21 - ALL-PLA, MANIFOLD)
+// Built on v9.20 rounded manifold chassis + center-straddle roller cradle + front HX711 + rear PWR BUS + parametric RFID
+// v9.21 electronics updates:
+//   - Removed front-wall RST button pocket and "RST" floor debossed label
+//   - Added front-wall FRONT PWR vertical C-channel perfboard mount (parametric front_pwr_w x front_pwr_h) right of OLED
+//   - Added "FRONT PWR" inner-wall debossed label above the front power distribution slot
+//   - Updated "pwr_test" swatch to include both rear PWR BUS snap mount and FRONT PWR vertical C-channel side-by-side
 // part = "all" (all 14 labeled PLA parts separated cleanly for single .3mf export)
 // Also supports: "box" | "lid" | "cradle" | "tray" | "plate1" | "plate2" | "assembled" | "pwr_test"
 part = "all";
@@ -63,6 +63,9 @@ rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
 aht_w = 10.77; aht_l = 15.29; aht_t = 1.8;
 // Rear power distribution perfboard (1.12" W = 28.45 mm, 0.33" D = 8.38 mm + 0.35 mm clearance)
 pwr_pcb_w = 28.80; pwr_pcb_l = 8.75; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
+// Front power distribution perfboard (5V + 3.3V + GND JST headers, fits 0.33" to 0.59" strips)
+front_pwr_w = pwr_pcb_w; // 28.80 mm (1.12" + fit clearance)
+front_pwr_h = 15.0;      // ~0.59" tall vertical C-channel
 oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
 oled_win_w = 23.2; oled_win_h = 12.2;
 
@@ -166,6 +169,20 @@ module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65
     }
 }
 
+module front_wall_c_channel(pcb_w, pcb_h) {
+    chan_total = vert_slot_depth + vert_lip_t;
+    hull() {
+        translate([-2.0, 0, -(2.0 + chan_total)]) cube([pcb_w + 4.0, eps + 0.1, 0.2]);
+        translate([-2.0, 0, -2.0]) cube([pcb_w + 4.0, chan_total + eps, 2.0]);
+    }
+    translate([-2.0, 0, -eps]) cube([2.0, chan_total + eps, pcb_h + eps]);
+    translate([pcb_w, 0, -eps]) cube([2.0, chan_total + eps, pcb_h + eps]);
+    translate([-2.0, vert_slot_depth + eps, -eps])
+        cube([3.8, vert_lip_t, pcb_h + eps]);
+    translate([pcb_w - 1.8, vert_slot_depth + eps, -eps])
+        cube([3.8, vert_lip_t, pcb_h + eps]);
+}
+
 module jst_sm_keyed_cutout() {
     translate([-jst_male_w / 2, -0.5, -jst_body_h / 2])
         cube([jst_male_w, jst_bulkhead_t + 1.0, jst_body_h]);
@@ -246,18 +263,9 @@ module drybox_body() {
                         cube([3.8, vert_lip_t, oled_pcb_h + eps]);
                 }
 
-                // Reset button pocket with 45-deg support-free bottom bevel
-                translate([cx + 15.0, wall - eps, 28.0])
-                    difference() {
-                        union() {
-                            hull() {
-                                translate([0, 0, -7.0]) cube([10.2, eps + 0.1, 0.2]);
-                                cube([10.2, 7.0 + eps, 0.2]);
-                            }
-                            cube([10.2, 7.0 + eps, 10.2]);
-                        }
-                        translate([2.0, 2.0 + eps, -0.1]) cube([6.2, 5.2, 6.2]);
-                    }
+                // Support-free FRONT PWR vertical C-channel mount (right of OLED, replaces RST pocket)
+                translate([56.0, wall - eps, 26.0])
+                    front_wall_c_channel(front_pwr_w, front_pwr_h);
 
                 // Front-bay PCB mounts (22+ mm clear of cradle even during drop-in)
                 translate([7.5, 10, floor_t])
@@ -338,7 +346,8 @@ module drybox_body() {
             translate([16.5, 37, floor_t - 0.5]) debossed_label("ESP32", size = 3.0);
             translate([48.8, 6.2, floor_t - 0.5]) debossed_label("HX711", size = 2.8);
             translate([box_w - 14.5, 31, floor_t - 0.5]) debossed_label("AHT20", size = 3.0);
-            translate([67.5, 6.2, floor_t - 0.5]) debossed_label("RST", size = 2.6);
+            translate([56.0 + front_pwr_w/2, wall - 0.5, 26.0 + front_pwr_h + 6.0])
+                rotate([90, 0, 180]) debossed_label("FRONT PWR", size = 3.2);
             translate([cx, 39.5, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
             translate([cx, 205.0, floor_t - 0.5]) debossed_label("PWR BUS", size = 3.2);
             translate([wall + 0.5, spool_center_y, spool_center_z + rfid_h/2 + 8.0])
@@ -668,12 +677,27 @@ else if (part == "base") scale_base();
 else if (part == "tray") silica_tray();
 else if (part == "clip") ptfe_collet_clip();
 else if (part == "pwr_test") {
-    // Quick 5-minute test fit coupon for the 1.12" x 0.33" PWR BUS perfboard mount
-    cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
-    translate([5, 5, 2.0])
-        pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
-    translate([(pwr_pcb_w + 10)/2, 2.2, 2.0])
-        embossed_label("PWR BUS", size = 2.2, height = 0.45);
+    // Quick 5-minute side-by-side test fit coupons for both perfboard mounts (rear PWR BUS + FRONT PWR)
+    union() {
+        cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
+        translate([5, 5, 2.0])
+            pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+        translate([(pwr_pcb_w + 10)/2, 2.2, 2.0 - 0.05])
+            embossed_label("PWR BUS", size = 2.2, height = 0.5);
+    }
+
+    fp_base_w = front_pwr_w + 8.0;
+    fp_slot_z = 10.0; // Leaves 0.62 mm above 2.0 mm base plate to verify 45-deg support-free bevel
+    translate([pwr_pcb_w + 16, 0, 0])
+        union() {
+            cube([fp_base_w, 16.0, 2.0]);
+            translate([0, 0, 2.0 - eps])
+                cube([fp_base_w, wall, fp_slot_z + front_pwr_h + 2.0 - (2.0 - eps)]);
+            translate([4.0, wall - eps, fp_slot_z])
+                front_wall_c_channel(front_pwr_w, front_pwr_h);
+            translate([fp_base_w / 2, 12.5, 2.0 - 0.05])
+                embossed_label("FRONT PWR", size = 2.2, height = 0.5);
+        }
 }
 else if (part == "assembled") {
     drybox_body();

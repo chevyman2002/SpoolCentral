@@ -5,6 +5,7 @@ import { computeCostPerGram, dispatchWebhookEvent } from './analytics.js';
 import { resolveActiveBatchForNode, recomputeBatchTotals } from './batches.js';
 import { upsertStorageLocation } from './inventory.js';
 import { compareVersions, getLatestKnownFirmwareVersion } from './updater.js';
+import { parseOpenPrintTag } from './openprinttag.js';
 import {
   resolveEffectiveTare,
   computeNetAndPercentage,
@@ -226,6 +227,7 @@ export function decorateNode(row) {
     manual_spool_id: row.manual_spool_id ?? null,
     tracking_mode: (row.current_nfc_uid && hasSpool) ? 'nfc' : ((row.manual_spool_id && hasSpool) ? 'manual' : 'none'),
     missing_tag: Boolean(row.missing_tag) && !hasSpool && !row.current_nfc_uid,
+    rfid_reader: row.rfid_reader ?? null,
     printer_label: effectivePrinterLabel,
     assigned_printer_id: effectivePrinterId,
     linked_printer_id: linked_slot_printer_id || null,
@@ -328,7 +330,7 @@ export function normalizeNfcUid(uid) {
   const trimmed = uid.trim();
   if (!trimmed || /^(none|null|n\/a|na|empty|0+)$/i.test(trimmed)) return null;
   const cleaned = trimmed.replace(/[^a-fA-F0-9]/g, '').toUpperCase();
-  // Standard ISO14443A UIDs are 4 bytes (8 hex chars) or 7 bytes (14 hex chars)
+  // Standard UIDs are 4 bytes (8 hex chars), 7 bytes (14 hex chars, ISO14443A), or 8 bytes (16 hex chars, ISO15693)
   return cleaned.length >= 8 ? cleaned : null;
 }
 
@@ -385,7 +387,7 @@ export function normalizeNodeFleetEntry(entry, index = 0, hubNodeId = null) {
     status: status || 'reading',
     role: normalizeNodeRole(entry.role, index === 0 ? 'hub' : 'node'),
     relayed_by: entry.relayed_by || entry.hub_node_id || entry.hub_id || (index > 0 ? hubNodeId : null),
-    firmware_version: entry.firmware_version || entry.fw || '8.7'
+    firmware_version: entry.firmware_version || entry.fw || '8.8'
   };
 }
 
@@ -509,9 +511,16 @@ async function autoProvisionSpoolFromTag(conn, cleanNfcUid, meta, grossWeight) {
   }
 
   const tareProfileId = matchedProfile?.id ?? null;
-  const tareWeight = matchedProfile
-    ? Number(matchedProfile.empty_weight_grams)
-    : (meta.brand.toLowerCase().includes('bambu') ? 250.00 : 200.00);
+  const explicitTagTare = (meta.empty_spool_tare_g != null && Number.isFinite(Number(meta.empty_spool_tare_g)) && Number(meta.empty_spool_tare_g) > 0)
+    ? +Number(meta.empty_spool_tare_g).toFixed(2)
+    : null;
+  const profileTare = matchedProfile ? Number(matchedProfile.empty_weight_grams) : null;
+  const tareWeight = explicitTagTare
+    ?? profileTare
+    ?? (meta.brand.toLowerCase().includes('bambu') ? 250.00 : 200.00);
+  const customEmptyTare = (explicitTagTare != null && (profileTare == null || Math.abs(explicitTagTare - profileTare) > 0.01))
+    ? explicitTagTare
+    : null;
 
   const startingNet = (grossWeight != null && grossWeight > 0)
     ? Math.max(0, +(grossWeight - tareWeight).toFixed(2))
@@ -530,10 +539,10 @@ async function autoProvisionSpoolFromTag(conn, cleanNfcUid, meta, grossWeight) {
            qr_code_id, nfc_uid, brand, material, color_name, color_hex,
            initial_weight_g, remaining_weight_g, tare_weight_g, empty_spool_tare_g,
            tare_profile_id, empty_tare_grams, status
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active')`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
         [
           qr, cleanNfcUid, meta.brand, meta.material, meta.color_name, meta.color_hex,
-          initialWeight, startingNet, tareWeight, tareWeight, tareProfileId
+          initialWeight, startingNet, tareWeight, tareWeight, tareProfileId, customEmptyTare
         ]
       );
       insertedId = ins.insertId;
@@ -604,6 +613,9 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     ip_address,
     tag_metadata,
     bambu_tag,
+    openprinttag_hex,
+    openprinttag,
+    rfid_reader,
     mac,
     mac_address,
     relayed_by,
@@ -653,6 +665,9 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     : null;
   const incomingIp = (typeof ip_address === 'string' && ip_address.trim())
     ? ip_address.trim().replace(/^::ffff:/, '').slice(0, 45)
+    : null;
+  const cleanRfidReader = (typeof rfid_reader === 'string' && rfid_reader.trim())
+    ? rfid_reader.trim().toUpperCase().slice(0, 16)
     : null;
 
   const conn = await connOrPool.getConnection();
@@ -750,7 +765,20 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
           autoActivatedSpool = true;
         }
       } else {
-        const parsedTagMeta = parseAutoProvisionMetadata(tag_metadata || bambu_tag);
+        let parsedTagMeta = parseAutoProvisionMetadata(tag_metadata || bambu_tag);
+        if (!parsedTagMeta && (openprinttag_hex || openprinttag)) {
+          const opt = parseOpenPrintTag(openprinttag_hex || openprinttag);
+          if (opt && opt.valid) {
+            parsedTagMeta = {
+              brand: (opt.brand || 'Prusament').slice(0, 100),
+              material: (opt.material || 'PLA').slice(0, 50),
+              color_name: (opt.color_name || (opt.color_hex ? inferColorNameFromHex(opt.color_hex) : 'Generic')).slice(0, 50),
+              color_hex: opt.color_hex || null,
+              nominal_weight_g: opt.initial_weight_g || 1000.00,
+              empty_spool_tare_g: opt.empty_spool_tare_g ?? null
+            };
+          }
+        }
         if (parsedTagMeta) {
           matchedSpool = await autoProvisionSpoolFromTag(conn, effectiveNfcUid, parsedTagMeta, grossWeight);
           autoProvisioned = true;
@@ -1003,11 +1031,11 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     await conn.query(
       `INSERT INTO pods (
          pod_id, bay_name, printer_label, ip_address, mac_address, role, master_pod_id, rssi,
-         current_nfc_uid, manual_spool_id, missing_tag, gross_weight_g, net_filament_g,
+         current_nfc_uid, manual_spool_id, missing_tag, rfid_reader, gross_weight_g, net_filament_g,
          humidity_pct, temp_c, status, firmware_version, cfg_seq, pending_swap_gross_g, last_spool_id,
          rh_exceeded_since, desiccant_alert, rh_24h_trend, consumption_started_at,
          candidate_gross_g, candidate_count, last_seen, last_seen_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
        ON DUPLICATE KEY UPDATE
          bay_name = IF(bay_name IS NULL OR bay_name = '' OR bay_name = CONCAT('Bay ', pod_id), IF(? IS NOT NULL AND ? <> '', ?, bay_name), bay_name),
          printer_label = COALESCE(printer_label, VALUES(printer_label)),
@@ -1019,6 +1047,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
          current_nfc_uid = VALUES(current_nfc_uid),
          manual_spool_id = VALUES(manual_spool_id),
          missing_tag = VALUES(missing_tag),
+         rfid_reader = COALESCE(VALUES(rfid_reader), rfid_reader),
          gross_weight_g = VALUES(gross_weight_g),
          net_filament_g = VALUES(net_filament_g),
          humidity_pct = VALUES(humidity_pct),
@@ -1049,6 +1078,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
         effectiveNfcUid,
         nextManualSpoolId,
         missingTag ? 1 : 0,
+        cleanRfidReader,
         grossWeight,
         storedNet,
         humidity,
