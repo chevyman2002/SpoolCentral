@@ -1,0 +1,47 @@
+name: SpoolCentral
+slug: spoolcentral
+version: "0.1.0"
+description: "Real-time 3D printer filament inventory & ESP32-C3 Smart Drybox Node hub with native Home Assistant MQTT Auto-Discovery."
+url: https://github.com/chevyman2002/SpoolCentral
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: application
+boot: auto
+init: false
+ingress: false
+panel_icon: mdi:printer-3d-nozzle
+webui: "http://[HOST]:[PORT:3000]"
+ports:
+  "3000/tcp": 3000
+ports_description:
+  "3000/tcp": "SpoolCentral Web UI, REST/Spoolman API & ESP32-C3 Node Telemetry/OTA"
+services:
+  - mqtt:want
+map:
+  - share:rw
+options:
+  low_spool_pct: 15
+  consumption_deadband_g: 2.0
+  node_offline_threshold_sec: 60
+  mqtt_auto_configure: true
+  mqtt_url: ""
+  mqtt_user: ""
+  mqtt_password: ""
+  mqtt_prefix: "spoolcentral"
+  ha_discovery_prefix: "homeassistant"
+  node_api_key: ""
+  spoolcentral_api_key: ""
+schema:
+  low_spool_pct: "int(1,95)"
+  consumption_deadband_g: "float(0.1,50.0)"
+  node_offline_threshold_sec: "int(10,3600)"
+  mqtt_auto_configure: "bool"
+  mqtt_url: "str?"
+  mqtt_user: "str?"
+  mqtt_password: "password?"
+  mqtt_prefix: "str"
+  ha_discovery_prefix: "str"
+  node_api_key: "password?"
+  spoolcentral_api_key: "password?"

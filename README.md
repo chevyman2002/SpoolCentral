@@ -2,7 +2,7 @@
 
 **Brand-agnostic 3D printer filament inventory & ESP32-C3 smart drybox ecosystem.**
 
-SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg load cell + NFC + temperature/humidity + OLED) with a self-hosted **Node.js + MariaDB** web application. Instead of relying on flaky printer APIs or slicer estimates, SpoolCentral tracks true physical filament weight, remaining meters, drybox humidity health, and real-world material COGS across any 3D printer or multi-toolchanger fleet (single extruder, MMU, AMS, or 8+ toolhead INDX rigs).
+SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg load cell + NFC + temperature/humidity + OLED) with a self-hosted **Node.js** web application (powered by **MariaDB** or embedded zero-DB **SQLite**). Instead of relying on flaky printer APIs or slicer estimates, SpoolCentral tracks true physical filament weight, remaining meters, drybox humidity health, moisture exposure, and real-world material COGS across any 3D printer or multi-toolchanger fleet (single extruder, MMU, AMS, or 8+ toolhead INDX rigs).
 
 ---
 
@@ -19,6 +19,10 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 - **Local LAN OTA Updates:** Hosts `firmware.bin` and `manifest.json` on `/ota` for cloud-free local firmware rollouts.
 
 ### Inventory, Fleet & Production Management
+- **2-Tap SpoolmanDB Catalog Auto-Fill:** Pre-populated with a curated offline starter library (60+ popular real-world filaments across 10 major brands) plus 1-click live **SpoolmanDB** sync to auto-fill brand, material, hex color, density, weight, and spool tare in two taps.
+- **Full Spoolman Drop-In Read + Write API:** Drop-in replacement for **Moonraker, Mainsail, Fluidd, OctoPrint, and OrcaSlicer** (`GET/POST/PATCH /api/v1/spool`, `PUT /api/v1/spool/:id/use`, `GET/POST /api/v1/filament`, `GET /api/v1/vendor`) featuring **Smart Scale Protection** — live drybox load cells remain authoritative so slicer estimates never overwrite or double-deduct physical scale weight, while shelved spools deduct cleanly in the database.
+- **Home Assistant Native MQTT Auto-Discovery & 1-Click Add-on:** Built-in zero-dependency MQTT 3.1.1 client publishes **7 auto-discovered entities per Smart Drybox Node** (Net Filament, Filament Remaining, Humidity, Temperature, Active Filament, Desiccant Alert, Low Filament Alert) plus a 1-click Home Assistant OS Add-on with automatic Mosquitto detection.
+- **Filament Moisture Exposure & Drying Log:** Tracks cumulative humid-hour exposure per spool, applies material-specific drying profiles (Nylon/PA, PVA, PC, TPU, PETG, ABS/ASA, PLA), displays moisture health badges (`DRY`, `EXPOSED`, `DRY RECOMMENDED`), and logs drying cycles.
 - **Brand-Agnostic Multi-Slot Printers & Smart Matchmaker:** Configure any printer with 1–16+ toolhead slots, link nodes directly to slots for zero-touch automation, 2-click swap slots, and run the RGB color-distance replacement matchmaker when a slot runs low.
 - **Tare Weight Library:** Pre-seeded empty spool tare profiles (including `140 g` 1 kg cardboard baselines for Inland, Overture, Elegoo, Polymaker, Generic Cardboard, plus Prusament `201 g` and Bambu Lab Reusable `250 g`) with 1-click live empty-spool calibration.
 - **Manual Production Batches (True COGS):** Start/End project or SKU runs per printer or globally across all nodes to capture true real-world grams consumed (including purges/waste) and material cost.
@@ -26,7 +30,7 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 - **Shelf & Storage Locations:** Assign partial shelved spools to named locations (e.g., `Rack A - Shelf 2`, `Dry Tote 1`) with scannable location QR codes and status/location filters.
 - **G-Code / BGCode Pre-Flight Validator ("Can I Print This?"):** Drag-and-drop PrusaSlicer or OrcaSlicer `.gcode` / `.bgcode` files to validate required per-tool filament weight and drybox humidity before starting a print.
 - **Desiccant Saturation & Node Offline Monitoring:** Alerts when humidity stays above threshold (`20%` default, `15%` auto-cap for hygroscopic materials like Nylon/TPU/PC/PVA) for >30 min, tracks 24 h RH% trend, and flags nodes offline after 60 s without telemetry.
-- **Analytics, Reorder Watchlist & Backups:** Consumption ledger, 30-day burn-rate reorder watchlist with estimated runway, CSV exports, thermal printable QR labels, outbound webhooks (Discord, Slack, Home Assistant, Generic JSON), Spoolman-compatible read API (`/api/v1/spool`, `/api/v1/filament`), Square POS weight-threshold sync, daily 7-day rotating request logs, and 1-click full JSON database backups.
+- **Analytics, Reorder Watchlist & Backups:** Consumption ledger, 30-day burn-rate reorder watchlist with estimated runway, CSV exports, thermal printable QR labels, outbound webhooks (Discord, Slack, Home Assistant, Generic JSON), Square POS weight-threshold sync, daily 7-day rotating request logs, and 1-click full JSON database backups.
 
 ---
 
@@ -50,43 +54,45 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 
 ## Quick Start (Self-Hosted Server)
 
-### Prerequisites
-- **Node.js 20+**
-- **MariaDB 10.6+** (or MySQL 8+)
+> **Full Setup & Operations Guide:** See **[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)** for complete instructions covering all 5 install paths (Docker Compose, Raspberry Pi / SQLite, Home Assistant Add-on, Local Node.js, and Windows 11 NSSM + DPAPI service), Moonraker/Mainsail/Fluidd/OrcaSlicer setup, backups, LAN OTA, and security hardening.
 
-### Installation
+### Option 1: 60-Second Docker Compose (Recommended — Full Stack + MariaDB 11)
+```bash
+git clone https://github.com/chevyman2002/SpoolCentral.git
+cd SpoolCentral
+docker compose up -d
+```
+Open `http://<server-ip>:3000`. Persistent volumes (`spoolcentral_mariadb`, `spoolcentral_data`, `spoolcentral_ota`, `spoolcentral_logs`) and automatic schema migrations are handled for you.
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/chevyman2002/SpoolCentral.git
-   cd SpoolCentral
-   ```
+### Option 2: Single-Container Docker (Raspberry Pi / SQLite Zero-DB)
+Runs in a single lightweight container (~45 MB RAM, zero external database container) using Node's built-in `node:sqlite`:
+```bash
+git clone https://github.com/chevyman2002/SpoolCentral.git
+cd SpoolCentral
+docker compose -f docker-compose.sqlite.yml up -d
+```
 
-2. **Create your environment file:**
-   ```bash
-   cp .env.example .env
-   ```
-   Edit `.env` with your MariaDB credentials (and optional Square POS tokens). On Windows, run `npm run secrets:encrypt` to DPAPI-encrypt `DB_PASSWORD` and API tokens in place and restrict `.env` file permissions.
+### Option 3: Home Assistant Add-on (1-Click Supervisor Install)
+1. In Home Assistant, go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
+2. Add `https://github.com/chevyman2002/SpoolCentral`, install **SpoolCentral**, and click **Start**.
+3. Mosquitto MQTT auto-discovery (7 entities per Smart Drybox Node) connects automatically; point your ESP32-C3 nodes to `http://<homeassistant-ip>:3000/api/nodes/telemetry`.
 
-3. **Create the database:**
-   ```sql
-   CREATE DATABASE IF NOT EXISTS spoolcentral_db CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
-   ```
-   *(All tables and additive schema migrations run automatically on startup via `src/migrate.js`.)*
-
-4. **Install dependencies, run tests, and start:**
-   ```bash
-   npm install
-   npm test
-   npm start
-   ```
-   Open `http://localhost:3000` (or `http://<your-lan-ip>:3000`) in your browser.
+### Option 4: Manual Local Node.js (Zero-DB SQLite or MariaDB)
+- **Prerequisites:** **Node.js 22.13+ / 24 LTS** (for embedded `node:sqlite`) or **Node.js 20+ + MariaDB 10.6+** (or MySQL 8+).
+- **Instant Zero-DB Startup (`SQLite`):**
+  ```bash
+  git clone https://github.com/chevyman2002/SpoolCentral.git
+  cd SpoolCentral
+  npm install
+  DB_CLIENT=sqlite npm start
+  ```
+- **MariaDB Setup:** Copy `.env.example` to `.env`, create `spoolcentral_db` (`CREATE DATABASE IF NOT EXISTS spoolcentral_db CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;`), optionally run `npm run secrets:encrypt` on Windows to DPAPI-encrypt credentials in place, then run `npm install && npm test && npm start`. *(All tables and additive schema migrations run automatically on startup via `src/migrate.js`.)*
 
 ---
 
 ## Flashing an ESP32-C3 Node
 
-> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.21.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
+> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.22.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
 
 1. Open `esp32-C3-SuperMini/SpoolCentral-Node.ino` in the **Arduino IDE** (ESP32 board package 3.x, board: `ESP32C3 Dev Module` with `USB CDC On Boot: Enabled` for Serial Monitor).
 2. Install required libraries: `Adafruit GFX`, `Adafruit SSD1306`, `Adafruit AHTX0`, `Adafruit PN532`, `HX711`, `ArduinoJson` (v7).
@@ -101,7 +107,9 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `3000` | Web server port |
-| `DB_HOST` | `127.0.0.1` | MariaDB host |
+| `DB_CLIENT` | `mariadb` | Database engine: `mariadb` (default) or `sqlite` (zero-DB embedded `node:sqlite`) |
+| `SQLITE_PATH` | `./data/spoolcentral.db` | SQLite database file path (used when `DB_CLIENT=sqlite`) |
+| `DB_HOST` | `127.0.0.1` | MariaDB host (used when `DB_CLIENT=mariadb`) |
 | `DB_PORT` | `3306` | MariaDB port |
 | `DB_USER` | `spoolcentral` | MariaDB user |
 | `DB_PASSWORD` | `""` | MariaDB password |
@@ -112,6 +120,13 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 | `OTA_DIR` | `./ota` | Local directory serving `/ota/firmware.bin` and `manifest.json` |
 | `LOG_DIR` | `./logs` | Daily rotating JSONL request log directory |
 | `LOG_RETENTION_DAYS` | `7` | Automatic log retention window (days) |
+| `MQTT_URL` | `""` | Optional MQTT broker URL (e.g., `mqtt://192.168.1.50:1883`) for Home Assistant discovery |
+| `MQTT_USER` | `""` | Optional MQTT broker username |
+| `MQTT_PASSWORD` | `""` | Optional MQTT broker password |
+| `MQTT_PREFIX` | `spoolcentral` | Base MQTT state topic prefix (`<prefix>/nodes/<id>/state`) |
+| `HA_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant MQTT discovery topic prefix |
+| `NODE_API_KEY` | `""` | Optional API key protecting `/api/nodes/telemetry` and `/api/nodes/heartbeat` |
+| `SPOOLCENTRAL_API_KEY` | `""` | Optional API key protecting mutating `/api/*`, `/api/backup/export`, and `/api/logs*` routes |
 | `SQUARE_ACCESS_TOKEN` | `""` | Optional Square POS API access token |
 | `SQUARE_LOCATION_ID` | `""` | Optional Square POS location ID |
 | `SQUARE_ENV` | `sandbox` | `sandbox` or `production` |
@@ -123,10 +138,14 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 
 ```text
 SpoolCentral/
-├── src/                         # Express REST API, telemetry engine, migrations, analytics, OTA
+├── Dockerfile                   # Multi-arch Node.js 24 LTS container image (amd64 / arm64)
+├── docker-compose.yml           # 60-second full stack (SpoolCentral + MariaDB 11 + named volumes)
+├── docker-compose.sqlite.yml    # Ultra-light single-container SQLite stack (~45 MB RAM / Raspberry Pi)
+├── homeassistant-addon/         # 1-click Home Assistant OS / Supervised Add-on manifest & config
+├── src/                         # Express REST API, telemetry engine, migrations, Spoolman API, MQTT, drying, OTA
 ├── public/                      # Single-page web dashboard UI
-├── test/                        # Node.js built-in test runner suite (43 automated tests)
-├── docs/                        # Hardware BOM (HARDWARE_BOM.md) & Wiring/Assembly Guide (WIRING_AND_ASSEMBLY.md)
+├── test/                        # Node.js built-in test runner suite (70+ automated tests)
+├── docs/                        # Deployment Guide (DEPLOYMENT.md), Hardware BOM & Wiring/Assembly Guide
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
 ├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.22.scad)

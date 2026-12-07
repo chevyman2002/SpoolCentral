@@ -604,6 +604,34 @@ export async function migrateDryingAndIntegrations() {
 }
 
 export async function migrate() {
+  // Zero-SQL-import bootstrapping: ensure baseline tables from setup/schema.sql exist on brand-new databases.
+  await pool.query(`CREATE TABLE IF NOT EXISTS spools (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    qr_code_id VARCHAR(100) NOT NULL UNIQUE,
+    nfc_uid VARCHAR(32) COLLATE utf8mb4_general_ci UNIQUE NULL,
+    brand VARCHAR(100) NOT NULL DEFAULT 'Overture',
+    material VARCHAR(50),
+    color_name VARCHAR(50),
+    color_hex VARCHAR(9) NULL,
+    type_id INT NULL,
+    initial_weight_g DECIMAL(7,2) NOT NULL DEFAULT 1000.00,
+    remaining_weight_g DECIMAL(7,2) NOT NULL DEFAULT 1000.00,
+    tare_weight_g DECIMAL(7,2) NOT NULL DEFAULT 210.00,
+    empty_spool_tare_g DECIMAL(7,2) NOT NULL DEFAULT 200.00,
+    tare_profile_id INT NULL,
+    empty_tare_grams DECIMAL(7,2) NULL,
+    purchase_cost DECIMAL(9,2) NOT NULL DEFAULT 0.00,
+    status VARCHAR(24) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'active',
+    low_weight_alert_g DECIMAL(7,2) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS square_mappings (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    weight_threshold_g DECIMAL(7,2) NULL,
+    spool_id INT NULL,
+    square_variation_id VARCHAR(255) NOT NULL,
+    quantity_produced INT NOT NULL DEFAULT 1
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
   await pool.query(`CREATE TABLE IF NOT EXISTS filament_types (
     id INT AUTO_INCREMENT PRIMARY KEY,
     qr_code_id VARCHAR(100) NOT NULL UNIQUE,
