@@ -412,6 +412,7 @@ router.get('/api/analytics/environment', wrap(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT r.pod_id, r.humidity_pct, r.temp_c, r.recorded_at
      FROM pod_env_readings r
+     INNER JOIN pods p ON p.pod_id = r.pod_id
      ${whereSql}
      ORDER BY r.pod_id ASC, r.recorded_at ASC`,
     params
@@ -504,9 +505,15 @@ router.get('/api/analytics/environment', wrap(async (req, res) => {
 
   res.json({
     timeframe: tf,
+    hours,
+    count: totalReadings,
     total_readings: totalReadings,
     nodes: nodeRows.map(n => ({ node_id: n.pod_id, bay_name: n.bay_name || n.pod_id, zone_name: n.zone_name || null })),
-    series
+    series,
+    summary: {
+      node_count: series.length,
+      total_readings: totalReadings
+    }
   });
 }));
 

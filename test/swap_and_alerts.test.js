@@ -201,7 +201,11 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
     } finally {
       _setSquareClient(origClient);
       if (mappingId) await pool.query('DELETE FROM square_mappings WHERE id = ?', [mappingId]);
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
       if (createdSpoolIds.length) {
         await pool.query(`DELETE FROM spools WHERE id IN (${createdSpoolIds.map(() => '?').join(',')})`, createdSpoolIds);
@@ -295,7 +299,11 @@ test('shelve_partial preserves outgoing weight, releases NFC, and unknown_uid re
       assert.equal(nodeInfo.suggested_defaults.brand, 'Polymaker');
       assert.equal(nodeInfo.suggested_defaults.empty_spool_tare_g, 215);
     } finally {
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
       if (createdSpoolIds.length) {
         await pool.query(`DELETE FROM spools WHERE id IN (${createdSpoolIds.map(() => '?').join(',')})`, createdSpoolIds);
@@ -359,6 +367,11 @@ test('PATCH /api/nodes/:nodeId/alert-threshold configures per-bay alert threshol
       });
       assert.equal(rBad.status, 400);
     } finally {
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM spools WHERE id = ?', [spoolId]);
     }

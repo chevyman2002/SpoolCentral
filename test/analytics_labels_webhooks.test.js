@@ -89,9 +89,11 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
 
   const cleanup = async () => {
     if (webhookId) await pool.query('DELETE FROM webhook_endpoints WHERE id = ?', [webhookId]);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id IN (?, ?) OR printer_id = ?', [pod1, pod2, printerId]);
     await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?) OR printer_id = ?', [pod1, pod2, printerId]);
     await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?)', [pod1, pod2]);
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?)', [pod1, pod2]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id IN (?, ?) OR master_pod_id IN (?, ?)', [pod1, pod2, pod1, pod2]);
     await pool.query('DELETE FROM printer_slots WHERE printer_id = ?', [printerId]);
     try { await pool.query('DELETE FROM active_printer_slots WHERE printer_id = ?', [printerId]); } catch { /* ignore */ }
     await pool.query('DELETE FROM printers WHERE id = ?', [printerId]);
@@ -262,6 +264,80 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
     const closed = new Promise(resolve => hookServer.close(resolve));
     hookServer.closeAllConnections();
     await closed;
+  }
+});
+
+test('GET /api/analytics/environment ignores orphaned pod_env_readings and DELETE /api/nodes/:id cleans up readings & commands', async () => {
+  const orphanNodeId = 'node-orphan-ghost-99';
+  const tempNodeId = 'node-del-cleanup-99';
+
+  const cleanup = async () => {
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?)', [orphanNodeId, tempNodeId]);
+    await pool.query(
+      'DELETE FROM pod_commands WHERE target_pod_id IN (?, ?) OR master_pod_id IN (?, ?)',
+      [orphanNodeId, tempNodeId, orphanNodeId, tempNodeId]
+    );
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?)', [orphanNodeId, tempNodeId]);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id IN (?, ?)', [orphanNodeId, tempNodeId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?)', [orphanNodeId, tempNodeId]);
+    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?)', [orphanNodeId, tempNodeId]);
+  };
+
+  await cleanup();
+  try {
+    await withServer(async baseUrl => {
+      // 1. Insert an orphaned pod_env_readings row with NO matching row in pods
+      await pool.query(
+        'INSERT INTO pod_env_readings (pod_id, humidity_pct, temp_c, recorded_at) VALUES (?, 33.3, 25.5, NOW())',
+        [orphanNodeId]
+      );
+
+      // Query environment analytics overall AND filtered to the orphan node
+      const allEnvRes = await fetch(`${baseUrl}/api/analytics/environment?timeframe=7d`);
+      assert.equal(allEnvRes.status, 200);
+      const allEnv = await allEnvRes.json();
+      assert.equal(allEnv.series.some(s => s.node_id === orphanNodeId), false, 'Orphaned readings must never appear on charts');
+
+      const filtEnvRes = await fetch(`${baseUrl}/api/analytics/environment?timeframe=7d&node_id=${encodeURIComponent(orphanNodeId)}`);
+      assert.equal(filtEnvRes.status, 200);
+      const filtEnv = await filtEnvRes.json();
+      assert.equal(filtEnv.count, 0);
+      assert.equal(filtEnv.total_readings, 0);
+      assert.deepEqual(filtEnv.series, []);
+      assert.equal(filtEnv.summary.total_readings, 0);
+
+      // 2. Create a node via telemetry (creating pods + pod_env_readings) + queue a command, then DELETE /api/nodes/:id
+      const tRes = await fetch(`${baseUrl}/api/nodes/telemetry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ node_id: tempNodeId, bay_name: 'Temp Cleanup Bay', humidity_pct: 19.5, temp_c: 23.0, status: 'idle' })
+      });
+      assert.equal(tRes.status, 200);
+      await pool.query(
+        "INSERT INTO pod_commands (master_pod_id, target_pod_id, command_type, payload_json, status) VALUES (?, ?, 'TARE', '{}', 'pending')",
+        [tempNodeId, tempNodeId]
+      );
+
+      const delRes = await fetch(`${baseUrl}/api/nodes/${encodeURIComponent(tempNodeId)}`, { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+      const delBody = await delRes.json();
+      assert.equal(delBody.ok, true);
+      assert.equal(delBody.deleted_node_id, tempNodeId);
+
+      // Verify zero ghost rows remain in pods, pod_env_readings, or pod_commands
+      const [remPods] = await pool.query('SELECT pod_id FROM pods WHERE pod_id = ?', [tempNodeId]);
+      const [remReadings] = await pool.query('SELECT id FROM pod_env_readings WHERE pod_id = ?', [tempNodeId]);
+      const [remCmds] = await pool.query('SELECT id FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [tempNodeId, tempNodeId]);
+      assert.equal(remPods.length, 0);
+      assert.equal(remReadings.length, 0);
+      assert.equal(remCmds.length, 0);
+
+      // Deleting an already-gone node returns 404
+      const del404 = await fetch(`${baseUrl}/api/nodes/${encodeURIComponent(tempNodeId)}`, { method: 'DELETE' });
+      assert.equal(del404.status, 404);
+    });
+  } finally {
+    await cleanup();
   }
 });
 

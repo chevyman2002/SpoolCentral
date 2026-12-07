@@ -70,34 +70,42 @@ test('Tare Library: baseline profiles seeded and CRUD works cleanly', async () =
     assert.ok(has('Generic', 'Plastic'));
 
     // Create custom profile
-    const createRes = await fetch(`${baseUrl}/api/tare-profiles`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        brand: 'TestBrandTare',
-        spool_material: 'Cardboard',
-        spool_size_grams: 1000,
-        empty_weight_grams: 148.5,
-        notes: 'Unit test profile'
-      })
-    });
-    assert.equal(createRes.status, 201);
-    const created = await createRes.json();
-    assert.equal(created.empty_weight_grams, 148.5);
-    assert.equal(created.label, 'TestBrandTare Cardboard (1000g)');
+    let createdId = null;
+    try {
+      const createRes = await fetch(`${baseUrl}/api/tare-profiles`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brand: 'TestBrandTare',
+          spool_material: 'Cardboard',
+          spool_size_grams: 1000,
+          empty_weight_grams: 148.5,
+          notes: 'Unit test profile'
+        })
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      createdId = created.id;
+      assert.equal(created.empty_weight_grams, 148.5);
+      assert.equal(created.label, 'TestBrandTare Cardboard (1000g)');
 
-    // Update profile
-    const patchRes = await fetch(`${baseUrl}/api/tare-profiles/${created.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ empty_weight_grams: 151.2 })
-    });
-    assert.equal(patchRes.status, 200);
-    assert.equal((await patchRes.json()).empty_weight_grams, 151.2);
+      // Update profile
+      const patchRes = await fetch(`${baseUrl}/api/tare-profiles/${created.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ empty_weight_grams: 151.2 })
+      });
+      assert.equal(patchRes.status, 200);
+      assert.equal((await patchRes.json()).empty_weight_grams, 151.2);
 
-    // Delete profile
-    const delRes = await fetch(`${baseUrl}/api/tare-profiles/${created.id}`, { method: 'DELETE' });
-    assert.equal(delRes.status, 200);
+      // Delete profile
+      const delRes = await fetch(`${baseUrl}/api/tare-profiles/${created.id}`, { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+      createdId = null;
+    } finally {
+      if (createdId) await pool.query('DELETE FROM spool_tare_profiles WHERE id = ?', [createdId]);
+      await pool.query("DELETE FROM spool_tare_profiles WHERE brand = 'TestBrandTare'");
+    }
   });
 });
 
@@ -192,7 +200,11 @@ test('Telemetry & GET /api/nodes calculate net_filament_grams & remaining_percen
       assert.equal(cal2.node.effective_tare_grams, 144.2);
       assert.equal(cal2.node.net_filament_grams, 0);
     } finally {
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [nodeId]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [nodeId]);
       await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [nodeId]);
+      await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [nodeId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [nodeId, nodeId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [nodeId]);
       if (spoolId) await pool.query('DELETE FROM spools WHERE id = ?', [spoolId]);
       if (customProfileId) await pool.query('DELETE FROM spool_tare_profiles WHERE id = ?', [customProfileId]);

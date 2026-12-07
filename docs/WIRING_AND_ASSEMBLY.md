@@ -1,10 +1,13 @@
 # SpoolCentral Smart Drybox Node — Wiring Diagrams & Assembly Guide
 
-**Enclosure CAD:** [`openscad/SpoolCentral-Node_v9.21.scad`](../openscad/SpoolCentral-Node_v9.21.scad)
+**Enclosure CAD:**
+- **Flagship Smart Drybox Node:** [`openscad/SpoolCentral-Node_v9.22.scad`](../openscad/SpoolCentral-Node_v9.22.scad)
+- **Universal Drop-In Scale Puck:** [`openscad/SpoolCentral-ScalePuck_v1.0.scad`](../openscad/SpoolCentral-ScalePuck_v1.0.scad) *(fits 4L cereal dryboxes, IKEA Samla, PolyDryer, and shelf racks)*
+**Solderless Carrier PCB:** [`hardware/carrier-pcb/README.md`](../hardware/carrier-pcb/README.md) (`SpoolCentral Carrier PCB v1.0` — `54 × 38 mm`, KiCad 8 schematic & JLCPCB BOM)
 **Node Firmware:** [`esp32-C3-SuperMini/SpoolCentral-Node.ino`](../esp32-C3-SuperMini/SpoolCentral-Node.ino) (`v8.8`)
 **Bill of Materials:** [`docs/HARDWARE_BOM.md`](HARDWARE_BOM.md)
 
-This guide walks you from bare parts to a calibrated, network-connected **SpoolCentral Smart Drybox Node** — including the complete ESP32-C3 SuperMini GPIO pinout, power and signal wiring diagrams, 3D printing parameters, mechanical assembly sequence, firmware flashing, captive portal onboarding, and 2-point load-cell calibration.
+This guide walks you from bare parts to a calibrated, network-connected **SpoolCentral Smart Drybox Node** or **Universal Drop-In Scale Puck** — covering both the **Solderless Carrier PCB v1.0** assembly path and the **DIY Dual-Perfboard** wiring path, complete ESP32-C3 SuperMini GPIO pinouts, 3D printing parameters, mechanical assembly, firmware flashing, captive portal onboarding, and 2-point load-cell calibration.
 
 ---
 
@@ -130,13 +133,32 @@ flowchart TD
 
 ---
 
-## 4. Step-by-Step 3D Printing (`SpoolCentral-Node_v9.21.scad`)
+## 3.5 Solderless Assembly Path: SpoolCentral Carrier PCB v1.0 (`hardware/carrier-pcb/`)
 
-The entire enclosure (`openscad/SpoolCentral-Node_v9.21.scad`) is **100% support-free** and engineered to fit standard 250 × 210 mm and 256 × 256 mm beds (`LID` outer dimensions = `99.3 × 248.3 mm <= 249 mm`).
+If you ordered the **SpoolCentral Carrier PCB v1.0** ([`hardware/carrier-pcb/README.md`](../hardware/carrier-pcb/README.md) | [`bom_jlcpcb.csv`](../hardware/carrier-pcb/bom_jlcpcb.csv) | [`SpoolCentral-Carrier-v1.0.kicad_sch`](../hardware/carrier-pcb/SpoolCentral-Carrier-v1.0.kicad_sch)), **skip all perfboard soldering** (`PWR BUS` & `FRONT PWR`) and plug every module directly into its keyed `JST-XH 2.54 mm` header:
 
-### 4.1 OpenSCAD Parameters
+| Carrier Header | Pins | Plugs Directly Into | Pinout / Firmware Signals (`v8.8`) |
+|---|---|---|---|
+| **`U1A` / `U1B`** | 2 × 8-Pin Female Socket | **ESP32-C3 SuperMini** | Tool-free drop-in socket (align `5V / GND / 3V3` with `U1B` silkscreen) |
+| **`J1` / `J2`** | 2-Pin `JST-XH` | **5V PWR IN** / **PWR OUT** | `1: +5V`, `2: GND` (`>= 4 A` bus with onboard `D1` `SMBJ5.0A` TVS + `C1` `470 µF / 16V` + `C2` `100 nF`) |
+| **`J3`** | 4-Pin `JST-XH` | **HX711 Load Cell Amp** | `1: +3.3V`, `2: GND`, `3: DOUT (GPIO 4)`, `4: SCK (GPIO 5)` |
+| **`J4`** | 4-Pin `JST-XH` | **SSD1306 0.96" OLED** | `1: +3.3V`, `2: GND`, `3: SDA (GPIO 6)`, `4: SCL (GPIO 7)` |
+| **`J5`** | 4-Pin `JST-XH` | **AHT20 Temp / Humidity** | `1: +3.3V`, `2: GND`, `3: SDA (GPIO 6)`, `4: SCL (GPIO 7)` *(optional `R1/R2` `4.7 kΩ` I2C pull-ups on PCB)* |
+| **`J6`** | 9-Pin `JST-XH` | **PN5180 SPI RFID** *(Opt A)* | `1: +5V`, `2: +3.3V`, `3: GND`, `4: BUSY (GPIO 0)`, `5: RST (GPIO 1)`, `6: NSS (GPIO 2)`, `7: MOSI (GPIO 3)`, `8: MISO (GPIO 20)`, `9: SCK (GPIO 21)` |
+| **`J7`** | 4-Pin `JST-XH` | **PN532 I2C NFC** *(Opt B)* | `1: +3.3V`, `2: GND`, `3: SDA (GPIO 6)`, `4: SCL (GPIO 7)` *(mutually exclusive with `J6`; auto-detected at boot)* |
+| **`J8`** | 2-Pin `JST-XH` | **External Tare / Setup Button** | `1: GPIO 10 (INPUT_PULLUP)`, `2: GND` |
 
-Open `openscad/SpoolCentral-Node_v9.21.scad` in OpenSCAD (Customizer or top of file):
+Mount the `54 × 38 mm` PCB onto the `4 × M2.5` standoffs (`48 × 32 mm` pitch) inside either the Flagship Drybox Node `v9.22` or the Universal Drop-In Scale Puck `v1.0` using 4× `M2.5 × 5–6 mm` screws.
+
+---
+
+## 4. Step-by-Step 3D Printing (`SpoolCentral-Node_v9.22.scad` & `SpoolCentral-ScalePuck_v1.0.scad`)
+
+Both enclosures are **100% support-free** and print cleanly in **PLA** or **PETG** at `0.20 mm` layer height (`3` perimeters, `15–20%` gyroid/grid infill). The Flagship Drybox (`openscad/SpoolCentral-Node_v9.22.scad`) fits standard 250 × 210 mm and 256 × 256 mm beds (`LID` outer dimensions = `99.3 × 248.3 mm <= 249 mm`).
+
+### 4.1 Flagship Drybox OpenSCAD Parameters (`SpoolCentral-Node_v9.22.scad`)
+
+Open `openscad/SpoolCentral-Node_v9.22.scad` in OpenSCAD (Customizer or top of file):
 
 1. **Choose your RFID reader pocket:**
    - `rfid_type = "pn5180";` *(Recommended — `40.0 × 38.0 mm` PCB, supports Prusa OpenPrintTag + NTAG215 + Bambu)*
@@ -158,6 +180,15 @@ Open `openscad/SpoolCentral-Node_v9.21.scad` in OpenSCAD (Customizer or top of f
 | **Infill** | **`15–20%` Gyroid or Grid** | Higher infill (`25–30%`) optional on `BASE - PLA` and `CRADLE - PLA` for maximum stiffness. |
 | **Supports** | **NONE (Off)** | All C-channels, wire channels, button bevels, and dovetails are designed with 45° self-supporting geometry. |
 | **Brim** | Optional (`3–5 mm` outer brim on `BODY` if prone to corner lifting) | Keep inner slots clean of brim residue. |
+
+### 4.3 Universal Drop-In Scale Puck (`openscad/SpoolCentral-ScalePuck_v1.0.scad`)
+
+To retrofit existing **4L cereal dryboxes**, **IKEA Samla 22L/45L bins**, **Polymaker PolyDryer boxes**, or **open filament shelf racks** without printing a full 500 g drybox:
+
+1. Open `openscad/SpoolCentral-ScalePuck_v1.0.scad` in OpenSCAD and export the support-free puck parts (`~90–140 g` PLA/PETG, `0.20 mm` layers, `3` perimeters, `20%` gyroid infill).
+2. Bolt the 5 kg straight-bar load cell between the puck's base and top roller/platen assembly using **4× M4 × 10 mm countersunk screws** (weight arrow pointing **downward** on the moving top end, keeping a clean air gap around the perimeter so nothing rubs).
+3. Mount the **SpoolCentral Carrier PCB v1.0** (`54 × 38 mm`) onto the puck's `4 × M2.5` (`48 × 32 mm` pitch) bosses, drop in the **ESP32-C3 SuperMini**, and plug in `J1` (`5V` power), `J3` (HX711), `J5` (AHT20), plus optional `J4` (OLED) and `J6` (PN5180) or `J7` (PN532).
+4. Route the `5V` power lead cleanly out through your container's grommet or cord notch (or daisy-chain multiple pucks inside a multi-spool IKEA Samla tub via `J1`/`J2`), then proceed directly to **Section 6 (Firmware Flashing)** and **Section 8 (2-Point Scale Calibration)**.
 
 ---
 

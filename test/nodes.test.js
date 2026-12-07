@@ -69,6 +69,10 @@ test('processNodeTelemetry handles node with no NFC tag (empty bay)', async () =
     assert.equal(Number(pod.temp_c), 23.5);
     assert.equal(pod.status, 'idle');
   } finally {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', ['pod-test-empty']);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', ['pod-test-empty']);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', ['pod-test-empty']);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', ['pod-test-empty', 'pod-test-empty']);
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', ['pod-test-empty']);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', ['pod-test-empty']);
   }
@@ -93,6 +97,10 @@ test('processNodeTelemetry flags unknown NFC tag with unknown_uid: true', async 
     assert.equal(pod.current_nfc_uid, unknownUid);
     assert.equal(Number(pod.gross_weight_g), 950.0);
   } finally {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', ['pod-test-unknown']);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', ['pod-test-unknown']);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', ['pod-test-unknown']);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', ['pod-test-unknown', 'pod-test-unknown']);
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', ['pod-test-unknown']);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', ['pod-test-unknown']);
   }
@@ -177,7 +185,11 @@ test('processNodeTelemetry settled telemetry: calculates net, enforces 2.0g dead
     assert.equal(events[0].pod_id, 'pod-test-active');
 
   } finally {
-    await pool.query('DELETE FROM spool_usage_events WHERE spool_id = ?', [spoolId]);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ? OR spool_id = ?', ['pod-test-active', spoolId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ? OR spool_id = ?', ['pod-test-active', spoolId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ? OR spool_id = ?', ['pod-test-active', spoolId]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', ['pod-test-active', 'pod-test-active']);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', ['pod-test-active']);
     await pool.query('DELETE FROM spools WHERE id = ?', [spoolId]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', ['pod-test-active']);
   }

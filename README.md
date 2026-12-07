@@ -36,17 +36,22 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 
 ## Hardware Reference (ESP32-C3 SuperMini Node)
 
-> **Build Documentation:** See the complete **[Hardware Bill of Materials (`docs/HARDWARE_BOM.md`)](docs/HARDWARE_BOM.md)** (parts list, 5V daisy-chain PSU sizing, and DIY/kit cost breakdown) and the **[Wiring Diagrams & Assembly Guide (`docs/WIRING_AND_ASSEMBLY.md`)](docs/WIRING_AND_ASSEMBLY.md)** (Mermaid power/signal schematics, print settings, and calibration walkthrough).
+> **Build Documentation:** See the complete **[Hardware Bill of Materials (`docs/HARDWARE_BOM.md`)](docs/HARDWARE_BOM.md)** (parts list, 5V daisy-chain PSU sizing, and DIY/kit cost breakdown), the **[Wiring Diagrams & Assembly Guide (`docs/WIRING_AND_ASSEMBLY.md`)](docs/WIRING_AND_ASSEMBLY.md)** (Mermaid schematics, print settings, and calibration walkthrough), and the **[Solderless Carrier PCB v1.0 Package (`hardware/carrier-pcb/README.md`)](hardware/carrier-pcb/README.md)**.
 
-| Peripheral | Interface | Default ESP32-C3 Pins (`SpoolCentral-Node.ino` v8.8) |
-|---|---|---|
-| SSD1306 128×64 OLED (`0x3C`) | I2C | `SDA = GPIO 6`, `SCL = GPIO 7` |
-| AHT20 Temp / Humidity Sensor (`0x38`) | I2C | Shared `GPIO 6 / 7` |
-| **PN5180 RFID Reader** *(Recommended)* | SPI | `BUSY = GPIO 0`, `RST = GPIO 1`, `NSS = GPIO 2`, `MOSI = GPIO 3`, `MISO = GPIO 20`, `SCK = GPIO 21` *(requires both `5V` RF + `3.3V` logic)* |
-| **PN532 NFC Reader** *(Budget DIY)* | I2C | Shared `GPIO 6 / 7` *(DIP switches: `SEL0 = ON`, `SEL1 = OFF`)* |
-| HX711 + 5 kg Load Cell | 2-Wire | `DOUT = GPIO 4`, `SCK = GPIO 5` |
-| Tare / Reset Button | Digital (`INPUT_PULLUP`) | `GPIO 10` (short press = tare, 5 s hold = Setup AP) |
-| Status LED | Digital | `GPIO 8` |
+### Modular Hardware Ecosystem
+- **Flagship Smart Drybox Node (`openscad/SpoolCentral-Node_v9.22.scad`):** 100% support-free airtight filament drybox (`<= 249 mm` print bed) with integrated 4-roller load-cell cradle, removable desiccant cartridge, PC4-M10 Bowden coupler, and parametric side-wall PN5180 / PN532 RFID pocket.
+- **Universal Drop-In Scale Puck (`openscad/SpoolCentral-ScalePuck_v1.0.scad`):** Ultra-compact drop-in load-cell & telemetry base (`~90–140 g` filament) that retrofits **4L cereal dryboxes**, **IKEA Samla tubs**, **Polymaker PolyDryer boxes**, and **open filament shelf racks** using the exact same ESP32-C3 firmware and calibration wizard.
+- **SpoolCentral Carrier PCB v1.0 (`hardware/carrier-pcb/`):** Solderless `54 × 38 mm` 2-layer JLCPCB-ready carrier board (`4 × M2.5` @ `48 × 32 mm` pitch — drops into both the Flagship Drybox and Scale Puck!). Includes KiCad 8 schematic (`SpoolCentral-Carrier-v1.0.kicad_sch`), JLCPCB SMT BOM (`bom_jlcpcb.csv`), `SMBJ5.0A` TVS + `470 µF / 16V` bulk filtering, `>= 4 A` 5V daisy-chain bus, dual 8-pin ESP32-C3 SuperMini sockets, and keyed `JST-XH` headers (`J1`–`J8`) for zero-soldering kit assembly (`~$2.80–$3.50/board` in qty 50).
+
+| Peripheral | Interface | Carrier PCB Header | Default ESP32-C3 Pins (`SpoolCentral-Node.ino` v8.8) |
+|---|---|---|---|
+| SSD1306 128×64 OLED (`0x3C`) | I2C | `J4` (4-pin JST-XH) | `SDA = GPIO 6`, `SCL = GPIO 7` |
+| AHT20 Temp / Humidity Sensor (`0x38`) | I2C | `J5` (4-pin JST-XH) | Shared `GPIO 6 / 7` |
+| **PN5180 RFID Reader** *(Recommended)* | SPI | `J6` (9-pin JST-XH) | `BUSY = GPIO 0`, `RST = GPIO 1`, `NSS = GPIO 2`, `MOSI = GPIO 3`, `MISO = GPIO 20`, `SCK = GPIO 21` *(requires both `5V` RF + `3.3V` logic)* |
+| **PN532 NFC Reader** *(Budget DIY)* | I2C | `J7` (4-pin JST-XH) | Shared `GPIO 6 / 7` *(DIP switches: `SEL0 = ON`, `SEL1 = OFF`)* |
+| HX711 + 5 kg Load Cell | 2-Wire | `J3` (4-pin JST-XH) | `DOUT = GPIO 4`, `SCK = GPIO 5` |
+| Tare / Reset Button | Digital (`INPUT_PULLUP`) | `J8` (2-pin JST-XH) | `GPIO 10` (short press = tare, 5 s hold = Setup AP) |
+| Status LED | Digital | Onboard (`U1`) | `GPIO 8` |
 
 > **Automatic RFID Detection & Prusa OpenPrintTag Support:** `SpoolCentral-Node.ino` v8.8 automatically probes and detects either a **PN5180 (SPI)** or **PN532 (I2C)** at boot with no firmware edits. Both readers support **NTAG213/215/216**, **OpenSpool**, and **Bambu Lab MIFARE Classic 1K** (ISO14443A), while the **PN5180** adds full **Prusa OpenPrintTag (ISO15693 / NFC-V)** support.
 
@@ -148,7 +153,8 @@ SpoolCentral/
 ├── docs/                        # Deployment Guide (DEPLOYMENT.md), Hardware BOM & Wiring/Assembly Guide
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
-├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.22.scad)
+├── hardware/carrier-pcb/        # Solderless JLCPCB Carrier PCB v1.0 (KiCad 8 schematic, bom_jlcpcb.csv, README)
+├── openscad/                    # Parametric CAD: Flagship Drybox (SpoolCentral-Node_v9.22.scad) & Scale Puck (SpoolCentral-ScalePuck_v1.0.scad)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```

@@ -89,6 +89,10 @@ test('Daily log rotation, raw payload capture, malformed JSON logging, and 7-day
       assert.equal(todayData.entries[0].status, 200);
       assert.equal(todayData.entries[0].raw_body, rawPayload);
     } finally {
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [testNodeName]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [testNodeName]);
+      await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [testNodeName]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [testNodeName, testNodeName]);
       await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [testNodeName]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeName]);
       const closed = new Promise(resolve => server.close(resolve));

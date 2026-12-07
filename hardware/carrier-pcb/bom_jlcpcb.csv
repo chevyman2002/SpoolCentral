@@ -1,0 +1,9 @@
+Comment,Designator,Footprint,LCSC Part #,Assembly
+"100nF 50V X7R 10%","C2,C3",C_0603_1608Metric,C14663,"SMT (JLCPCB Basic)"
+"4.7k 1% 1/10W (Optional I2C Pull-Up)","R1,R2",R_0603_1608Metric,C23162,"SMT (JLCPCB Basic)"
+"SMBJ5.0A 5V 600W TVS Diode",D1,D_SMB_DO-214AA,C77990,"SMT (JLCPCB Extended)"
+"470uF 16V Electrolytic Bulk Cap",C1,CP_Elec_8x10.5,C72507,"SMT (JLCPCB Extended)"
+"JST-XH 2-Pin 2.54mm Shrouded Header (PWR IN/OUT, BTN)","J1,J2,J8",JST_XH_B2B-XH-A_1x02_P2.50mm_Vertical,C157996,"THT (JLCPCB THT or Hand-Solder)"
+"JST-XH 4-Pin 2.54mm Shrouded Header (HX711, OLED, AHT20, PN532)","J3,J4,J5,J7",JST_XH_B4B-XH-A_1x04_P2.50mm_Vertical,C158000,"THT (JLCPCB THT or Hand-Solder)"
+"JST-XH 9-Pin 2.54mm Shrouded Header (PN5180 SPI RFID)",J6,JST_XH_B9B-XH-A_1x09_P2.50mm_Vertical,C158005,"THT (JLCPCB THT or Hand-Solder)"
+"1x8-Pin 2.54mm Female Header Socket (ESP32-C3 SuperMini)","U1A,U1B",PinSocket_1x08_P2.54mm_Vertical,C42416,"THT (JLCPCB THT or Hand-Solder)"

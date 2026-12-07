@@ -169,7 +169,11 @@ test('Nodes Config: GET & POST /api/nodes/config updates target_tag_url and incr
         [initialConfig.target_tag_url ?? null, initialConfig.grams_per_deg_c ?? 0]
       );
       await pool.query('UPDATE pods SET grams_per_deg_c = ?', [initialConfig.grams_per_deg_c ?? 0]);
-      await pool.query('DELETE FROM spool_usage_events WHERE spool_id IN (SELECT id FROM spools WHERE nfc_uid = ?)', [testUid]);
+      await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [testNodeId]);
+      await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [testNodeId]);
+      await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ? OR spool_id IN (SELECT id FROM spools WHERE nfc_uid = ?)', [testNodeId, testUid]);
+      await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [testNodeId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [testNodeId, testNodeId]);
       await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [testUid]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeId]);
     }

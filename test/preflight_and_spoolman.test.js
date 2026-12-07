@@ -116,6 +116,13 @@ test('POST /api/preflight-check validates toolheads against live node weight and
   const uidShort = '04FA0000000003';
 
   const cleanup = async () => {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
+    await pool.query(
+      'DELETE FROM pod_commands WHERE target_pod_id IN (?, ?, ?) OR master_pod_id IN (?, ?, ?)',
+      [nodeOk, nodeWet, nodeShort, nodeOk, nodeWet, nodeShort]
+    );
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
     await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
     await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?, ?)', [uidOk, uidWet, uidShort]);
@@ -227,6 +234,11 @@ test('Spoolman-compatible read endpoints (/api/v1/spool, /api/v1/filament) expos
   let spoolId = null;
 
   const cleanup = async () => {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
     await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [nfcUid]);
   };

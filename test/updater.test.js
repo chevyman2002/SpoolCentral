@@ -206,7 +206,12 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
       'UPDATE pod_config SET auto_update_web = ?, auto_update_pods = ?, update_check_minutes = ?, cfg_seq = ?, last_applied_update_json = ? WHERE id = 1',
       [origCfg?.auto_update_web ?? 0, origCfg?.auto_update_pods ?? 0, origCfg?.update_check_minutes ?? 30, origCfg?.cfg_seq ?? 1, origCfg?.last_applied_update_json ?? null]
     );
-    await pool.query('UPDATE pods SET pending_ota_version = NULL WHERE pending_ota_version = ?', ['9.9']);
+    await pool.query('UPDATE pods SET pending_ota_version = NULL WHERE pending_ota_version IN (?, ?)', ['9.9', '9.8']);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [testPod]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [testPod]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [testPod]);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [testPod]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [testPod, testPod]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPod]);
     fs.rmSync(tmpOta, { recursive: true, force: true });
   }

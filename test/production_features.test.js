@@ -235,7 +235,9 @@ test('End-to-end smoke test: active batch COGS tracking, NFC swap, bulk stock sp
       await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
       await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
+      await pool.query('DELETE FROM printer_slots WHERE printer_id = ?', [printerId]);
       if (batchId) await pool.query('DELETE FROM production_batches WHERE id = ?', [batchId]);
       if (packId) await pool.query('DELETE FROM bulk_stock WHERE id = ?', [packId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
