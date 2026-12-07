@@ -1,5 +1,8 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.21 - ALL-PLA, MANIFOLD)
-// Built on v9.20 rounded manifold chassis + center-straddle roller cradle + front HX711 + rear PWR BUS + parametric RFID
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.22 - ALL-PLA, MANIFOLD)
+// Built on v9.21 rounded manifold chassis + center-straddle cradle + FRONT PWR mount
+// v9.22 branding updates:
+//   - Added recessed (0.5 mm debossed) "SpoolCentral" front nameplate + subtle accent rule (replaces front "BODY - PLA")
+//   - Moved "BODY - PLA" discreetly to exterior underside; added flush recessed "SpoolCentral" emblem on lid exterior top + front HX711 + rear PWR BUS + parametric RFID
 // v9.21 electronics updates:
 //   - Removed front-wall RST button pocket and "RST" floor debossed label
 //   - Added front-wall FRONT PWR vertical C-channel perfboard mount (parametric front_pwr_w x front_pwr_h) right of OLED
@@ -352,11 +355,21 @@ module drybox_body() {
             translate([cx, 205.0, floor_t - 0.5]) debossed_label("PWR BUS", size = 3.2);
             translate([wall + 0.5, spool_center_y, spool_center_z + rfid_h/2 + 8.0])
                 rotate([90, 0, 90]) debossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4);
-        }
 
-        translate([cx, 0.05, 202])
-            rotate([90, 0, 0])
-                embossed_label("BODY - PLA", size = 4.6, height = 0.5);
+            // Tasteful recessed "SpoolCentral" front nameplate + thin accent rule below lid lip
+            translate([cx, 0.5, 199.0])
+                rotate([90, 0, 0])
+                    linear_extrude(height = 0.6)
+                        text("SpoolCentral", size = 6.2, font = "Liberation Sans:style=Bold", halign = "center", valign = "center");
+            translate([cx - 28.0, -0.1, 192.0])
+                cube([56.0, 0.6, 0.9]);
+
+            // Discreet part identifier moved to underside
+            translate([cx, 22.0, -0.1])
+                mirror([0, 1, 0])
+                    linear_extrude(height = 0.5)
+                        text("BODY - PLA", size = 3.6, halign = "center", valign = "center");
+        }
     }
 }
 
@@ -465,6 +478,14 @@ module drybox_lid() {
 
             translate([lid_w/2, lid_l/2 - 7.0, lid_top_t + plug_h - 0.5])
                 debossed_label("3MM FOAM GASKET RIM", size = 4.0);
+
+            // Subtle flush-debossed "SpoolCentral" brand mark on lid exterior top (Z = 0 build-plate face)
+            translate([lid_w/2, lid_l/2 + 3.0, -0.1])
+                mirror([0, 1, 0])
+                    linear_extrude(height = 0.5)
+                        text("SpoolCentral", size = 7.4, font = "Liberation Sans:style=Bold", halign = "center", valign = "center");
+            translate([lid_w/2 - 33.0, lid_l/2 + 10.5, -0.1])
+                cube([66.0, 0.9, 0.5]);
         }
         translate([lid_w/2, lid_l/2 + 8.0, lid_top_t + plug_h - 0.05])
             embossed_label("LID - PLA", size = 5.4, height = 0.5);

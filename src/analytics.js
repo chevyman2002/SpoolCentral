@@ -381,6 +381,136 @@ router.get('/api/analytics/consumption', wrap(async (req, res) => {
 }));
 
 // ============================================================================
+// Routes: Environmental Trends (Drybox Temperature & Humidity History)
+// ============================================================================
+router.get('/api/analytics/environment', wrap(async (req, res) => {
+  const tf = String(req.query.timeframe || '7d').toLowerCase();
+  const hoursMap = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30, '90d': 24 * 90, '365d': 24 * 365 };
+  const hours = hoursMap[tf] || null;
+  const nodeFilter = req.query.node_id ? String(req.query.node_id).trim() : null;
+  const maxPoints = Math.max(20, Math.min(240, Number(req.query.max_points || 120) || 120));
+
+  const [nodeRows] = await pool.query(
+    `SELECT pod_id, bay_name, zone_name, humidity_pct, temp_c, max_rh_threshold, desiccant_alert, rh_24h_trend
+     FROM pods
+     ORDER BY bay_name, pod_id`
+  );
+  const nodeMap = new Map(nodeRows.map(n => [n.pod_id, n]));
+
+  const where = [];
+  const params = [];
+  if (hours) {
+    where.push('r.recorded_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)');
+    params.push(hours);
+  }
+  if (nodeFilter && nodeFilter !== 'all') {
+    where.push('r.pod_id = ?');
+    params.push(nodeFilter);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+  const [rows] = await pool.query(
+    `SELECT r.pod_id, r.humidity_pct, r.temp_c, r.recorded_at
+     FROM pod_env_readings r
+     ${whereSql}
+     ORDER BY r.pod_id ASC, r.recorded_at ASC`,
+    params
+  );
+
+  const grouped = new Map();
+  for (const r of rows) {
+    if (!grouped.has(r.pod_id)) grouped.set(r.pod_id, []);
+    grouped.get(r.pod_id).push(r);
+  }
+
+  const series = [];
+  let totalReadings = 0;
+
+  for (const [nodeId, list] of grouped.entries()) {
+    const meta = nodeMap.get(nodeId) || {};
+    const maxRhThresh = Number(meta.max_rh_threshold ?? 20);
+    let rhSum = 0, rhMin = Infinity, rhMax = -Infinity, rhCnt = 0, aboveCnt = 0;
+    let tSum = 0, tMin = Infinity, tMax = -Infinity, tCnt = 0;
+
+    for (const r of list) {
+      if (r.humidity_pct != null) {
+        const h = Number(r.humidity_pct);
+        if (Number.isFinite(h)) {
+          rhSum += h; rhCnt++;
+          if (h < rhMin) rhMin = h;
+          if (h > rhMax) rhMax = h;
+          if (h > maxRhThresh) aboveCnt++;
+        }
+      }
+      if (r.temp_c != null) {
+        const t = Number(r.temp_c);
+        if (Number.isFinite(t)) {
+          tSum += t; tCnt++;
+          if (t < tMin) tMin = t;
+          if (t > tMax) tMax = t;
+        }
+      }
+    }
+    totalReadings += list.length;
+
+    // Evenly bucket/downsample readings to keep SVG charts crisp & fast
+    let points = [];
+    if (list.length <= maxPoints) {
+      points = list.map(r => ({
+        ts: r.recorded_at instanceof Date ? r.recorded_at.toISOString() : String(r.recorded_at),
+        humidity_pct: r.humidity_pct != null ? +Number(r.humidity_pct).toFixed(1) : null,
+        temp_c: r.temp_c != null ? +Number(r.temp_c).toFixed(1) : null
+      }));
+    } else {
+      const bucketSize = list.length / maxPoints;
+      for (let i = 0; i < maxPoints; i++) {
+        const start = Math.floor(i * bucketSize);
+        const end = Math.min(list.length, Math.max(start + 1, Math.floor((i + 1) * bucketSize)));
+        let bh = 0, bhc = 0, bt = 0, btc = 0;
+        for (let j = start; j < end; j++) {
+          if (list[j].humidity_pct != null) { bh += Number(list[j].humidity_pct); bhc++; }
+          if (list[j].temp_c != null) { bt += Number(list[j].temp_c); btc++; }
+        }
+        const mid = list[Math.floor((start + end - 1) / 2)];
+        points.push({
+          ts: mid.recorded_at instanceof Date ? mid.recorded_at.toISOString() : String(mid.recorded_at),
+          humidity_pct: bhc ? +(bh / bhc).toFixed(1) : null,
+          temp_c: btc ? +(bt / btc).toFixed(1) : null
+        });
+      }
+    }
+
+    const last = list[list.length - 1];
+    series.push({
+      node_id: nodeId,
+      bay_name: meta.bay_name || nodeId,
+      zone_name: meta.zone_name || null,
+      max_rh_threshold: +maxRhThresh.toFixed(1),
+      desiccant_alert: Boolean(meta.desiccant_alert),
+      rh_24h_trend: meta.rh_24h_trend != null ? +Number(meta.rh_24h_trend).toFixed(2) : null,
+      reading_count: list.length,
+      current_rh: meta.humidity_pct != null ? +Number(meta.humidity_pct).toFixed(1) : (last?.humidity_pct != null ? +Number(last.humidity_pct).toFixed(1) : null),
+      avg_rh: rhCnt ? +(rhSum / rhCnt).toFixed(1) : null,
+      min_rh: rhCnt ? +rhMin.toFixed(1) : null,
+      max_rh: rhCnt ? +rhMax.toFixed(1) : null,
+      pct_time_above_threshold: rhCnt ? +((aboveCnt / rhCnt) * 100).toFixed(1) : 0,
+      current_temp_c: meta.temp_c != null ? +Number(meta.temp_c).toFixed(1) : (last?.temp_c != null ? +Number(last.temp_c).toFixed(1) : null),
+      avg_temp_c: tCnt ? +(tSum / tCnt).toFixed(1) : null,
+      min_temp_c: tCnt ? +tMin.toFixed(1) : null,
+      max_temp_c: tCnt ? +tMax.toFixed(1) : null,
+      points
+    });
+  }
+
+  res.json({
+    timeframe: tf,
+    total_readings: totalReadings,
+    nodes: nodeRows.map(n => ({ node_id: n.pod_id, bay_name: n.bay_name || n.pod_id, zone_name: n.zone_name || null })),
+    series
+  });
+}));
+
+// ============================================================================
 // Routes: Printable Thermal Spool Label (2"x1" & 2.25"x1.25", SVG / Print HTML)
 // ============================================================================
 router.get('/api/spools/:id/label', wrap(async (req, res) => {

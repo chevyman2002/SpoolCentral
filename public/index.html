@@ -126,9 +126,10 @@ const api = async (url, method = 'GET', body) => {
 };
 const COLORS = { black:'#1a1a1a', white:'#f2f2f2', red:'#d32f2f', blue:'#1e66d0', green:'#2e9e4f', yellow:'#f2c600', orange:'#f28a1a', pink:'#f06fa8', purple:'#7b3fb5', grey:'#8a8f94', gray:'#8a8f94', silver:'#b8bcc0', gold:'#c9a227', brown:'#7a4a2b', teal:'#14958f', cyan:'#1fb5d6', clear:'#dfeef0', natural:'#e8dcc0', transparent:'#dfeef0' };
 const hexFor = (hex, name) => hex || COLORS[Object.keys(COLORS).find(k => (name || '').toLowerCase().includes(k))] || '#9aa0a4';
+const sw = (h, n) => `<span class="sw" style="display:inline-block;background:${hexFor(h, n)}"></span>`;
 const fmtTime = s => s == null ? '' : s >= 3600 ? `${Math.floor(s/3600)}h ${String(Math.floor(s%3600/60)).padStart(2,'0')}m` : `${Math.max(1, Math.round(s/60))}m`;
 const ago = iso => { if (!iso) return 'never'; const s = Math.round((Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`; };
-let tab = 'dash', timer, tempUnit = 'F', rfidEnabled = true, lastDashNodes = [], lastDashPrinters = [], lastDiscoveredNodes = [], tareProfiles = [], openAlertEditorNodeId = null, openRhEditorNodeId = null, swapSourceSlot = null, spoolFilter = 'all', locationFilter = 'all', zoneFilter = 'all', analyticsTimeframe = '30d', lastPreflightResult = null;
+let tab = 'dash', timer, tempUnit = 'F', rfidEnabled = true, lastDashNodes = [], lastDashPrinters = [], lastDiscoveredNodes = [], tareProfiles = [], openAlertEditorNodeId = null, openRhEditorNodeId = null, swapSourceSlot = null, spoolFilter = 'all', locationFilter = 'all', zoneFilter = 'all', analyticsTimeframe = '7d', analyticsEnvNode = 'all', lastPreflightResult = null;
 const isStandardNodeRole = role => role === 'node';
 const isHubRole = role => !role || role === 'hub';
 const fmtTemp = c => {
@@ -384,18 +385,27 @@ async function viewDash() {
   let recFwStatusText = '';
   if (recFw) {
     if (recRollout && recRollout.total_nodes > 0) {
+      const n = recRollout.total_nodes;
       if (recRollout.all_upgraded) {
-        const n = recRollout.total_nodes;
-        recFwStatusText = ` · <span style="color:var(--ok);font-weight:600">✅ All ${n} node${n === 1 ? '' : 's'} successfully upgraded to v${esc(recFw.version)}</span>`;
+        const msg = n === 1
+          ? `Node successfully upgraded to v${esc(recFw.version)}`
+          : `All ${n} nodes successfully upgraded to v${esc(recFw.version)}`;
+        recFwStatusText = ` · <span style="color:var(--ok);font-weight:600">✅ ${msg}</span>`;
       } else if (recRollout.offline_outdated_nodes > 0) {
         const offNames = (recRollout.offline_outdated_names || []).slice(0, 3).join(', ');
-        recFwStatusText = ` · <span style="color:var(--warn);font-weight:600">⚠️ ${recRollout.upgraded_nodes} of ${recRollout.total_nodes} node(s) upgraded (${recRollout.offline_outdated_nodes} offline / not upgraded${offNames ? `: ${esc(offNames)}` : ''})</span>`;
+        const detail = n === 1
+          ? `Node offline / not yet upgraded${offNames ? ` (${esc(offNames)})` : ''}`
+          : `${recRollout.upgraded_nodes} of ${n} nodes upgraded (${recRollout.offline_outdated_nodes} offline / not upgraded${offNames ? `: ${esc(offNames)}` : ''})`;
+        recFwStatusText = ` · <span style="color:var(--warn);font-weight:600">⚠️ ${detail}</span>`;
       } else {
-        recFwStatusText = ` · ⏳ ${recRollout.upgraded_nodes} of ${recRollout.total_nodes} node(s) upgraded (${recRollout.pending_nodes} pending LAN OTA)`;
+        const detail = n === 1
+          ? `Node upgrading on next check-in`
+          : `${recRollout.upgraded_nodes} of ${n} nodes upgraded (${recRollout.pending_nodes} pending LAN OTA)`;
+        recFwStatusText = ` · ⏳ ${detail}`;
       }
     } else {
       const recFwQueued = recFw.queued_nodes;
-      recFwStatusText = recFwQueued != null ? ` · ${recFwQueued} node(s) queued for LAN OTA` : '';
+      recFwStatusText = recFwQueued != null ? ` · ${recFwQueued} ${recFwQueued === 1 ? 'node' : 'nodes'} queued for LAN OTA` : '';
     }
   }
   const recentUpdateBanner = (recUpd && (recUpd.web || recUpd.firmware)) ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.13);flex-direction:column;align-items:stretch;gap:8px">
@@ -3155,13 +3165,92 @@ async function editFilament(item, url, title) {
   dlg.showModal();
 }
 
-// ---------- Analytics & Consumption Ledger ----------
+// ---------- Analytics, Environment Trends & Consumption Ledger ----------
+function renderTrendChartSvg({ series, valueFn, unit, colorPalette, thresholdVal = null, thresholdLabel = '', emptyMsg = 'No readings in this timeframe yet.' }) {
+  const validSeries = (series || [])
+    .map((s, idx) => ({
+      ...s,
+      color: colorPalette[idx % colorPalette.length],
+      pts: (s.points || [])
+        .map(p => ({ t: Date.parse(p.ts), v: valueFn(p), ts: p.ts }))
+        .filter(p => Number.isFinite(p.t) && p.v != null && Number.isFinite(p.v))
+    }))
+    .filter(s => s.pts.length > 0);
+  if (!validSeries.length) return `<p class="mute">${esc(emptyMsg)}</p>`;
+
+  const allPts = validSeries.flatMap(s => s.pts);
+  let minT = Math.min(...allPts.map(p => p.t));
+  let maxT = Math.max(...allPts.map(p => p.t));
+  if (minT === maxT) { minT -= 3600000; maxT += 3600000; }
+  let minV = Math.min(...allPts.map(p => p.v));
+  let maxV = Math.max(...allPts.map(p => p.v));
+  if (thresholdVal != null && Number.isFinite(thresholdVal)) {
+    minV = Math.min(minV, thresholdVal);
+    maxV = Math.max(maxV, thresholdVal);
+  }
+  const padV = Math.max(1, (maxV - minV) * 0.12);
+  minV = Math.max(unit === '% RH' ? 0 : -50, minV - padV);
+  maxV = maxV + padV;
+
+  const W = 680, H = 195, padL = 46, padR = 14, padT = 14, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const xOf = t => padL + ((t - minT) / (maxT - minT)) * plotW;
+  const yOf = v => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+  const yTicks = [minV, (minV + maxV) / 2, maxV];
+  const gridSvg = yTicks.map(v => {
+    const y = yOf(v).toFixed(1);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(255,255,255,0.08)" stroke-dasharray="2,3"/>
+      <text x="${padL - 6}" y="${(+y + 3).toFixed(1)}" text-anchor="end" fill="#8b969c" font-size="10">${v.toFixed(1)}</text>`;
+  }).join('');
+
+  const fmtShortDate = ms => {
+    const d = new Date(ms);
+    return (maxT - minT) <= 36 * 3600000
+      ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+  const xLabelsSvg = [minT, (minT + maxT) / 2, maxT].map((t, i) => {
+    const x = xOf(t).toFixed(1);
+    const anchor = i === 0 ? 'start' : i === 2 ? 'end' : 'middle';
+    return `<text x="${x}" y="${H - 6}" text-anchor="${anchor}" fill="#8b969c" font-size="10">${esc(fmtShortDate(t))}</text>`;
+  }).join('');
+
+  const threshSvg = (thresholdVal != null && Number.isFinite(thresholdVal)) ? (() => {
+    const ty = yOf(thresholdVal).toFixed(1);
+    return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="#e8a04a" stroke-width="1.3" stroke-dasharray="5,4"/>
+      <text x="${W - padR - 4}" y="${(+ty - 4).toFixed(1)}" text-anchor="end" fill="#e8a04a" font-size="10">${esc(thresholdLabel || `${thresholdVal}${unit}`)}</text>`;
+  })() : '';
+
+  const linesSvg = validSeries.map(s => {
+    const coords = s.pts.map(p => `${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`);
+    const linePath = `M ${coords.join(' L ')}`;
+    const areaPath = validSeries.length === 1
+      ? `<path d="${linePath} L ${xOf(s.pts[s.pts.length - 1].t).toFixed(1)},${(padT + plotH).toFixed(1)} L ${xOf(s.pts[0].t).toFixed(1)},${(padT + plotH).toFixed(1)} Z" fill="${s.color}" fill-opacity="0.14"/>`
+      : '';
+    const last = s.pts[s.pts.length - 1];
+    const lastDot = `<circle cx="${xOf(last.t).toFixed(1)}" cy="${yOf(last.v).toFixed(1)}" r="3.5" fill="${s.color}"><title>${esc(s.bay_name)}: ${last.v.toFixed(1)}${esc(unit)} (${new Date(last.t).toLocaleString()})</title></circle>`;
+    return `${areaPath}<path d="${linePath}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${lastDot}`;
+  }).join('');
+
+  const legend = validSeries.map(s => {
+    const lastV = s.pts[s.pts.length - 1].v;
+    return `<span style="display:inline-flex;align-items:center;gap:5px;font-size:.82rem"><span style="width:10px;height:10px;border-radius:50%;background:${s.color};display:inline-block"></span><b>${esc(s.bay_name)}</b> <span class="mute">${lastV.toFixed(1)}${esc(unit)}</span></span>`;
+  }).join('');
+
+  return `<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:6px">${legend}</div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;overflow:visible">${gridSvg}${threshSvg}${linesSvg}${xLabelsSvg}</svg>`;
+}
+
 async function viewAnalytics() {
-  let data, reorder;
+  let data, reorder, envData;
   try {
-    [data, reorder] = await Promise.all([
+    const nodeQ = analyticsEnvNode && analyticsEnvNode !== 'all' ? `&node_id=${encodeURIComponent(analyticsEnvNode)}` : '';
+    [data, reorder, envData] = await Promise.all([
       api(`/api/analytics/consumption?timeframe=${encodeURIComponent(analyticsTimeframe)}`),
-      api('/api/analytics/reorder-list?threshold_g=500&days=30').catch(() => ({ items: [], reorder_count: 0, threshold_g: 500 }))
+      api('/api/analytics/reorder-list?threshold_g=500&days=30').catch(() => ({ items: [], reorder_count: 0, threshold_g: 500 })),
+      api(`/api/analytics/environment?timeframe=${encodeURIComponent(analyticsTimeframe)}${nodeQ}`).catch(() => ({ timeframe: analyticsTimeframe, total_readings: 0, nodes: [], series: [] }))
     ]);
   } catch (e) {
     $('#analytics').innerHTML = `<p class="err">Failed to load analytics: ${esc(e.message)}</p>`;
@@ -3169,6 +3258,67 @@ async function viewAnalytics() {
   }
   const s = data.summary || { total_grams: 0, total_cost: 0, avg_cost_per_gram: 0, event_count: 0 };
   const tfBtn = (k, lbl) => `<button type="button" class="filter-pill" data-an-tf="${k}" aria-pressed="${analyticsTimeframe === k}">${lbl}</button>`;
+
+  const envSeries = envData?.series || [];
+  const envNodes = envData?.nodes || [];
+  const rhPalette = ['#4cc3ae', '#5dade2', '#f5b041', '#bb8fce', '#ec7063', '#58d68d'];
+  const tempPalette = ['#f28a1a', '#5dade2', '#4cc3ae', '#bb8fce', '#ec7063', '#58d68d'];
+  const convTemp = c => c == null ? null : (tempUnit === 'C' ? Number(c) : +((Number(c) * 9 / 5) + 32).toFixed(1));
+  const tempUnitLbl = tempUnit === 'C' ? '°C' : '°F';
+  const rhThresh = envSeries.length ? Math.min(...envSeries.map(x => Number(x.max_rh_threshold ?? 20))) : 20;
+
+  const envSection = `
+    <div class="row" style="margin-top:6px;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+      <div>
+        <h3 style="margin:0">🌡️ Drybox Environment Trends (Humidity &amp; Temperature)</h3>
+        <div class="mute" style="font-size:.84rem">${envData?.total_readings || 0} sensor reading(s) collected in this window</div>
+      </div>
+      ${envNodes.length > 1 ? `<select id="anEnvNodeSel" style="width:auto;min-width:180px">
+        <option value="all"${analyticsEnvNode === 'all' ? ' selected' : ''}>All Nodes (${envNodes.length})</option>
+        ${envNodes.map(n => `<option value="${esc(n.node_id)}"${analyticsEnvNode === n.node_id ? ' selected' : ''}>${esc(n.bay_name)}${n.zone_name ? ` (${esc(n.zone_name)})` : ''}</option>`).join('')}
+      </select>` : ''}
+    </div>
+    <div class="cols" style="margin-bottom:14px">
+      <div class="card">
+        <div class="row" style="margin-bottom:6px"><b>Relative Humidity (% RH)</b><span class="mute" style="font-size:.8rem">Dashed = ${rhThresh}% limit</span></div>
+        ${renderTrendChartSvg({
+          series: envSeries,
+          valueFn: p => p.humidity_pct,
+          unit: '% RH',
+          colorPalette: rhPalette,
+          thresholdVal: rhThresh,
+          thresholdLabel: `${rhThresh}% max RH`,
+          emptyMsg: 'No humidity readings recorded in this timeframe yet.'
+        })}
+      </div>
+      <div class="card">
+        <div class="row" style="margin-bottom:6px"><b>Drybox Temperature (${tempUnitLbl})</b><span class="mute" style="font-size:.8rem">AHT20 sensor</span></div>
+        ${renderTrendChartSvg({
+          series: envSeries,
+          valueFn: p => convTemp(p.temp_c),
+          unit: tempUnitLbl,
+          colorPalette: tempPalette,
+          emptyMsg: 'No temperature readings recorded in this timeframe yet.'
+        })}
+      </div>
+    </div>
+    ${envSeries.length ? `<div class="card" style="overflow-x:auto;margin-bottom:16px">
+      <table><tr><th>Node</th><th>Current RH</th><th>Avg / Min / Max RH</th><th>Time &gt; Limit</th><th>24h RH Trend</th><th>Current Temp</th><th>Avg / Min / Max Temp</th><th>Readings</th></tr>${envSeries.map(n => {
+        const trendStr = n.rh_24h_trend == null ? '—' : `${n.rh_24h_trend > 0 ? '+' : ''}${n.rh_24h_trend.toFixed(1)}%/24h`;
+        const rhCls = n.desiccant_alert || (n.current_rh != null && n.current_rh > n.max_rh_threshold) ? 'st-attention' : 'st-idle';
+        return `<tr>
+          <td><b>${esc(n.bay_name)}</b>${n.zone_name ? `<div class="mute">${esc(n.zone_name)}</div>` : ''}</td>
+          <td><span class="pill ${rhCls}">${n.current_rh != null ? `${n.current_rh.toFixed(1)}%` : '--'}</span></td>
+          <td class="mute">${n.avg_rh != null ? `${n.avg_rh.toFixed(1)}% (${n.min_rh.toFixed(1)}–${n.max_rh.toFixed(1)}%)` : '—'}</td>
+          <td>${n.pct_time_above_threshold > 0 ? `<b style="color:var(--warn)">${n.pct_time_above_threshold}%</b>` : '<span style="color:var(--ok)">0%</span>'} <span class="mute">(&gt;${n.max_rh_threshold}%)</span></td>
+          <td class="mute">${trendStr}</td>
+          <td><b>${fmtTemp(n.current_temp_c)}</b></td>
+          <td class="mute">${n.avg_temp_c != null ? `${fmtTemp(n.avg_temp_c)} (${fmtTemp(n.min_temp_c)}–${fmtTemp(n.max_temp_c)})` : '—'}</td>
+          <td class="mute">${n.reading_count}</td>
+        </tr>`;
+      }).join('')}</table>
+    </div>` : ''}`;
+
   const reorderItems = reorder?.items || [];
   const reorderCard = `<div class="row" style="margin-top:18px;flex-wrap:wrap;gap:8px">
       <h2 style="margin:0">Reorder &amp; Stock Watchlist</h2>
@@ -3190,18 +3340,21 @@ async function viewAnalytics() {
 
   $('#analytics').innerHTML = `
     <div class="row" style="flex-wrap:wrap;gap:10px">
-      <h2 style="margin:0">Consumption Analytics &amp; Cost Ledger</h2>
+      <h2 style="margin:0">Analytics, Environment Trends &amp; Cost Ledger</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <a class="s" style="text-decoration:none;padding:7px 12px;border-radius:7px;border:1px solid var(--accent)" href="/api/export/inventory.csv" download="spoolcentral-inventory.csv">⬇️ Export Inventory CSV</a>
         <a class="s" style="text-decoration:none;padding:7px 12px;border-radius:7px;border:1px solid var(--accent)" href="/api/export/consumption.csv?timeframe=${encodeURIComponent(analyticsTimeframe)}" download="spoolcentral-consumption.csv">⬇️ Export Consumption CSV</a>
       </div>
     </div>
     <div class="filter-bar">
+      ${tfBtn('24h', 'Last 24h')}
       ${tfBtn('7d', 'Last 7 Days')}
       ${tfBtn('30d', 'Last 30 Days')}
       ${tfBtn('90d', 'Last 90 Days')}
       ${tfBtn('all', 'All Time')}
     </div>
+    ${envSection}
+    <h3 style="margin:16px 0 8px">⚖️ Filament Consumption &amp; Cost</h3>
     <div class="cols" style="margin-bottom:14px">
       <div class="card"><div class="mute">Total Filament Used</div><div class="net-big">${Number(s.total_grams).toFixed(1)} g</div></div>
       <div class="card"><div class="mute">Estimated Material Cost</div><div class="net-big">$${Number(s.total_cost).toFixed(2)}</div></div>
@@ -3233,6 +3386,13 @@ async function viewAnalytics() {
     analyticsTimeframe = b.dataset.anTf;
     viewAnalytics();
   });
+  const envSel = $('#anEnvNodeSel');
+  if (envSel) {
+    envSel.onchange = () => {
+      analyticsEnvNode = envSel.value || 'all';
+      viewAnalytics();
+    };
+  }
 }
 
 // ---------- Square ----------

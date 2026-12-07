@@ -129,7 +129,7 @@ SpoolCentral/
 ├── docs/                        # Hardware BOM (HARDWARE_BOM.md) & Wiring/Assembly Guide (WIRING_AND_ASSEMBLY.md)
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
-├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.21.scad)
+├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.22.scad)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```
