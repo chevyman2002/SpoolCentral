@@ -1,8 +1,9 @@
 // ============================================================================
-// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.7)
+// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.8)
 // Single Binary for Hub Bridge + Nodes | ESP-NOW + SpoolCentral HTTP
+// Dual-RFID Auto-Detect: PN532 (I2C) + PN5180 (SPI, ISO15693 OpenPrintTag & ISO14443A)
 // ============================================================================
-#define FW_VERSION "8.7"
+#define FW_VERSION "8.8"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -14,6 +15,7 @@
 #include <ArduinoOTA.h>
 #include <Update.h>
 #include <Wire.h>
+#include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <Adafruit_AHTX0.h>
@@ -29,6 +31,14 @@
 #define PIN_HX_SCK    5
 #define PIN_BTN_RST   10
 #define PIN_LED       8
+
+// --- Optional PN5180 SPI RFID Pins (6 Free SuperMini GPIOs; Untouched if PN532 Present) ---
+#define PIN_PN5180_BUSY 0
+#define PIN_PN5180_RST  1
+#define PIN_PN5180_NSS  2   // Idle HIGH -> safe with ESP32-C3 GPIO2 boot strapping
+#define PIN_PN5180_MOSI 3
+#define PIN_PN5180_MISO 20  // Safe: SuperMini uses native USB CDC on GPIO 18/19
+#define PIN_PN5180_SCK  21
 
 // --- Universal Setup Portal Credentials ---
 #define SETUP_AP_SSID "SpoolCentral-Setup"
@@ -72,9 +82,10 @@ typedef struct __attribute__((packed)) {
   float settledGrams;
   float tempC;
   float humidity;
-  char nfcUid[16];
+  char nfcUid[20];
   char spoolMeta[48];       // Optional NDEF "Brand|Material|Color|Tare"
 } DryboxPacket;
+static_assert(sizeof(DryboxPacket) <= 250, "DryboxPacket exceeds ESP-NOW 250-byte MTU");
 
 // --- ESP-NOW Hub -> Node Command Packet ---
 typedef struct __attribute__((packed)) {
@@ -114,8 +125,10 @@ unsigned long stableSinceMs = 0;
 
 float tempC = 0.0f;
 float humidity = 0.0f;
-char currentUid[16] = "NONE";
+char currentUid[20] = "NONE";
 char currentMeta[48] = "";
+char currentTagProtocol[12] = "";
+char currentOpenPrintTagHex[129] = ""; // Up to 64 bytes (16 ISO15693 blocks) hex-encoded
 unsigned long lastTagSeenMs = 0;
 uint8_t tagMissCount = 0;
 float latchedWeightG = 0.0f;           // Weight when currentUid was last seen (tracks gradual print depletion)
@@ -139,6 +152,22 @@ bool isMissingTagAlert() {
   if (serverSpoolIdentified) return false;
   if (rawGrams < SPOOL_PRESENT_G) return false;
   return untaggedSpoolSinceMs > 0 && (millis() - untaggedSpoolSinceMs) >= MISSING_TAG_GRACE_MS;
+}
+
+enum RfidReaderType {
+  RFID_NONE = 0,
+  RFID_PN532 = 1,
+  RFID_PN5180 = 2
+};
+
+RfidReaderType activeRfid = RFID_NONE;
+uint8_t pn5180FwVer[2] = {0, 0};
+uint8_t pn5180ProdVer[2] = {0, 0};
+
+const char *rfidReaderName() {
+  if (activeRfid == RFID_PN532) return "PN532";
+  if (activeRfid == RFID_PN5180) return "PN5180";
+  return "NONE";
 }
 
 bool hasOled = false, hasAht = false, hasPn532 = false;
@@ -248,6 +277,12 @@ void printNetDiagnostics() {
   Serial.printf("STA IP       : %s | AP IP: %s\n", WiFi.localIP().toString().c_str(), WiFi.softAPIP().toString().c_str());
   Serial.printf("Sync URL     : '%s'\n", cfg.spoolCentralUrl);
   Serial.printf("Last Sync    : %s (code=%d)\n", lastSyncStatus, lastHttpCode);
+  Serial.printf("RFID Reader  : %s", rfidReaderName());
+  if (activeRfid == RFID_PN5180) {
+    Serial.printf(" (FW %u.%u, Prod %u.%u)", pn5180FwVer[1], pn5180FwVer[0], pn5180ProdVer[1], pn5180ProdVer[0]);
+  }
+  Serial.printf(" | Proto: %s | UID: %s\n",
+                currentTagProtocol[0] ? currentTagProtocol : "NONE", currentUid);
   Serial.println("========================================");
 }
 
@@ -384,6 +419,293 @@ void saveConfig() {
 }
 
 // ============================================================================
+// MINIMAL SELF-CONTAINED PN5180 SPI DRIVER (ISO15693 OpenPrintTag + ISO14443A)
+// Zero external library overhead (~3-5 KB flash) with strict BUSY timeouts.
+// ============================================================================
+static const SPISettings PN5180_SPI_CFG(2000000, MSBFIRST, SPI_MODE0);
+
+bool pn5180WaitBusy(int expectedLevel, uint16_t timeoutMs) {
+  unsigned long t0 = millis();
+  while (digitalRead(PIN_PN5180_BUSY) != expectedLevel) {
+    if ((millis() - t0) >= timeoutMs) return false;
+    delayMicroseconds(20);
+  }
+  return true;
+}
+
+bool pn5180Transact(const uint8_t *tx, uint16_t txLen, uint8_t *rx, uint16_t rxLen) {
+  if (!pn5180WaitBusy(LOW, 20)) return false;
+
+  SPI.beginTransaction(PN5180_SPI_CFG);
+  digitalWrite(PIN_PN5180_NSS, LOW);
+  delayMicroseconds(5);
+  for (uint16_t i = 0; i < txLen; i++) {
+    SPI.transfer(tx[i]);
+  }
+  bool ok = pn5180WaitBusy(HIGH, 20);
+  digitalWrite(PIN_PN5180_NSS, HIGH);
+  if (!ok || !pn5180WaitBusy(LOW, 20)) {
+    SPI.endTransaction();
+    return false;
+  }
+
+  if (rx && rxLen > 0) {
+    digitalWrite(PIN_PN5180_NSS, LOW);
+    delayMicroseconds(5);
+    for (uint16_t i = 0; i < rxLen; i++) {
+      rx[i] = SPI.transfer(0xFF);
+    }
+    ok = pn5180WaitBusy(HIGH, 20);
+    digitalWrite(PIN_PN5180_NSS, HIGH);
+    if (!ok || !pn5180WaitBusy(LOW, 20)) {
+      SPI.endTransaction();
+      return false;
+    }
+  }
+
+  SPI.endTransaction();
+  return true;
+}
+
+bool pn5180ReadEeprom(uint8_t addr, uint8_t *out, uint8_t len) {
+  uint8_t cmd[3] = { 0x07, addr, len };
+  return pn5180Transact(cmd, 3, out, len);
+}
+
+bool pn5180WriteRegOp(uint8_t opcode, uint8_t reg, uint32_t val) {
+  uint8_t cmd[6] = {
+    opcode,
+    reg,
+    (uint8_t)(val & 0xFFUL),
+    (uint8_t)((val >> 8) & 0xFFUL),
+    (uint8_t)((val >> 16) & 0xFFUL),
+    (uint8_t)((val >> 24) & 0xFFUL)
+  };
+  return pn5180Transact(cmd, 6, nullptr, 0);
+}
+
+bool pn5180ReadReg(uint8_t reg, uint32_t &outVal) {
+  uint8_t cmd[2] = { 0x04, reg };
+  uint8_t buf[4] = { 0, 0, 0, 0 };
+  if (!pn5180Transact(cmd, 2, buf, 4)) return false;
+  outVal = (uint32_t)buf[0] |
+           ((uint32_t)buf[1] << 8) |
+           ((uint32_t)buf[2] << 16) |
+           ((uint32_t)buf[3] << 24);
+  return true;
+}
+
+bool pn5180LoadRfConfig(uint8_t txCfg, uint8_t rxCfg) {
+  uint8_t cmd[3] = { 0x11, txCfg, rxCfg };
+  return pn5180Transact(cmd, 3, nullptr, 0);
+}
+
+bool pn5180RfOn() {
+  uint8_t cmd[2] = { 0x16, 0x00 };
+  return pn5180Transact(cmd, 2, nullptr, 0);
+}
+
+bool pn5180RfOff() {
+  uint8_t cmd[2] = { 0x17, 0x00 };
+  return pn5180Transact(cmd, 2, nullptr, 0);
+}
+
+bool pn5180SendAndRead(const uint8_t *txData, uint8_t txLen, uint8_t validBitsLastByte,
+                       uint8_t *rxBuf, uint16_t maxRx, uint16_t &rxLen, uint16_t waitMs) {
+  rxLen = 0;
+  if (txLen > 24) return false;
+  // Transition transceiver IDLE -> TRANSCEIVE and clear all IRQs
+  if (!pn5180WriteRegOp(0x02, 0x00, 0xFFFFFFF8UL)) return false;
+  if (!pn5180WriteRegOp(0x01, 0x00, 0x00000003UL)) return false;
+  if (!pn5180WriteRegOp(0x00, 0x03, 0xFFFFFFFFUL)) return false;
+
+  uint8_t cmd[26];
+  cmd[0] = 0x09; // SEND_DATA
+  cmd[1] = validBitsLastByte;
+  if (txLen > 0) memcpy(cmd + 2, txData, txLen);
+  if (!pn5180Transact(cmd, (uint16_t)(txLen + 2), nullptr, 0)) return false;
+
+  // Wait for RX_IRQ (bit 2) or GENERAL_ERROR_IRQ (bit 4)
+  unsigned long t0 = millis();
+  while ((millis() - t0) < waitMs) {
+    uint32_t irq = 0;
+    if (!pn5180ReadReg(0x02, irq)) return false;
+    if (irq & 0x00000014UL) break;
+    delay(1);
+  }
+
+  uint32_t rxStatus = 0;
+  if (!pn5180ReadReg(0x13, rxStatus)) return false;
+  rxLen = (uint16_t)(rxStatus & 0x1FFUL);
+  if (rxLen == 0) return true;
+  if (rxLen > maxRx) rxLen = maxRx;
+  uint8_t rdCmd[2] = { 0x0A, 0x00 }; // READ_DATA
+  return pn5180Transact(rdCmd, 2, rxBuf, rxLen);
+}
+
+bool initPn5180() {
+  pinMode(PIN_PN5180_BUSY, INPUT);
+  pinMode(PIN_PN5180_RST, OUTPUT);
+  pinMode(PIN_PN5180_NSS, OUTPUT);
+  digitalWrite(PIN_PN5180_NSS, HIGH);
+  SPI.begin(PIN_PN5180_SCK, PIN_PN5180_MISO, PIN_PN5180_MOSI, PIN_PN5180_NSS);
+
+  // Hardware reset pulse: LOW 10 ms -> HIGH 15 ms
+  digitalWrite(PIN_PN5180_RST, LOW);
+  delay(10);
+  digitalWrite(PIN_PN5180_RST, HIGH);
+  delay(15);
+
+  pn5180FwVer[0] = pn5180FwVer[1] = 0;
+  pn5180ProdVer[0] = pn5180ProdVer[1] = 0;
+
+  if (!pn5180ReadEeprom(0x12, pn5180FwVer, 2) || !pn5180ReadEeprom(0x10, pn5180ProdVer, 2)) {
+    SPI.end();
+    return false;
+  }
+
+  uint16_t fw16 = ((uint16_t)pn5180FwVer[1] << 8) | pn5180FwVer[0];
+  if (fw16 == 0x0000 || fw16 == 0xFFFF) {
+    SPI.end();
+    return false;
+  }
+
+  pn5180RfOff();
+  return true;
+}
+
+bool pollPn5180Tag(char *outUid, size_t outUidSize, char *outProto, size_t outProtoSize,
+                   char *outOptHex, size_t outOptHexSize) {
+  outUid[0] = '\0';
+  outProto[0] = '\0';
+  if (outOptHex && outOptHexSize > 0) outOptHex[0] = '\0';
+
+  // --- Pass A: ISO15693 (NFC-V / Prusa OpenPrintTag) ---
+  if (pn5180LoadRfConfig(0x0D, 0x8D) && pn5180RfOn()) {
+    delay(5);
+    pn5180WriteRegOp(0x00, 0x03, 0xFFFFFFFFUL); // IRQ_CLEAR
+    pn5180WriteRegOp(0x01, 0x19, 0x00000001UL); // Enable TX CRC
+    pn5180WriteRegOp(0x01, 0x12, 0x00000001UL); // Enable RX CRC
+
+    uint8_t invCmd[3] = { 0x26, 0x01, 0x00 };
+    uint8_t rx[16] = {0};
+    uint16_t rxLen = 0;
+    if (pn5180SendAndRead(invCmd, sizeof(invCmd), 0x00, rx, sizeof(rx), rxLen, 15) &&
+        rxLen >= 10 && (rx[0] & 0x01) == 0) {
+      // Response: [flags, dsfid, uid0..uid7] -> format MSB-first (uid[7]..uid[0]) as 16 uppercase hex chars
+      size_t pos = 0;
+      for (int i = 9; i >= 2 && (pos + 2) < outUidSize; i--) {
+        snprintf(outUid + pos, 3, "%02X", rx[i]);
+        pos += 2;
+      }
+      outUid[pos] = '\0';
+      strlcpy(outProto, "ISO15693", outProtoSize);
+
+      // Lightweight ISO15693 block read (blocks 0..15, 4 bytes/block) on new UID or empty cache
+      if (strcmp(outUid, currentUid) != 0 || currentOpenPrintTagHex[0] == '\0') {
+        uint8_t blockBuf[64] = {0};
+        uint8_t blocksRead = 0;
+        for (uint8_t blk = 0; blk < 16; blk++) {
+          uint8_t rdBlk[11] = {
+            0x22, 0x20,
+            rx[2], rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9],
+            blk
+          };
+          uint8_t blkRx[8] = {0};
+          uint16_t blkRxLen = 0;
+          if (!pn5180SendAndRead(rdBlk, sizeof(rdBlk), 0x00, blkRx, sizeof(blkRx), blkRxLen, 12) ||
+              blkRxLen < 5 || (blkRx[0] & 0x01) != 0) {
+            break;
+          }
+          if (blk == 0 && blkRx[1] != 0xE1) {
+            break;
+          }
+          memcpy(blockBuf + (blk * 4), blkRx + 1, 4);
+          blocksRead++;
+        }
+        if (blocksRead > 0 && outOptHex && outOptHexSize >= 3) {
+          uint8_t totalBytes = (uint8_t)(blocksRead * 4);
+          size_t hPos = 0;
+          for (uint8_t i = 0; i < totalBytes && (hPos + 2) < outOptHexSize; i++) {
+            snprintf(outOptHex + hPos, 3, "%02X", blockBuf[i]);
+            hPos += 2;
+          }
+          outOptHex[hPos] = '\0';
+        }
+      } else if (outOptHex && outOptHexSize > 0) {
+        strlcpy(outOptHex, currentOpenPrintTagHex, outOptHexSize);
+      }
+
+      pn5180RfOff();
+      return true;
+    }
+  }
+
+  // --- Pass B: ISO14443A (NTAG213/215/216, OpenSpool, Bambu MIFARE) ---
+  if (pn5180LoadRfConfig(0x00, 0x80) && pn5180RfOn()) {
+    delay(5);
+    pn5180WriteRegOp(0x02, 0x19, ~0x00000001UL); // Disable TX CRC
+    pn5180WriteRegOp(0x02, 0x12, ~0x00000001UL); // Disable RX CRC
+
+    uint8_t reqa[1] = { 0x26 };
+    uint8_t atqa[4] = {0};
+    uint16_t rxLen = 0;
+    if (pn5180SendAndRead(reqa, 1, 0x07, atqa, sizeof(atqa), rxLen, 10) && rxLen == 2) {
+      uint8_t cl1Cmd[2] = { 0x93, 0x20 };
+      uint8_t cl1[8] = {0};
+      uint16_t cl1Len = 0;
+      if (pn5180SendAndRead(cl1Cmd, 2, 0x00, cl1, sizeof(cl1), cl1Len, 10) &&
+          cl1Len == 5 && (uint8_t)(cl1[0] ^ cl1[1] ^ cl1[2] ^ cl1[3]) == cl1[4]) {
+        if (cl1[0] == 0x88) {
+          // 7-byte UID (Cascade Tag 0x88): SELECT CL1 with CRC, then anti-collision CL2
+          pn5180WriteRegOp(0x01, 0x19, 0x00000001UL);
+          pn5180WriteRegOp(0x01, 0x12, 0x00000001UL);
+          uint8_t sel1Cmd[7] = { 0x93, 0x70, cl1[0], cl1[1], cl1[2], cl1[3], cl1[4] };
+          uint8_t sak1[4] = {0};
+          uint16_t sak1Len = 0;
+          bool selOk = pn5180SendAndRead(sel1Cmd, 7, 0x00, sak1, sizeof(sak1), sak1Len, 10) && sak1Len >= 1;
+          pn5180WriteRegOp(0x02, 0x19, ~0x00000001UL);
+          pn5180WriteRegOp(0x02, 0x12, ~0x00000001UL);
+
+          if (selOk) {
+            uint8_t cl2Cmd[2] = { 0x95, 0x20 };
+            uint8_t cl2[8] = {0};
+            uint16_t cl2Len = 0;
+            if (pn5180SendAndRead(cl2Cmd, 2, 0x00, cl2, sizeof(cl2), cl2Len, 10) &&
+                cl2Len == 5 && (uint8_t)(cl2[0] ^ cl2[1] ^ cl2[2] ^ cl2[3]) == cl2[4]) {
+              uint8_t uid7[7] = { cl1[1], cl1[2], cl1[3], cl2[0], cl2[1], cl2[2], cl2[3] };
+              size_t pos = 0;
+              for (uint8_t i = 0; i < 7 && (pos + 2) < outUidSize; i++) {
+                snprintf(outUid + pos, 3, "%02X", uid7[i]);
+                pos += 2;
+              }
+              outUid[pos] = '\0';
+              strlcpy(outProto, "ISO14443A", outProtoSize);
+              pn5180RfOff();
+              return true;
+            }
+          }
+        } else {
+          // 4-byte UID
+          size_t pos = 0;
+          for (uint8_t i = 0; i < 4 && (pos + 2) < outUidSize; i++) {
+            snprintf(outUid + pos, 3, "%02X", cl1[i]);
+            pos += 2;
+          }
+          outUid[pos] = '\0';
+          strlcpy(outProto, "ISO14443A", outProtoSize);
+          pn5180RfOff();
+          return true;
+        }
+      }
+    }
+  }
+
+  pn5180RfOff();
+  return false;
+}
+
+// ============================================================================
 // WEIGHT-ANCHORED NFC READER (Latches UID Across Spool Rotation; Clears on Lift/Swap)
 // ============================================================================
 void scanNfcTag() {
@@ -399,6 +721,8 @@ void scanNfcTag() {
         NET_LOG("Spool lifted off scale (<%.0fg for >=2s) -> cleared latched UID %s", SPOOL_REMOVED_G, currentUid);
         strlcpy(currentUid, "NONE", sizeof(currentUid));
         currentMeta[0] = '\0';
+        currentTagProtocol[0] = '\0';
+        currentOpenPrintTagHex[0] = '\0';
         changed = true;
       }
       if (serverSpoolIdentified) {
@@ -417,65 +741,86 @@ void scanNfcTag() {
     scaleEmptySinceMs = 0;
   }
 
-  // If RFID scanning is disabled in Settings, skip PN532 reads and never nag
+  // If RFID scanning is disabled in Settings, skip reader polls and never nag
   if (!cfg.rfidEnabled) {
     untaggedSpoolSinceMs = 0;
     if (strcmp(currentUid, "NONE") != 0) {
       strlcpy(currentUid, "NONE", sizeof(currentUid));
       currentMeta[0] = '\0';
+      currentTagProtocol[0] = '\0';
+      currentOpenPrintTagHex[0] = '\0';
       latchedWeightG = 0.0f;
       if (cfg.isHub) lastSyncMs = 0;
     }
     return;
   }
 
-  if (!hasPn532) {
+  if (activeRfid == RFID_NONE) {
     if (rawGrams >= SPOOL_PRESENT_G && strcmp(currentUid, "NONE") == 0 && !serverSpoolIdentified) {
       if (untaggedSpoolSinceMs == 0) untaggedSpoolSinceMs = now;
     }
     return;
   }
 
-  uint8_t uid[7] = {0};
-  uint8_t uidLen = 0;
+  bool tagFound = false;
+  char hexUid[20] = {0};
+  char detectedProto[12] = "";
+  char detectedOptHex[129] = "";
 
-  if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 45)) {
+  if (activeRfid == RFID_PN532) {
+    uint8_t uid[7] = {0};
+    uint8_t uidLen = 0;
+    if (nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLen, 45)) {
+      for (uint8_t i = 0; i < uidLen && i < 7; i++) {
+        snprintf(hexUid + (i * 2), 3, "%02X", uid[i]);
+      }
+      strlcpy(detectedProto, "ISO14443A", sizeof(detectedProto));
+      tagFound = (hexUid[0] != '\0');
+    }
+  } else if (activeRfid == RFID_PN5180) {
+    tagFound = pollPn5180Tag(hexUid, sizeof(hexUid), detectedProto, sizeof(detectedProto),
+                             detectedOptHex, sizeof(detectedOptHex));
+  }
+
+  if (tagFound) {
     lastTagSeenMs = now;
     tagMissCount = 0;
     untaggedSpoolSinceMs = 0;
     float anchorNow = (settledGrams >= SPOOL_PRESENT_G) ? settledGrams : rawGrams;
     if (anchorNow >= SPOOL_PRESENT_G) latchedWeightG = anchorNow;
 
-    char hexUid[16] = {0};
-    for (uint8_t i = 0; i < uidLen && i < 7; i++) {
-      snprintf(hexUid + (i * 2), 3, "%02X", uid[i]);
-    }
     if (strcmp(hexUid, currentUid) != 0) {
       strlcpy(currentUid, hexUid, sizeof(currentUid));
+      strlcpy(currentTagProtocol, detectedProto, sizeof(currentTagProtocol));
+      strlcpy(currentOpenPrintTagHex, detectedOptHex, sizeof(currentOpenPrintTagHex));
       currentMeta[0] = '\0';
       serverSpoolIdentified = false;
       lastActivityMs = now;
-      NET_LOG("NFC tag detected: %s (anchor=%.1fg)", currentUid, latchedWeightG);
+      NET_LOG("NFC tag detected (%s/%s): %s (anchor=%.1fg)", rfidReaderName(), currentTagProtocol, currentUid, latchedWeightG);
 
-      uint8_t pageBuf[32] = {0};
-      bool ok = true;
-      for (uint8_t p = 0; p < 8; p++) {
-        if (!nfc.ntag2xx_ReadPage(4 + p, pageBuf + (p * 4))) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        int outIdx = 0;
-        for (int i = 7; i < 32 && outIdx < 47; i++) {
-          if (pageBuf[i] == 0xFE || pageBuf[i] == 0x00) break;
-          if (pageBuf[i] >= 32 && pageBuf[i] <= 126) {
-            currentMeta[outIdx++] = (char)pageBuf[i];
+      if (activeRfid == RFID_PN532) {
+        uint8_t pageBuf[32] = {0};
+        bool ok = true;
+        for (uint8_t p = 0; p < 8; p++) {
+          if (!nfc.ntag2xx_ReadPage(4 + p, pageBuf + (p * 4))) {
+            ok = false;
+            break;
           }
         }
-        currentMeta[outIdx] = '\0';
+        if (ok) {
+          int outIdx = 0;
+          for (int i = 7; i < 32 && outIdx < 47; i++) {
+            if (pageBuf[i] == 0xFE || pageBuf[i] == 0x00) break;
+            if (pageBuf[i] >= 32 && pageBuf[i] <= 126) {
+              currentMeta[outIdx++] = (char)pageBuf[i];
+            }
+          }
+          currentMeta[outIdx] = '\0';
+        }
       }
       if (cfg.isHub) lastSyncMs = 0;
+    } else if (activeRfid == RFID_PN5180 && currentOpenPrintTagHex[0] == '\0' && detectedOptHex[0] != '\0') {
+      strlcpy(currentOpenPrintTagHex, detectedOptHex, sizeof(currentOpenPrintTagHex));
     }
   } else if (strcmp(currentUid, "NONE") != 0) {
     // Tag is currently out of antenna range (e.g. rotated to opposite side of spool).
@@ -492,6 +837,8 @@ void scanNfcTag() {
                 latchedWeightG, settledGrams, currentUid);
         strlcpy(currentUid, "NONE", sizeof(currentUid));
         currentMeta[0] = '\0';
+        currentTagProtocol[0] = '\0';
+        currentOpenPrintTagHex[0] = '\0';
         latchedWeightG = 0.0f;
         serverSpoolIdentified = false;
         untaggedSpoolSinceMs = (rawGrams >= SPOOL_PRESENT_G) ? now : 0;
@@ -506,6 +853,8 @@ void scanNfcTag() {
       NET_LOG("NFC tag %s cleared (no spool weight on scale)", currentUid);
       strlcpy(currentUid, "NONE", sizeof(currentUid));
       currentMeta[0] = '\0';
+      currentTagProtocol[0] = '\0';
+      currentOpenPrintTagHex[0] = '\0';
       lastActivityMs = now;
       if (cfg.isHub) lastSyncMs = 0;
     }
@@ -864,7 +1213,9 @@ void handleRoot() {
   const char *unitLbl = cfg.useFahrenheit ? " F" : " C";
   html += "<div class='card'><b>Live:</b> " + String(rawGrams, 1) + " g | <b>Settled:</b> " + String(settledGrams, 1) +
           " g<br><b>RH:</b> " + String(humidity, 1) + "% | <b>Temp:</b> " + String(dispTemp, 1) +
-          String(unitLbl) + "<br><b>NFC UID:</b> " + String(currentUid) + " (" + htmlEscape(currentMeta) + ")";
+          String(unitLbl) + "<br><b>RFID Reader:</b> " + String(rfidReaderName()) +
+          (currentTagProtocol[0] ? (" (" + String(currentTagProtocol) + ")") : String("")) +
+          "<br><b>NFC UID:</b> " + String(currentUid) + " (" + htmlEscape(currentMeta) + ")";
   if (cfg.isHub && !setupPortalActive) {
     String syncAge = lastSyncAttemptMs > 0 ? (" (" + String((millis() - lastSyncAttemptMs) / 1000UL) + "s ago)") : "";
     html += "<br><b>Wi-Fi IP:</b> " + WiFi.localIP().toString() + " (Ch " + String(WiFi.channel()) + ", " + String(WiFi.RSSI()) + " dBm)" +
@@ -1298,6 +1649,11 @@ void pushFleetToSpoolCentral() {
   selfObj["temp_c"]       = round(tempC * 10.0) / 10.0;
   selfObj["nfc_uid"]      = currentUid;
   selfObj["spool_meta"]   = currentMeta;
+  selfObj["rfid_reader"]  = rfidReaderName();
+  selfObj["tag_protocol"] = currentTagProtocol;
+  if (currentOpenPrintTagHex[0] != '\0') {
+    selfObj["openprinttag_hex"] = currentOpenPrintTagHex;
+  }
 
   for (auto &n : fleetNodes) {
     if (millis() - n.lastSeenMs > 60000UL) continue;
@@ -1626,6 +1982,29 @@ void handleManualSync() {
   server.send(302, "text/plain", "");
 }
 
+void handleStatus() {
+  float dispTemp = cfg.useFahrenheit ? ((tempC * 9.0f / 5.0f) + 32.0f) : tempC;
+  const char *unitLbl = cfg.useFahrenheit ? " F" : " C";
+  String html = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<style>body{font-family:sans-serif;max-width:520px;margin:20px auto;padding:0 12px;background:#111;color:#eee}"
+                ".card{background:#1e1e1e;padding:12px;border-radius:8px;margin-bottom:14px;line-height:1.6}a{color:#6cf}</style></head><body>"
+                "<h2>SpoolCentral Node Status</h2><div class='card'>"
+                "<b>Node:</b> " + htmlEscape(cfg.displayName) + " (" + htmlEscape(cfg.nodeName) + ")<br>"
+                "<b>Firmware:</b> v" FW_VERSION " | <b>Role:</b> " + String(cfg.isHub ? "HUB" : "NODE") + "<br>"
+                "<b>RFID Reader:</b> " + String(rfidReaderName());
+  if (activeRfid == RFID_PN5180) {
+    html += " (FW " + String(pn5180FwVer[1]) + "." + String(pn5180FwVer[0]) +
+            ", Prod " + String(pn5180ProdVer[1]) + "." + String(pn5180ProdVer[0]) + ")";
+  }
+  html += "<br><b>Tag Protocol:</b> " + String(currentTagProtocol[0] ? currentTagProtocol : "NONE") +
+          "<br><b>NFC UID:</b> " + String(currentUid) +
+          "<br><b>Live / Settled:</b> " + String(rawGrams, 1) + " g / " + String(settledGrams, 1) + " g"
+          "<br><b>RH / Temp:</b> " + String(humidity, 1) + "% / " + String(dispTemp, 1) + String(unitLbl) +
+          "<br><b>Wi-Fi IP:</b> " + WiFi.localIP().toString() + " | <b>Last Sync:</b> " + htmlEscape(lastSyncStatus) +
+          "</div><a href='/'>&larr; Back to Setup</a></body></html>";
+  server.send(200, "text/html", html);
+}
+
 // ============================================================================
 // SETUP & MAIN LOOP
 // ============================================================================
@@ -1644,14 +2023,22 @@ void setup() {
   hasAht  = aht.begin();
   nfc.begin();
   hasPn532 = (nfc.getFirmwareVersion() != 0);
-  if (hasPn532) nfc.SAMConfig();
+  if (hasPn532) {
+    nfc.SAMConfig();
+    activeRfid = RFID_PN532;
+  } else if (initPn5180()) {
+    activeRfid = RFID_PN5180;
+  } else {
+    activeRfid = RFID_NONE;
+  }
 
   prefs.begin("drybox", true);
   bool isConfigured = prefs.isKey("pod");
   prefs.end();
 
   loadConfig();
-  Serial.println("SpoolCentral Node v" FW_VERSION " ready (send 'd' to toggle net debug, 'status' for diagnostics)");
+  Serial.printf("SpoolCentral Node v" FW_VERSION " ready | RFID=%s (send 'd' to toggle net debug, 'status' for diagnostics)\n",
+                rfidReaderName());
   if (netDebugEnabled) printNetDiagnostics();
 
   scale.begin(PIN_HX_DOUT, PIN_HX_SCK);
@@ -1671,6 +2058,7 @@ void setup() {
     const char *reason = !isConfigured ? "unconfigured" : bootBtnHeld ? "rst_button_held" : "missing_wifi_ssid";
     startSetupPortal(reason, false);
     server.on("/", handleRoot);
+    server.on("/status", handleStatus);
     server.on("/save", HTTP_POST, handleSave);
     server.on("/tare", handleTare);
     server.on("/scan", handleScan);
@@ -1726,6 +2114,7 @@ void setup() {
                     WIFI_BOOT_MAX_ATTEMPTS, (WIFI_BOOT_MAX_ATTEMPTS * WIFI_BOOT_ATTEMPT_MS) / 1000UL);
       startSetupPortal("wifi_timeout", true);
       server.on("/", handleRoot);
+      server.on("/status", handleStatus);
       server.on("/save", HTTP_POST, handleSave);
       server.on("/tare", handleTare);
       server.on("/scan", handleScan);
@@ -1770,6 +2159,7 @@ void setup() {
   }
 
   server.on("/", handleRoot);
+  server.on("/status", handleStatus);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/tare", handleTare);
   server.on("/scan", handleScan);

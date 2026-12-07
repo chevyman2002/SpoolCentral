@@ -559,6 +559,7 @@ export async function migrateRfidAndManualTracking() {
   await addColumn('pod_config', 'rfid_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
   await addColumn('pods', 'manual_spool_id', 'INT NULL');
   await addColumn('pods', 'missing_tag', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await addColumn('pods', 'rfid_reader', 'VARCHAR(16) COLLATE utf8mb4_general_ci NULL');
   await addIndexIfMissing('pods', 'idx_pods_manual_spool', 'manual_spool_id');
   await addForeignKeyIfMissing(
     'pods',
