@@ -1,0 +1,46 @@
+# SpoolCentral — Ultra-Light Single-Container SQLite Stack (~45 MB RAM)
+# Ideal for Raspberry Pi (Zero 2W, Pi 3/4/5), mini-PCs, and minimal homelabs.
+# Uses Node.js 24's built-in `node:sqlite` engine — no MariaDB container required!
+#
+# Usage:
+#   docker compose -f docker-compose.sqlite.yml up -d --build
+
+services:
+  spoolcentral:
+    build: .
+    container_name: spoolcentral
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      DB_CLIENT: sqlite
+      SQLITE_PATH: /app/data/spoolcentral.db
+      LOW_SPOOL_PCT: ${LOW_SPOOL_PCT:-15}
+      CONSUMPTION_DEADBAND_G: ${CONSUMPTION_DEADBAND_G:-2.0}
+      NODE_OFFLINE_THRESHOLD_SEC: ${NODE_OFFLINE_THRESHOLD_SEC:-60}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      # Optional: Home Assistant MQTT Auto-Discovery
+      MQTT_URL: ${MQTT_URL:-}
+      MQTT_USER: ${MQTT_USER:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_PREFIX: ${MQTT_PREFIX:-spoolcentral}
+      HA_DISCOVERY_PREFIX: ${HA_DISCOVERY_PREFIX:-homeassistant}
+      # Optional: Square POS Inventory Sync
+      SQUARE_ACCESS_TOKEN: ${SQUARE_ACCESS_TOKEN:-}
+      SQUARE_LOCATION_ID: ${SQUARE_LOCATION_ID:-}
+      SQUARE_ENV: ${SQUARE_ENV:-sandbox}
+      SQUARE_STORE_URL: ${SQUARE_STORE_URL:-}
+      # Optional: API Key Protection
+      NODE_API_KEY: ${NODE_API_KEY:-}
+      SPOOLCENTRAL_API_KEY: ${SPOOLCENTRAL_API_KEY:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - spoolcentral_data:/app/data
+      - spoolcentral_ota:/app/ota
+      - spoolcentral_logs:/app/logs
+
+volumes:
+  spoolcentral_data:
+  spoolcentral_ota:
+  spoolcentral_logs:

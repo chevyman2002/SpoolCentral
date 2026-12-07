@@ -1,0 +1,26 @@
+# Dependencies & VCS
+node_modules
+.git
+.github
+
+# Local environment & secrets
+.env
+.env.*
+
+# Runtime data & logs
+logs
+data
+*.log
+*.db
+*.db-wal
+*.db-shm
+
+# Hardware, CAD, firmware, tests, docs, and Home Assistant add-on build context
+openscad
+firmware
+esp32-C3-SuperMini
+test
+docs
+homeassistant-addon
+*.scad
+*.stl
