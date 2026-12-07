@@ -58,7 +58,9 @@ test('HTTP POST /api/pods/telemetry end-to-end integration', async () => {
 
     assert.equal(res1.status, 200);
     const body1 = await res1.json();
-    assert.deepEqual(body1, {
+    assert.equal(typeof body1.fw_update_available, 'boolean');
+    const { latest_fw: _lfw, fw_update_available: _fwAvail, ...body1Core } = body1;
+    assert.deepEqual(body1Core, {
       ok: true,
       unknown_uid: true,
       target_tag_url: null,
