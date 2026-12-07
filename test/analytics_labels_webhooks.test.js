@@ -203,6 +203,18 @@ test('Costing, Lot Mismatch warnings (Printers + Pre-Flight), Automatic Consumpt
       assert.equal('pod_id' in anBody.logs[0], false);
       assert.equal('pod_bay_name' in anBody.logs[0], false);
 
+      // 5b. Verify Environment Trends endpoint returns bucketed temp/humidity series with no legacy keys
+      const envRes = await fetch(`${baseUrl}/api/analytics/environment?timeframe=7d&node_id=${pod1}`);
+      assert.equal(envRes.status, 200);
+      const envBody = await envRes.json();
+      assert.equal(envBody.timeframe, '7d');
+      assert.ok(envBody.total_readings >= 1);
+      assert.equal(envBody.series.length, 1);
+      assert.equal(envBody.series[0].node_id, pod1);
+      assert.equal('pod_id' in envBody.series[0], false);
+      assert.equal(envBody.series[0].avg_rh, 15);
+      assert.ok(envBody.series[0].points.length >= 1);
+
       // 6. Thermal QR Labels (2x1 SVG & 2.25x1.25 printable HTML)
       const svgRes = await fetch(`${baseUrl}/api/spools/${spool1Id}/label?size=2x1&format=svg`);
       assert.equal(svgRes.status, 200);
