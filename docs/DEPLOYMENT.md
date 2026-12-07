@@ -330,10 +330,31 @@ When a slicer or Moonraker calls `PUT /api/v1/spool/:id/use` during or after a p
 
 ---
 
-## LAN OTA Firmware Hosting
+## Passive Printer Job Correlation & Scrap Tracking
 
-SpoolCentral hosts local over-the-air (OTA) firmware updates for ESP32-C3 Smart Drybox Nodes with zero cloud dependency:
+SpoolCentral remains **100% weight-authoritative** via your physical HX711 load cells, while optionally accepting passive print lifecycle webhooks on `POST /api/jobs/event` to tag real load-cell consumption with the exact G-code filename, slicer-vs-real purge variance, and failure/scrap cost:
 
+```bash
+# Example: Job started (Moonraker, PrusaLink, Home Assistant, Bambu LAN MQTT, or OctoPrint)
+curl -X POST http://<server-ip>:3000/api/jobs/event \
+  -H "Content-Type: application/json" \
+  -d '{"printer_id":"core_one","source":"prusalink","status":"started","filename":"gridfinity_2x4.bgcode","slicer_estimated_g":42.5}'
+
+# Example: Job completed, cancelled, or failed (correlates physical scale drops & flags scrap)
+curl -X POST http://<server-ip>:3000/api/jobs/event \
+  -H "Content-Type: application/json" \
+  -d '{"printer_id":"core_one","source":"prusalink","status":"completed","filename":"gridfinity_2x4.bgcode","slicer_estimated_g":42.5}'
+```
+
+View correlated job history and 30-day failure/scrap reports in **Analytics → Passive Print Job Correlation & Scrap Waste** or via `GET /api/jobs/history` and `GET /api/jobs/waste-summary`.
+
+---
+
+## LAN OTA Firmware Hosting & 1-Click Browser USB Flasher
+
+SpoolCentral hosts local over-the-air (OTA) firmware updates for ESP32-C3 Smart Drybox Nodes with zero cloud dependency, plus an **ESP Web Tools** browser USB flasher:
+
+- **1-Click Browser USB Flasher:** Open `http://<server-ip>:3000/flash.html` in Chrome or Edge (backed by `GET /api/ota/web-manifest.json`, preferring a merged `/ota/factory.bin` at offset `0x0` if staged, or `/ota/firmware.bin` at `0x10000`).
 - **Manifest:** `GET http://<server-ip>:3000/ota/manifest.json`
 - **Firmware Binary:** `GET http://<server-ip>:3000/ota/firmware.bin`
 - **Integrity & Bandwidth:** Every response includes exact `Content-Length`, `Cache-Control: no-cache`, and an `x-MD5` checksum header compatible with ESP32 `HTTPUpdate`. If a node sends a matching `x-ESP32-sketch-md5` header, SpoolCentral responds with `304 Not Modified`.
