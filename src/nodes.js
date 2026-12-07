@@ -1642,6 +1642,51 @@ router.get('/api/nodes/:id', wrap(async (req, res) => {
   res.json(decorateNode(pod));
 }));
 
+router.delete('/api/nodes/:id', wrap(async (req, res) => {
+  const podId = req.params.id;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[pod]] = await conn.query('SELECT pod_id, mac_address FROM pods WHERE pod_id = ? FOR UPDATE', [podId]);
+    if (!pod) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'node not found' });
+    }
+    await conn.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
+    if (pod.mac_address) {
+      await conn.query(
+        'DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ? OR target_mac = ?',
+        [podId, podId, pod.mac_address]
+      );
+      try {
+        await conn.query(
+          'DELETE FROM discovered_pods WHERE detected_by_master_id = ? OR mac_address = ?',
+          [podId, pod.mac_address]
+        );
+      } catch { /* unmigrated table fallback */ }
+    } else {
+      await conn.query(
+        'DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?',
+        [podId, podId]
+      );
+      try {
+        await conn.query('DELETE FROM discovered_pods WHERE detected_by_master_id = ?', [podId]);
+      } catch { /* unmigrated table fallback */ }
+    }
+    try {
+      await conn.query('UPDATE printer_slots SET assigned_pod_id = NULL WHERE assigned_pod_id = ?', [podId]);
+    } catch { /* unmigrated table fallback */ }
+    await conn.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
+    await conn.commit();
+    res.json({ ok: true, deleted_node_id: podId });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}));
+
 // Manually identify/assign a spool on a node without requiring an NFC tag (or clear manual assignment).
 router.post('/api/nodes/:nodeId/assign-spool', wrap(async (req, res) => {
   const podId = req.params.nodeId;

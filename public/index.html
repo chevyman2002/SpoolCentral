@@ -247,7 +247,7 @@ async function viewDash() {
   lastDashNodes = d.nodes || [];
   lastDashPrinters = d.printers || [];
   lastDiscoveredNodes = Array.isArray(discovered) ? discovered : [];
-  const latestFwVersion = otaInfo?.manifest?.version || '1.0.0';
+  const latestFwVersion = otaInfo?.manifest?.version || null;
 
   // 1. New Node Detected (ESP-NOW discovery), Swap-pending, Desiccant, and Unassigned NFC banners
   const discoveredBanner = lastDiscoveredNodes.length ? `<div class="alert-banner" style="border-color:var(--ok);background:rgba(47,143,78,0.12);flex-direction:column;align-items:stretch;gap:8px">
@@ -503,7 +503,7 @@ async function viewDash() {
     const rhEditorOpen = openRhEditorNodeId === nid;
 
     const roleTag = isStandardNodeRole(node.role) ? 'NODE' : (isHubRole(node.role) ? 'HUB' : String(node.role || 'hub').toUpperCase());
-    const needsOta = latestFwVersion && node.firmware_version && node.firmware_version !== latestFwVersion;
+    const needsOta = Boolean(latestFwVersion && otaInfo?.firmware_size_bytes > 0 && node.firmware_version && node.firmware_version !== latestFwVersion);
 
     return `<div class="card node-card ${cardStateCls}">
       <div class="row">
@@ -702,7 +702,7 @@ async function viewDash() {
   const nodeConfigCard = `<div class="card" style="margin-top:14px">
     <div class="row" style="flex-wrap:wrap">
       <h3 style="margin:0">Smart Drybox Fleet Config &amp; Local LAN OTA Updates</h3>
-      <span class="pill st-idle">Staged v${esc(latestFwVersion)}</span>
+      <span class="pill ${latestFwVersion && otaInfo?.firmware_size_bytes ? 'st-idle' : 'st-offline'}">${latestFwVersion && otaInfo?.firmware_size_bytes ? `Staged v${esc(latestFwVersion)}` : 'No firmware staged'}</span>
     </div>
     <p class="mute" style="margin:6px 0 10px">Upload a compiled ESP32-C3 <code>.bin</code> firmware image and roll out OTA updates to a single node or the entire fleet, or update the NDEF storefront redirect URL.</p>
     <div class="two" style="padding:10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);margin-bottom:12px">
@@ -710,7 +710,7 @@ async function viewDash() {
         <label>Upload Compiled ESP32-C3 Firmware (.bin)</label>
         <input type="file" id="otaBinFile" accept=".bin">
         <label>Release Version</label>
-        <input id="otaVersion" placeholder="e.g. 1.2.1" value="${esc(latestFwVersion)}">
+        <input id="otaVersion" placeholder="e.g. 1.2.1" value="${esc(latestFwVersion || '')}">
       </div>
       <div>
         <label>Release Notes (optional)</label>
@@ -752,7 +752,7 @@ async function viewDash() {
       <div>
         <b>Config Sequence:</b> <code id="cfgSeqDisplay">#${nodeCfg.cfg_seq || 1}</code>
         &nbsp;·&nbsp;
-        <b>Firmware:</b> <code>${esc(latestFwVersion)}</code> (${otaInfo.firmware_size_bytes ? `${otaInfo.firmware_size_bytes} B` : 'No bin'})
+        <b>Firmware:</b> <code>${esc(latestFwVersion || 'None')}</code> (${otaInfo.firmware_size_bytes ? `${otaInfo.firmware_size_bytes} B` : 'No bin'})
         &nbsp;·&nbsp;
         <a href="/ota/manifest.json" target="_blank" class="lnk">manifest.json</a>
         &nbsp;·&nbsp;
@@ -2794,7 +2794,7 @@ async function viewSpools() {
           ${isEmpty ? '<span class="mute">Empty</span> ' : `<button class="s" data-ld="${s.id}">${s.loaded_printer ? 'Move / load' : 'Load'}</button> `}<button class="s" data-dry-spool="${s.id}">🔥 Dry</button> <button class="s" data-set-loc="${s.id}">📍 Loc</button> <button class="s" data-spool-details="${s.id}">📊 Usage</button> <button class="s" data-thermal-lbl="${s.id}">🏷️ Print Spool Label</button>
           <button class="s" data-es="${s.id}">Edit</button> <button class="s" data-w="${s.id}" data-remaining="${s.remaining_weight_g}" data-initial="${s.initial_weight_g}">Set weight</button> <button class="d" data-a="${s.id}">Archive</button>
         `}</td></tr>`;
-    }).join('')}</table>` : `<p class="mute">${spoolFilter === 'shelved' ? 'No shelved partial spools match this filter.' : 'No spools match this filter.'}</p>`) + '</div>';
+    }).join('')}</table>` : `<p class="mute">${!spools.length ? 'No spools tracked yet. Click "Add filament" to add your first spool.' : spoolFilter === 'shelved' ? 'No shelved partial spools match this filter.' : 'No spools match this filter.'}</p>`) + '</div>';
   const items = els => [...els].map(e => ({ code: e.dataset.code || e.dataset.pl, name: e.dataset.name, copies: Number(e.dataset.copies) }));
   $('#addInv').onclick = () => addForm();
   $('#addBulkBtn').onclick = () => openBulkPackModal(null, allLocationNames);
@@ -3302,13 +3302,22 @@ async function viewAnalytics() {
   const s = data.summary || { total_grams: 0, total_cost: 0, avg_cost_per_gram: 0, event_count: 0 };
   const tfBtn = (k, lbl) => `<button type="button" class="filter-pill" data-an-tf="${k}" aria-pressed="${analyticsTimeframe === k}">${lbl}</button>`;
 
-  const envSeries = envData?.series || [];
-  const envNodes = envData?.nodes || [];
+  let envSeries = envData?.series || [];
+  let envNodes = envData?.nodes || [];
+  if (analyticsEnvNode !== 'all' && !envNodes.some(n => n.node_id === analyticsEnvNode)) {
+    analyticsEnvNode = 'all';
+    if (envNodes.length) {
+      envData = await api(`/api/analytics/environment?timeframe=${encodeURIComponent(analyticsTimeframe)}`).catch(() => envData);
+      envSeries = envData?.series || [];
+      envNodes = envData?.nodes || [];
+    }
+  }
   const rhPalette = ['#4cc3ae', '#5dade2', '#f5b041', '#bb8fce', '#ec7063', '#58d68d'];
   const tempPalette = ['#f28a1a', '#5dade2', '#4cc3ae', '#bb8fce', '#ec7063', '#58d68d'];
   const convTemp = c => c == null ? null : (tempUnit === 'C' ? Number(c) : +((Number(c) * 9 / 5) + 32).toFixed(1));
   const tempUnitLbl = tempUnit === 'C' ? '°C' : '°F';
   const rhThresh = envSeries.length ? Math.min(...envSeries.map(x => Number(x.max_rh_threshold ?? 20))) : 20;
+  const noNodesEmptyMsg = 'No smart drybox nodes registered yet. Sensor readings appear here once a node checks in.';
 
   const envSection = `
     <div class="row" style="margin-top:6px;margin-bottom:8px;flex-wrap:wrap;gap:8px">
@@ -3331,7 +3340,7 @@ async function viewAnalytics() {
           colorPalette: rhPalette,
           thresholdVal: rhThresh,
           thresholdLabel: `${rhThresh}% max RH`,
-          emptyMsg: 'No humidity readings recorded in this timeframe yet.'
+          emptyMsg: envNodes.length ? 'No humidity readings recorded in this timeframe yet.' : noNodesEmptyMsg
         })}
       </div>
       <div class="card">
@@ -3341,7 +3350,7 @@ async function viewAnalytics() {
           valueFn: p => convTemp(p.temp_c),
           unit: tempUnitLbl,
           colorPalette: tempPalette,
-          emptyMsg: 'No temperature readings recorded in this timeframe yet.'
+          emptyMsg: envNodes.length ? 'No temperature readings recorded in this timeframe yet.' : noNodesEmptyMsg
         })}
       </div>
     </div>
@@ -3551,7 +3560,7 @@ async function viewSettings() {
     api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
     api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} })),
     api('/api/mqtt/status').catch(() => ({ enabled: false, connected: false, broker_url: '', username: '', has_password: false, prefix: 'spoolcentral', discovery_prefix: 'homeassistant' })),
-    api('/api/catalog/status').catch(() => ({ total_entries: 61, source: 'builtin', last_synced_at: null }))
+    api('/api/catalog/status').catch(() => ({ total_entries: 0, source: 'unavailable', last_synced_at: null }))
   ]);
   const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 };
   const autoUpdNodes = Boolean(updSet.auto_update_nodes);

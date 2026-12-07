@@ -241,7 +241,9 @@ test('POST /api/nodes/telemetry auto-provisions ISO15693 OpenPrintTag spool and 
 
   const cleanup = async () => {
     await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [testNodeId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [testNodeId]);
     await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [testNodeId]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [testNodeId, testNodeId]);
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [testNodeId]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeId]);
     await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?)', [iso15693Uid1, iso15693Uid2]);

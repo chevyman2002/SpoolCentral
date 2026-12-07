@@ -70,6 +70,11 @@ test('Printers CRUD (1-16+ slots), Node/Spool Slot Assignment, 2-Click Swap, On-
   let spoolMatchId = null;
 
   const cleanup = async () => {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id IN (?, ?)', [nodeLow, nodeMatch]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?)', [nodeLow, nodeMatch]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?)', [nodeLow, nodeMatch]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id IN (?, ?) OR master_pod_id IN (?, ?)', [nodeLow, nodeMatch, nodeLow, nodeMatch]);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?)', [nodeLow, nodeMatch]);
     await pool.query('DELETE FROM printer_slots WHERE printer_id = ?', [printerId]);
     try { await pool.query('DELETE FROM active_printer_slots WHERE printer_id = ?', [printerId]); } catch { /* ignore */ }
     await pool.query('DELETE FROM printers WHERE id = ?', [printerId]);

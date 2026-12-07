@@ -54,9 +54,11 @@ test('Weight-driven telemetry records consumption events into weight_usage_event
   let spoolId = null;
 
   const cleanup = async () => {
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [podId]);
     if (spoolId) await pool.query('DELETE FROM weight_usage_events WHERE spool_id = ?', [spoolId]);
     await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [podId]);
     await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [podId, podId]);
     await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [podId]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
     await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [uid]);

@@ -81,8 +81,15 @@ test('ESP-NOW discovery, Identify, JOIN_CLUSTER & PROMOTE_HUB adoption, Zone bul
   const origFirmware = fs.existsSync(firmwarePath) ? fs.readFileSync(firmwarePath) : null;
 
   const cleanup = async () => {
-    await pool.query('DELETE FROM pod_commands WHERE master_pod_id = ? OR target_mac IN (?, ?)', [hubId, nodeMac, promoteMac]);
-    await pool.query('DELETE FROM discovered_pods WHERE mac_address IN (?, ?)', [nodeMac, promoteMac]);
+    await pool.query(
+      'DELETE FROM pod_commands WHERE master_pod_id IN (?, ?, ?) OR target_pod_id IN (?, ?, ?) OR target_mac IN (?, ?)',
+      [nodeId, promoteNodeId, hubId, nodeId, promoteNodeId, hubId, nodeMac, promoteMac]
+    );
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?, ?)', [nodeId, promoteNodeId, hubId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id IN (?, ?, ?)', [nodeId, promoteNodeId, hubId]);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id IN (?, ?, ?)', [nodeId, promoteNodeId, hubId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id IN (?, ?, ?)', [nodeId, promoteNodeId, hubId]);
+    await pool.query('DELETE FROM discovered_pods WHERE mac_address IN (?, ?) OR detected_by_master_id = ?', [nodeMac, promoteMac, hubId]);
     await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?, ?)', [nodeId, promoteNodeId, hubId]);
     if (origManifest) fs.writeFileSync(manifestPath, origManifest);
     if (origFirmware) fs.writeFileSync(firmwarePath, origFirmware);

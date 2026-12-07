@@ -217,6 +217,11 @@ test('Spoolman full read+write API lifecycle (filament, spool, PATCH, PUT /use s
   const liveNfcUid = '04998877665544';
 
   const cleanup = async () => {
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id = ?', [liveNodeId]);
+    await pool.query('DELETE FROM pod_commands WHERE target_pod_id = ? OR master_pod_id = ?', [liveNodeId, liveNodeId]);
+    await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [liveNodeId]);
+    await pool.query('DELETE FROM consumption_logs WHERE pod_id = ?', [liveNodeId]);
+    await pool.query('DELETE FROM weight_usage_events WHERE pod_id = ?', [liveNodeId]);
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [liveNodeId]);
     if (createdSpoolIds.length > 0) {
       await pool.query(`DELETE FROM weight_usage_events WHERE spool_id IN (${createdSpoolIds.map(() => '?').join(',')})`, createdSpoolIds);
