@@ -95,27 +95,28 @@ test('OTA: GET /api/ota/info returns diagnostic metadata', async () => {
   });
 });
 
-test('Pods Config: GET & POST /api/pods/config updates target_tag_url and increments cfg_seq', async () => {
+test('Nodes Config: GET & POST /api/nodes/config updates target_tag_url and increments cfg_seq', async () => {
   await withOtaServer(async baseUrl => {
-    // 1. Initial GET /api/pods/config
-    const getRes = await fetch(`${baseUrl}/api/pods/config`);
+    // 1. Initial GET /api/nodes/config
+    const getRes = await fetch(`${baseUrl}/api/nodes/config`);
     assert.equal(getRes.status, 200);
     const initialConfig = await getRes.json();
     assert.ok(initialConfig.cfg_seq >= 1);
+    assert.equal('pods' in initialConfig, false);
 
-    // 2. Insert test pod
-    const testPodId = 'pod-cfg-test-01';
-    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPodId]);
+    // 2. Insert test node
+    const testNodeId = 'node-cfg-test-01';
+    await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeId]);
     await pool.query(
       `INSERT INTO pods (pod_id, bay_name, cfg_seq, status) VALUES (?, 'Config Test Bay', ?, 'settled')`,
-      [testPodId, initialConfig.cfg_seq]
+      [testNodeId, initialConfig.cfg_seq]
     );
 
     const testUid = '04A9B8C7D6E5F4';
     try {
-      // 3. POST /api/pods/config to update storefront redirect URL, thermal drift coeff, and bump seq
+      // 3. POST /api/nodes/config to update storefront redirect URL, thermal drift coeff, and bump seq
       const newStoreUrl = 'https://mystore-test.square.site';
-      const postRes = await fetch(`${baseUrl}/api/pods/config`, {
+      const postRes = await fetch(`${baseUrl}/api/nodes/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -126,14 +127,15 @@ test('Pods Config: GET & POST /api/pods/config updates target_tag_url and increm
       assert.equal(postRes.status, 200);
       const postBody = await postRes.json();
       assert.equal(postBody.ok, true);
+      assert.equal('pod_id' in postBody, false);
       assert.equal(postBody.target_tag_url, newStoreUrl);
       assert.equal(postBody.grams_per_deg_c, 0.125);
       assert.equal(postBody.cfg_seq, initialConfig.cfg_seq + 1);
 
-      // Verify all pods received the bumped cfg_seq and drift coeff
-      const [[updatedPod]] = await pool.query('SELECT cfg_seq, grams_per_deg_c FROM pods WHERE pod_id = ?', [testPodId]);
-      assert.equal(updatedPod.cfg_seq, postBody.cfg_seq);
-      assert.equal(Number(updatedPod.grams_per_deg_c), 0.125);
+      // Verify all nodes received the bumped cfg_seq and drift coeff
+      const [[updatedNode]] = await pool.query('SELECT cfg_seq, grams_per_deg_c FROM pods WHERE pod_id = ?', [testNodeId]);
+      assert.equal(updatedNode.cfg_seq, postBody.cfg_seq);
+      assert.equal(Number(updatedNode.grams_per_deg_c), 0.125);
 
       // 4. Verify telemetry uses the new URL and returns grams_per_deg_c
       await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [testUid]);
@@ -143,11 +145,11 @@ test('Pods Config: GET & POST /api/pods/config updates target_tag_url and increm
         [testUid]
       );
 
-      const telemRes = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const telemRes = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pod_id: testPodId,
+          node_id: testNodeId,
           nfc_uid: testUid,
           gross_weight_g: 1000.0,
           status: 'settled',
@@ -169,7 +171,7 @@ test('Pods Config: GET & POST /api/pods/config updates target_tag_url and increm
       await pool.query('UPDATE pods SET grams_per_deg_c = ?', [initialConfig.grams_per_deg_c ?? 0]);
       await pool.query('DELETE FROM spool_usage_events WHERE spool_id IN (SELECT id FROM spools WHERE nfc_uid = ?)', [testUid]);
       await pool.query('DELETE FROM spools WHERE nfc_uid = ?', [testUid]);
-      await pool.query('DELETE FROM pods WHERE pod_id = ?', [testPodId]);
+      await pool.query('DELETE FROM pods WHERE pod_id = ?', [testNodeId]);
     }
   });
 });

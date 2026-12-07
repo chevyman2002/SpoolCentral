@@ -53,23 +53,23 @@ const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : 
  * 1. spool custom override (`spool.empty_tare_grams`)
  * 2. spool linked tare profile (`spool_tare_profiles.empty_weight_grams`)
  * 3. spool legacy column (`spool.empty_spool_tare_g` / `spool.tare_weight_g`)
- * 4. pod custom override (`pod.empty_tare_grams`)
- * 5. pod linked tare profile (`pod_tare_profile.empty_weight_grams`)
+ * 4. node custom override (`node.empty_tare_grams`)
+ * 5. node linked tare profile (`node_tare_profile.empty_weight_grams`)
  * 6. fallback 200.0g
  */
 export function resolveEffectiveTare({
   spoolCustomTare = null,
   spoolProfileWeight = null,
   spoolLegacyTare = null,
-  podCustomTare = null,
-  podProfileWeight = null
+  nodeCustomTare = null,
+  nodeProfileWeight = null
 } = {}) {
   const candidates = [
     num(spoolCustomTare),
     num(spoolProfileWeight),
     num(spoolLegacyTare),
-    num(podCustomTare),
-    num(podProfileWeight),
+    num(nodeCustomTare),
+    num(nodeProfileWeight),
     DEFAULT_TARE_GRAMS
   ];
   for (const val of candidates) {

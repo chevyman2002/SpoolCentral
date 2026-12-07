@@ -125,8 +125,8 @@ function buildSpoolmanCatalog(spoolRows, typeRows) {
       spoolCustomTare: s.empty_tare_grams,
       spoolProfileWeight: s.tp_weight,
       spoolLegacyTare: s.empty_spool_tare_g ?? s.tare_weight_g,
-      podCustomTare: s.pod_empty_tare_grams,
-      podProfileWeight: s.pod_tp_weight
+      nodeCustomTare: s.pod_empty_tare_grams,
+      nodeProfileWeight: s.pod_tp_weight
     });
 
     const key = `${vendor.name.toLowerCase()}|${String(s.material || '').toLowerCase()}|${String(s.color_name || '').toLowerCase()}`;

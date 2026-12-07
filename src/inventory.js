@@ -51,7 +51,7 @@ router.get('/api/inventory', wrap(async (req, res) => {
     `SELECT sp.*, s.printer_id AS loaded_printer, s.slot_number AS loaded_slot, pr.name AS loaded_name,
             tp.brand AS tp_brand, tp.spool_material AS tp_material,
             tp.spool_size_grams AS tp_size, tp.empty_weight_grams AS tp_weight,
-            pod.gross_weight_g AS live_gross_weight_g, pod.pod_id AS active_pod_id,
+            pod.gross_weight_g AS live_gross_weight_g, pod.pod_id AS active_node_id,
             loc.qr_code_id AS location_qr_code
      FROM spools sp
      LEFT JOIN printer_slots s ON s.assigned_spool_id = sp.id

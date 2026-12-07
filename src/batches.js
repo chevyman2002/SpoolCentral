@@ -10,10 +10,10 @@ const wrap = fn => (req, res) => fn(req, res).catch(e => {
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 /**
- * Resolves the active production batch for a pod's linked printer (or falls back to an
- * active global / all-pods batch where printer_id IS NULL).
+ * Resolves the active production batch for a node's linked printer (or falls back to an
+ * active global / all-nodes batch where printer_id IS NULL).
  */
-export async function resolveActiveBatchForPod(connOrPool, printerId = null) {
+export async function resolveActiveBatchForNode(connOrPool, printerId = null) {
   try {
     if (printerId) {
       const [[exact]] = await connOrPool.query(
@@ -168,7 +168,7 @@ router.get('/api/batches/:id', wrap(async (req, res) => {
   const [hydrated] = await hydrateBatches(pool, [row]);
   const [events] = await pool.query(
     `SELECT e.*, s.qr_code_id, s.brand, s.material, s.color_name, s.color_hex,
-            p.bay_name AS pod_bay_name,
+            p.bay_name AS node_bay_name,
             COALESCE(NULLIF(e.printer_label, ''), pr.name, p.printer_label) AS printer_name
      FROM weight_usage_events e
      LEFT JOIN spools s ON s.id = e.spool_id
@@ -179,7 +179,8 @@ router.get('/api/batches/:id', wrap(async (req, res) => {
      LIMIT 100`,
     [req.params.id]
   );
-  res.json({ ...hydrated, events });
+  const cleanEvents = events.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null }));
+  res.json({ ...hydrated, events: cleanEvents });
 }));
 
 router.post('/api/batches', wrap(async (req, res) => {

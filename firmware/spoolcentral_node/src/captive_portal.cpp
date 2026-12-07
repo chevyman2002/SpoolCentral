@@ -109,7 +109,7 @@ void CaptivePortal::handleSave() {
   String ssid      = server_.arg("ssid");
   String pass      = server_.arg("pass");
   String serverUrl = server_.arg("server");
-  String nodeId    = server_.hasArg("node_id") ? server_.arg("node_id") : server_.arg("pod_id");
+  String nodeId    = server_.arg("node_id");
   String bayName   = server_.arg("bay_name");
 
   ssid.trim();

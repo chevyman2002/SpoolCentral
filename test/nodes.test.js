@@ -30,15 +30,15 @@ test('resolveTargetTagUrl formats URL based on environment or returns null', () 
   }
 });
 
-test('normalizeNodeRole maps legacy master/slave/cluster_node roles to hub/node', () => {
-  assert.equal(normalizeNodeRole('MASTER'), 'hub');
+test('normalizeNodeRole accepts canonical hub/node roles and falls back cleanly', () => {
+  assert.equal(normalizeNodeRole('HUB'), 'hub');
   assert.equal(normalizeNodeRole('hub'), 'hub');
-  assert.equal(normalizeNodeRole('SLAVE'), 'node');
-  assert.equal(normalizeNodeRole('CLUSTER_NODE'), 'node');
+  assert.equal(normalizeNodeRole('NODE'), 'node');
   assert.equal(normalizeNodeRole('node'), 'node');
+  assert.equal(normalizeNodeRole('unknown', 'node'), 'node');
 });
 
-test('processNodeTelemetry rejects missing or invalid node_id / pod_id', async () => {
+test('processNodeTelemetry rejects missing or invalid node_id', async () => {
   await assert.rejects(processNodeTelemetry(pool, {}), { status: 400 });
   await assert.rejects(processNodeTelemetry(pool, { node_id: '   ' }), { status: 400 });
 });

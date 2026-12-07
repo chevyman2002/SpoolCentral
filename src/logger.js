@@ -7,15 +7,13 @@ import { redactSensitivePayload } from './security.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const LOG_DIR = path.resolve(process.env.LOG_DIR || path.join(__dirname, '../logs'));
 export const LOG_RETENTION_DAYS = Math.max(1, Number(process.env.LOG_RETENTION_DAYS || 7));
-const LOG_FILE_RE = /^(?:spoolcentral|spoolsync)-(\d{4}-\d{2}-\d{2})\.log$/;
+const LOG_FILE_RE = /^spoolcentral-(\d{4}-\d{2}-\d{2})\.log$/;
 
 // High-frequency UI polling GET endpoints skipped from raw request logs unless they return an error (>= 400).
 const QUIET_POLL_PATHS = new Set([
   '/api/dashboard',
   '/api/nodes/discovered',
   '/api/nodes/config',
-  '/api/pods/discovered',
-  '/api/pods/config',
   '/api/firmware',
   '/api/ota/info',
   '/api/tare-profiles',
@@ -35,14 +33,6 @@ export function getLogFilePath(dateKey = localDateKey(), logDir = LOG_DIR) {
   return path.join(logDir, `spoolcentral-${dateKey}.log`);
 }
 
-function resolveExistingLogFilePath(dateKey = localDateKey(), logDir = LOG_DIR) {
-  const primary = path.join(logDir, `spoolcentral-${dateKey}.log`);
-  if (fs.existsSync(primary)) return primary;
-  const legacy = path.join(logDir, `spoolsync-${dateKey}.log`);
-  if (fs.existsSync(legacy)) return legacy;
-  return primary;
-}
-
 function ensureLogDir(logDir = LOG_DIR) {
   if (!fs.existsSync(logDir)) {
     fs.mkdirSync(logDir, { recursive: true });
@@ -50,7 +40,7 @@ function ensureLogDir(logDir = LOG_DIR) {
 }
 
 /**
- * Deletes daily spoolcentral-YYYY-MM-DD.log (and legacy spoolsync-YYYY-MM-DD.log) files older than retentionDays.
+ * Deletes daily spoolcentral-YYYY-MM-DD.log files older than retentionDays.
  */
 export function pruneOldLogs(retentionDays = LOG_RETENTION_DAYS, logDir = LOG_DIR, nowDate = new Date()) {
   ensureLogDir(logDir);
@@ -196,7 +186,7 @@ export function listLogFiles(logDir = LOG_DIR) {
 
 export function readLogEntries({ date = localDateKey(), limit = 200, filter = '', logDir = LOG_DIR } = {}) {
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? String(date) : localDateKey();
-  const filePath = resolveExistingLogFilePath(safeDate, logDir);
+  const filePath = getLogFilePath(safeDate, logDir);
   if (!fs.existsSync(filePath)) return { date: safeDate, file_exists: false, entries: [] };
   const raw = fs.readFileSync(filePath, 'utf8');
   const needle = String(filter || '').trim().toLowerCase();
@@ -237,7 +227,7 @@ router.get('/api/logs', (req, res) => {
 
 router.get('/api/logs/download', (req, res) => {
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : localDateKey();
-  const filePath = resolveExistingLogFilePath(safeDate);
+  const filePath = getLogFilePath(safeDate);
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: `No log file found for ${safeDate}` });
   res.download(filePath, `spoolcentral-${safeDate}.log`);
 });

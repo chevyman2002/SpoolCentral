@@ -1,8 +1,8 @@
 // ============================================================================
-// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.6)
+// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.7)
 // Single Binary for Hub Bridge + Nodes | ESP-NOW + SpoolCentral HTTP
 // ============================================================================
-#define FW_VERSION "8.6"
+#define FW_VERSION "8.7"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -325,8 +325,8 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 // ============================================================================
 // PREFERENCES LOAD / SAVE (Brand-Agnostic MAC-Based Default Naming)
 // NOTE: NVS namespace "drybox" and existing key names ("isMaster", "pod", etc.)
-//       are preserved unchanged so live v8.4 nodes retain Wi-Fi, calibration,
-//       and identity across LAN OTA upgrades to v8.5.
+//       are preserved unchanged so live nodes retain Wi-Fi, calibration,
+//       and identity across LAN OTA upgrades to v8.7.
 // ============================================================================
 void buildDefaultNodeName(char *out, size_t outSize) {
   uint8_t mac[6] = {0};
@@ -930,8 +930,8 @@ void handleRoot() {
 
 void handleSave() {
   if (server.hasArg("role")) cfg.isHub = (server.arg("role") == "1");
-  if (server.hasArg("node") || server.hasArg("pod")) {
-    String v = server.hasArg("node") ? server.arg("node") : server.arg("pod");
+  if (server.hasArg("node") || server.hasArg("node_id")) {
+    String v = server.hasArg("node") ? server.arg("node") : server.arg("node_id");
     v.trim();
     if (v.length() > 0) {
       strlcpy(cfg.nodeName, v.c_str(), sizeof(cfg.nodeName));
@@ -970,7 +970,7 @@ void handleTare() {
 
 void handleIdentifyHttp() {
   uint8_t sec = server.hasArg("sec") ? constrain(server.arg("sec").toInt(), 1, 60) : 10;
-  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("pod") ? server.arg("pod") : "");
+  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("node_id") ? server.arg("node_id") : "");
   targetNode.trim();
   if (targetNode.length() == 0 || targetNode.equalsIgnoreCase(cfg.nodeName)) {
     triggerIdentify(sec);
@@ -989,7 +989,7 @@ void handleIdentifyHttp() {
 }
 
 void handleRemoteTareHttp() {
-  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("pod") ? server.arg("pod") : "");
+  String targetNode = server.hasArg("node") ? server.arg("node") : (server.hasArg("node_id") ? server.arg("node_id") : "");
   targetNode.trim();
   if (targetNode.length() == 0 || targetNode.equalsIgnoreCase(cfg.nodeName)) {
     performTare();
@@ -1281,12 +1281,9 @@ void pushFleetToSpoolCentral() {
   }
 
   JsonDocument doc;
-  JsonArray arr = doc["pods"].to<JsonArray>();
+  JsonArray arr = doc["nodes"].to<JsonArray>();
 
   JsonObject selfObj = arr.add<JsonObject>();
-  selfObj["pod"]          = cfg.nodeName;
-  selfObj["node"]         = cfg.nodeName;
-  selfObj["pod_id"]       = cfg.nodeName;
   selfObj["node_id"]      = cfg.nodeName;
   selfObj["role"]         = cfg.isHub ? "hub" : "node";
   selfObj["printer"]      = cfg.printerName;
@@ -1307,9 +1304,6 @@ void pushFleetToSpoolCentral() {
     char nodeMacStr[18];
     formatMacStr(n.pkt.mac, nodeMacStr, sizeof(nodeMacStr));
     JsonObject obj = arr.add<JsonObject>();
-    obj["pod"]        = n.pkt.nodeName;
-    obj["node"]       = n.pkt.nodeName;
-    obj["pod_id"]     = n.pkt.nodeName;
     obj["node_id"]    = n.pkt.nodeName;
     obj["role"]       = "node";
     obj["printer"]    = n.pkt.printerName;
@@ -1445,11 +1439,7 @@ void pushFleetToSpoolCentral() {
         };
         if (respDoc["nodes"].is<JsonArray>()) {
           for (JsonObject item : respDoc["nodes"].as<JsonArray>()) {
-            applyNodeResp(item, item["node_id"] | (item["pod_id"] | (const char *)nullptr));
-          }
-        } else if (respDoc["pods"].is<JsonArray>()) {
-          for (JsonObject item : respDoc["pods"].as<JsonArray>()) {
-            applyNodeResp(item, item["node_id"] | (item["pod_id"] | (const char *)nullptr));
+            applyNodeResp(item, item["node_id"] | (const char *)nullptr);
           }
         } else {
           applyNodeResp(respDoc.as<JsonObject>(), cfg.nodeName);

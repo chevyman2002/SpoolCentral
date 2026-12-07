@@ -39,7 +39,7 @@ test('colorDistanceRgb & rankReplacementMatches rank exact brand+material and cl
     [
       { source: 'shelf_spool', brand: 'Overture', material: 'PETG', color_name: 'Orange', color_hex: '#FF5500', net_filament_grams: 900 },
       { source: 'shelf_spool', brand: 'Prusament', material: 'PETG', color_name: 'Blue', color_hex: '#0044FF', net_filament_grams: 950 },
-      { source: 'pod', brand: 'Prusament', material: 'PETG', color_name: 'Signal Orange', color_hex: '#FA5A05', net_filament_grams: 750 },
+      { source: 'node', brand: 'Prusament', material: 'PETG', color_name: 'Signal Orange', color_hex: '#FA5A05', net_filament_grams: 750 },
       { source: 'shelf_spool', brand: 'Prusament', material: 'PLA', color_name: 'Orange', color_hex: '#FF5500', net_filament_grams: 1000 }
     ]
   );
@@ -57,12 +57,12 @@ test('colorDistanceRgb & rankReplacementMatches rank exact brand+material and cl
   assert.equal(ranked[2].exact_brand_material, false);
 });
 
-test('Printers CRUD (1-16+ slots), Pod/Spool Slot Assignment, 2-Click Swap, On-Demand Ping, and Smart Matchmaker', async () => {
+test('Printers CRUD (1-16+ slots), Node/Spool Slot Assignment, 2-Click Swap, On-Demand Ping, and Smart Matchmaker', async () => {
   await migratePrintersAndSlots();
 
   const printerId = 'test_indx_8tool';
-  const podLow = 'pod-ps-low';
-  const podMatch = 'pod-ps-match';
+  const nodeLow = 'node-ps-low';
+  const nodeMatch = 'node-ps-match';
   const uidLow = '0477AA00000001';
   const uidMatch = '0477AA00000002';
   let spoolShelfId = null;
@@ -73,7 +73,7 @@ test('Printers CRUD (1-16+ slots), Pod/Spool Slot Assignment, 2-Click Swap, On-D
     await pool.query('DELETE FROM printer_slots WHERE printer_id = ?', [printerId]);
     try { await pool.query('DELETE FROM active_printer_slots WHERE printer_id = ?', [printerId]); } catch { /* ignore */ }
     await pool.query('DELETE FROM printers WHERE id = ?', [printerId]);
-    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?)', [podLow, podMatch]);
+    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?)', [nodeLow, nodeMatch]);
     await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?) OR qr_code_id = ?', [uidLow, uidMatch, 'SPOOL-PS-SHELF']);
   };
 
@@ -101,7 +101,7 @@ test('Printers CRUD (1-16+ slots), Pod/Spool Slot Assignment, 2-Click Swap, On-D
       assert.equal(printer.slots[0].label, 'Tool 1');
       assert.equal(printer.slots[7].label, 'Tool 8');
 
-      // Seed spools: 1 low PETG (32g live on podLow), 1 ready exact match PETG (820g on unassigned podMatch), 1 shelf PETG (same brand/mat, farther color)
+      // Seed spools: 1 low PETG (32g live on nodeLow), 1 ready exact match PETG (820g on unassigned nodeMatch), 1 shelf PETG (same brand/mat, farther color)
       const [sLow] = await pool.query(
         `INSERT INTO spools (qr_code_id, nfc_uid, brand, material, color_name, color_hex, initial_weight_g, remaining_weight_g, empty_spool_tare_g, status)
          VALUES ('SPOOL-PS-LOW', ?, 'MatchBrandTest', 'PETG', 'Vibrant Orange', '#FF5500', 1000, 32, 200, 'active')`,
@@ -127,29 +127,34 @@ test('Printers CRUD (1-16+ slots), Pod/Spool Slot Assignment, 2-Click Swap, On-D
          VALUES
            (?, 'Drybox Low', ?, 232.0, 32.0, 15.0, 'settled', NOW()),
            (?, 'Drybox Spare', ?, 1020.0, 820.0, 14.0, 'settled', NOW())`,
-        [podLow, uidLow, podMatch, uidMatch]
+        [nodeLow, uidLow, nodeMatch, uidMatch]
       );
 
-      // 2. Assign podLow (live 32g net) to Tool 1 -> triggers low_filament (32g <= 50g threshold)
+      // 2. Assign nodeLow (live 32g net) to Tool 1 -> triggers low_filament (32g <= 50g threshold)
       const assignRes = await fetch(`${baseUrl}/api/printers/${printerId}/slots/1`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label: 'Tool 1 (Main)', assigned_pod_id: podLow })
+        body: JSON.stringify({ label: 'Tool 1 (Main)', assigned_node_id: nodeLow })
       });
       assert.equal(assignRes.status, 200);
       const assignBody = await assignRes.json();
       assert.equal(assignBody.slot.label, 'Tool 1 (Main)');
-      assert.equal(assignBody.slot.assigned_pod_id, podLow);
+      assert.equal(assignBody.slot.assigned_node_id, nodeLow);
+      assert.equal(assignBody.slot.node_id, nodeLow);
+      assert.equal('assigned_pod_id' in assignBody.slot, false);
+      assert.equal('pod_id' in assignBody.slot, false);
+      assert.equal('pod_bay_name' in assignBody.slot, false);
       assert.equal(assignBody.slot.net_filament_grams, 32);
       assert.equal(assignBody.slot.low_filament, true);
 
-      // 3. Smart Low-Filament Matchmaker on Tool 1 -> finds unassigned podMatch (820g, exact brand+mat, close orange RGB) as #1!
+      // 3. Smart Low-Filament Matchmaker on Tool 1 -> finds unassigned nodeMatch (820g, exact brand+mat, close orange RGB) as #1!
       const matchRes = await fetch(`${baseUrl}/api/printer-slots/${assignBody.slot.id}/matches`);
       assert.equal(matchRes.status, 200);
       const matchBody = await matchRes.json();
       assert.ok(matchBody.exact_matches.length >= 2);
-      assert.equal(matchBody.exact_matches[0].source, 'pod');
-      assert.equal(matchBody.exact_matches[0].pod_id, podMatch);
+      assert.equal(matchBody.exact_matches[0].source, 'node');
+      assert.equal(matchBody.exact_matches[0].node_id, nodeMatch);
+      assert.equal('pod_id' in matchBody.exact_matches[0], false);
       assert.equal(matchBody.exact_matches[0].net_filament_grams, 820);
       assert.ok(matchBody.exact_matches[0].color_similarity_pct > 95);
       // Shelf spool is also found
@@ -166,8 +171,8 @@ test('Printers CRUD (1-16+ slots), Pod/Spool Slot Assignment, 2-Click Swap, On-D
       assert.equal(swapRes.status, 200);
       const swapBody = await swapRes.json();
       const updatedPrinter = swapBody.printers.find(p => p.id === printerId);
-      assert.equal(updatedPrinter.slots[0].assigned_pod_id, null);
-      assert.equal(updatedPrinter.slots[2].assigned_pod_id, podLow);
+      assert.equal(updatedPrinter.slots[0].assigned_node_id, null);
+      assert.equal(updatedPrinter.slots[2].assigned_node_id, nodeLow);
       assert.equal(updatedPrinter.slots[2].net_filament_grams, 32);
       assert.equal(updatedPrinter.slots[0].label, 'Tool 1 (Main)'); // Physical slot label preserved
 

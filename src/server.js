@@ -327,13 +327,13 @@ app.delete('/api/spools/:id', wrap(async (req, res) => {
 
 // ---- Dashboard (100% weight-driven: Nodes, Printers/Slots, Active Batches, and Weight Usage Events) ----
 app.get('/api/dashboard', wrap(async (req, res) => {
-  const [printers, [pods], [usageEvents], [activeBatchRows], [cfgRows]] = await Promise.all([
+  const [printers, [nodeRows], [usageEvents], [activeBatchRows], [cfgRows]] = await Promise.all([
     loadPrintersWithSlots(pool),
     pool.query(`${NODE_SPOOL_JOIN_SQL} ORDER BY p.pod_id`),
     pool.query(
       `SELECT e.*, s.qr_code_id, s.brand, s.material, s.color_name,
               COALESCE(NULLIF(e.printer_label, ''), pr.name, p.printer_label) AS printer_name,
-              p.bay_name AS pod_bay_name
+              p.bay_name AS node_bay_name
        FROM weight_usage_events e
        LEFT JOIN spools s ON s.id = e.spool_id
        LEFT JOIN printers pr ON pr.id = e.printer_id
@@ -352,16 +352,16 @@ app.get('/api/dashboard', wrap(async (req, res) => {
   const activeBatches = await hydrateBatches(pool, activeBatchRows || []);
   const tempUnit = (cfgRows && cfgRows[0]?.temp_unit === 'C') ? 'C' : 'F';
   const rfidEnabled = cfgRows && cfgRows[0]?.rfid_enabled != null ? Boolean(Number(cfgRows[0].rfid_enabled)) : true;
-  const decoratedNodes = pods.map(decorateNode);
+  const decoratedNodes = nodeRows.map(decorateNode);
+  const cleanUsageEvents = usageEvents.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null }));
   res.json({
     lowPct: Number(process.env.LOW_SPOOL_PCT || 15),
     temp_unit: tempUnit,
     rfid_enabled: rfidEnabled,
     printers,
     nodes: decoratedNodes,
-    pods: decoratedNodes,
     active_batches: activeBatches,
-    usage_events: usageEvents
+    usage_events: cleanUsageEvents
   });
 }));
 
@@ -372,7 +372,7 @@ app.get('/api/usage-events', wrap(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT e.*, s.qr_code_id, s.brand, s.material, s.color_name,
             COALESCE(NULLIF(e.printer_label, ''), pr.name, p.printer_label) AS printer_name,
-            p.bay_name AS pod_bay_name
+            p.bay_name AS node_bay_name
      FROM weight_usage_events e
      LEFT JOIN spools s ON s.id = e.spool_id
      LEFT JOIN printers pr ON pr.id = e.printer_id
@@ -380,7 +380,7 @@ app.get('/api/usage-events', wrap(async (req, res) => {
      ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?`,
     [limit, offset]
   );
-  res.json(rows);
+  res.json(rows.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null })));
 }));
 
 app.get('/api/usage-events/summary', wrap(async (req, res) => {
@@ -448,12 +448,12 @@ const port = Number(process.env.PORT || 3000);
 await migrate();
 app.listen(port, '0.0.0.0', () => {
   console.log(`SpoolCentral on :${port}`);
-  console.log(`Smart Drybox Nodes telemetry active on POST /api/nodes/telemetry (aliases: /api/pods/telemetry, /api/drybox/telemetry)`);
+  console.log(`Smart Drybox Nodes telemetry active on POST /api/nodes/telemetry`);
   console.log(`Local OTA firmware hosting active on GET /ota/manifest.json and GET /ota/firmware.bin`);
   console.log(`Daily rotating request logs active in ${LOG_DIR} (retention: ${LOG_RETENTION_DAYS} days)`);
   writeLogEntry({ level: 'info', event: 'server_started', port, log_dir: LOG_DIR, retention_days: LOG_RETENTION_DAYS });
   // Lightweight node-offline webhook watcher (no network scanning; DB timestamp check only)
   setInterval(() => checkOfflineNodesAndNotify(5).catch(() => {}), 60000).unref();
-  // Periodic GitHub release / main branch update checker (respects auto_update_web & auto_update_pods settings)
+  // Periodic GitHub release / main branch update checker (respects auto_update_web & auto_update_nodes settings)
   startBackgroundUpdateWatcher();
 });

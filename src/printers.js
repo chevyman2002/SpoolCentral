@@ -94,7 +94,7 @@ export function rankReplacementMatches(target, candidates) {
 
     // Tier: 0 = exact brand + exact material, 1 = exact material (diff brand), 2 = same material family
     const tier = (exactMaterial && exactBrand) ? 0 : exactMaterial ? 1 : 2;
-    const sourceRank = c.source === 'pod' ? 0 : c.source === 'shelf_spool' ? 1 : 2;
+    const sourceRank = c.source === 'node' ? 0 : c.source === 'shelf_spool' ? 1 : 2;
 
     scored.push({
       ...c,
@@ -213,18 +213,18 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
         spoolCustomTare: r.pod_s_custom_tare,
         spoolProfileWeight: r.pod_s_tp_weight,
         spoolLegacyTare: r.pod_legacy_tare,
-        podCustomTare: r.pod_empty_tare_grams,
-        podProfileWeight: r.pod_tp_weight
+        nodeCustomTare: r.pod_empty_tare_grams,
+        nodeProfileWeight: r.pod_tp_weight
       });
       if (r.pod_gross_g != null && r.pod_status !== 'swap_pending') {
         const calc = computeNetAndPercentage(r.pod_gross_g, effTare, initialG);
         netGrams = calc.net_filament_grams;
         remainingPct = calc.remaining_percentage;
-        liveSource = 'pod_scale';
+        liveSource = 'node_scale';
       } else {
         netGrams = num(r.pod_net_g) ?? num(r.pod_remaining_g);
         remainingPct = (netGrams != null && initialG) ? Math.max(0, Math.min(100, +((netGrams / initialG) * 100).toFixed(1))) : null;
-        liveSource = 'pod_spool';
+        liveSource = 'node_spool';
       }
     } else if (hasDirectSpool) {
       const effTare = resolveEffectiveTare({
@@ -236,7 +236,7 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
         const calc = computeNetAndPercentage(r.spool_live_gross, effTare, initialG);
         netGrams = calc.net_filament_grams;
         remainingPct = calc.remaining_percentage;
-        liveSource = 'pod_scale';
+        liveSource = 'node_scale';
       } else {
         netGrams = num(r.direct_remaining_g);
         remainingPct = (netGrams != null && initialG) ? Math.max(0, Math.min(100, +((netGrams / initialG) * 100).toFixed(1))) : null;
@@ -244,8 +244,8 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
       }
     }
 
-    const activePodId = r.assigned_pod_id || r.spool_live_pod_id || null;
-    const activePodBay = r.assigned_pod_id ? r.pod_bay_name : (r.spool_live_bay || null);
+    const activeNodeId = r.assigned_pod_id || r.spool_live_pod_id || null;
+    const activeNodeBay = r.assigned_pod_id ? r.pod_bay_name : (r.spool_live_bay || null);
     const activeRh = r.assigned_pod_id ? num(r.pod_humidity_pct) : num(r.spool_live_rh);
     const activeDesiccant = r.assigned_pod_id ? Boolean(r.pod_desiccant_alert) : Boolean(r.spool_live_desiccant);
     const lowFilament = Boolean(hasSpool && netGrams != null && lowThreshold > 0 && netGrams <= lowThreshold);
@@ -256,7 +256,7 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
       slot_number: r.slot_number,
       label: r.label,
       assigned_spool_id: r.assigned_spool_id ?? null,
-      assigned_pod_id: r.assigned_pod_id ?? null,
+      assigned_node_id: r.assigned_pod_id ?? null,
       spool_id: spoolId,
       qr_code_id: qrCodeId,
       brand,
@@ -270,10 +270,10 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
       net_filament_grams: netGrams,
       remaining_percentage: remainingPct,
       live_source: liveSource,
-      pod_id: activePodId,
-      pod_bay_name: activePodBay,
-      pod_humidity_pct: activeRh,
-      pod_desiccant_alert: activeDesiccant,
+      node_id: activeNodeId,
+      node_bay_name: activeNodeBay,
+      node_humidity_pct: activeRh,
+      node_desiccant_alert: activeDesiccant,
       low_filament: lowFilament,
       low_filament_threshold_g: lowThreshold
     };
@@ -506,7 +506,7 @@ router.put('/api/printers/:printerId/slots/:slotNumber', wrap(async (req, res) =
         ? String(b.label).trim().slice(0, 50)
         : slot.label;
 
-      const rawAssignedNode = b.assigned_node_id !== undefined ? b.assigned_node_id : b.assigned_pod_id;
+      const rawAssignedNode = b.assigned_node_id;
       let assignedPodId = rawAssignedNode !== undefined
         ? (rawAssignedNode ? String(rawAssignedNode).trim() : null)
         : slot.assigned_pod_id;
@@ -616,7 +616,7 @@ router.get('/api/slots', wrap(async (req, res) => {
         slot_number: s.slot_number,
         label: s.label,
         spool_id: s.spool_id,
-        assigned_pod_id: s.assigned_pod_id,
+        assigned_node_id: s.assigned_node_id,
         qr_code_id: s.qr_code_id,
         material: s.material,
         color_name: s.color_name,
@@ -671,21 +671,21 @@ async function handleFindMatches(req, res) {
     return res.json({ target: slot, threshold_g: printer.low_filament_threshold_g, exact_matches: [], similar_matches: [], matches: [] });
   }
 
-  const assignedPodIds = new Set();
+  const assignedNodeIds = new Set();
   const assignedSpoolIds = new Set();
   for (const p of printers) {
     for (const s of p.slots) {
-      if (s.assigned_pod_id) assignedPodIds.add(s.assigned_pod_id);
+      if (s.assigned_node_id) assignedNodeIds.add(s.assigned_node_id);
       if (s.assigned_spool_id) assignedSpoolIds.add(Number(s.assigned_spool_id));
       if (s.spool_id) assignedSpoolIds.add(Number(s.spool_id));
     }
   }
 
   const candidates = [];
-  const podSpoolIdsSeen = new Set();
+  const nodeSpoolIdsSeen = new Set();
 
-  // 1. Unassigned Smart Drybox Pods with active spools
-  const [podRows] = await pool.query(
+  // 1. Unassigned Smart Drybox Nodes with active spools
+  const [nodeRows] = await pool.query(
     `SELECT p.pod_id, p.bay_name, p.zone_name, p.gross_weight_g, p.net_filament_g, p.humidity_pct,
             p.status AS pod_status, p.desiccant_alert, p.empty_tare_grams AS pod_custom_tare,
             ptp.empty_weight_grams AS pod_tp_weight,
@@ -699,24 +699,24 @@ async function handleFindMatches(req, res) {
      WHERE p.status <> 'swap_pending'`
   );
 
-  for (const r of podRows) {
-    if (assignedPodIds.has(r.pod_id) || assignedSpoolIds.has(Number(r.spool_id))) continue;
+  for (const r of nodeRows) {
+    if (assignedNodeIds.has(r.pod_id) || assignedSpoolIds.has(Number(r.spool_id))) continue;
     const tare = resolveEffectiveTare({
       spoolCustomTare: r.s_custom_tare,
       spoolProfileWeight: r.s_tp_weight,
       spoolLegacyTare: r.empty_spool_tare_g,
-      podCustomTare: r.pod_custom_tare,
-      podProfileWeight: r.pod_tp_weight
+      nodeCustomTare: r.pod_custom_tare,
+      nodeProfileWeight: r.pod_tp_weight
     });
     const netG = r.gross_weight_g != null
       ? computeNetAndPercentage(r.gross_weight_g, tare, r.initial_weight_g || 1000).net_filament_grams
       : (num(r.net_filament_g) ?? num(r.remaining_weight_g) ?? 0);
     if (netG <= 0) continue;
-    podSpoolIdsSeen.add(Number(r.spool_id));
+    nodeSpoolIdsSeen.add(Number(r.spool_id));
     candidates.push({
-      source: 'pod',
+      source: 'node',
       location_label: `${r.bay_name}${r.zone_name ? ` (${r.zone_name})` : ''}`,
-      pod_id: r.pod_id,
+      node_id: r.pod_id,
       bay_name: r.bay_name,
       spool_id: Number(r.spool_id),
       qr_code_id: r.qr_code_id,
@@ -737,11 +737,11 @@ async function handleFindMatches(req, res) {
      WHERE status IN ('active', 'unopened', 'shelved') AND remaining_weight_g > 0`
   );
   for (const s of spoolRows) {
-    if (assignedSpoolIds.has(Number(s.id)) || podSpoolIdsSeen.has(Number(s.id))) continue;
+    if (assignedSpoolIds.has(Number(s.id)) || nodeSpoolIdsSeen.has(Number(s.id))) continue;
     candidates.push({
       source: 'shelf_spool',
       location_label: s.status === 'shelved' ? 'Shelved Partial (No Tag)' : 'Shelf Spool',
-      pod_id: null,
+      node_id: null,
       spool_id: Number(s.id),
       qr_code_id: s.qr_code_id,
       brand: s.brand,
@@ -763,7 +763,7 @@ async function handleFindMatches(req, res) {
       candidates.push({
         source: 'unopened_stock',
         location_label: `Unopened Stock (${t.quantity} in stock)`,
-        pod_id: null,
+        node_id: null,
         spool_id: null,
         type_id: Number(t.id),
         qr_code_id: t.qr_code_id,

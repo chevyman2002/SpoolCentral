@@ -25,7 +25,7 @@ async function withServer(run) {
   }
 }
 
-test('computeAlert resolves spool override, pod default, and 0-disabled state', () => {
+test('computeAlert resolves spool override, node default, and 0-disabled state', () => {
   assert.deepEqual(computeAlert(60, null, 65), { effective_alert_g: 65, low_filament_alert: true });
   assert.deepEqual(computeAlert(70, null, 65), { effective_alert_g: 65, low_filament_alert: false });
   assert.deepEqual(computeAlert(200, 230, 65), { effective_alert_g: 230, low_filament_alert: true });
@@ -75,10 +75,10 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
     try {
       // 1. Normal consumption drop: gross 255g -> net 55g (delta = -65g <= -2.0g)
       // Also drops below spool's 80g override alert -> low_filament_alert = true
-      const r1 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const r1 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 255.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 255.0, status: 'settled' })
       });
       assert.equal(r1.status, 200);
       const b1 = await r1.json();
@@ -92,10 +92,10 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(sqCalls.length, 1, 'Square sync triggered for 65g consumption');
 
       // 2. Moderate positive bump (+20g, below +50g swap threshold) -> ignored, no event, not swap_pending
-      const rBump = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rBump = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 275.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 275.0, status: 'settled' })
       });
       assert.equal(rBump.status, 200);
       const bBump = await rBump.json();
@@ -104,10 +104,10 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(Number(spAfterBump.remaining_weight_g), 55);
 
       // 3. +50g Swap Jump: tag moved onto fresh spool -> gross 1210g (net 1010g, delta = +955g >= 50g)
-      const rSwap = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rSwap = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 1210.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 1210.0, status: 'settled' })
       });
       assert.equal(rSwap.status, 200);
       const bSwap = await rSwap.json();
@@ -121,7 +121,7 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(bSwap.outgoing_spool.remaining_g, 55);
       assert.equal(bSwap.outgoing_spool.low_weight_alert_g, 80);
 
-      // Verify DB: outgoing spool weight untouched, no positive usage event logged, pod marked swap_pending
+      // Verify DB: outgoing spool weight untouched, no positive usage event logged, node marked swap_pending
       const [[spUnchanged]] = await pool.query('SELECT remaining_weight_g FROM spools WHERE id = ?', [oldSpoolId]);
       assert.equal(Number(spUnchanged.remaining_weight_g), 55);
       const [evBeforeConfirm] = await pool.query('SELECT * FROM spool_usage_events WHERE spool_id = ?', [oldSpoolId]);
@@ -131,26 +131,27 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(Number(podPending.pending_swap_gross_g), 1210);
 
       // 3b. Dismissing as a false alarm clears swap_pending without modifying inventory or creating a spool
-      const rDismiss = await fetch(`${baseUrl}/api/pods/${podId}/swap-dismiss`, { method: 'POST' });
+      const rDismiss = await fetch(`${baseUrl}/api/nodes/${podId}/swap-dismiss`, { method: 'POST' });
       assert.equal(rDismiss.status, 200);
       const bDismiss = await rDismiss.json();
       assert.equal(bDismiss.ok, true);
-      assert.equal(bDismiss.pod.status, 'settled');
-      assert.equal(bDismiss.pod.pending_swap_gross_g, null);
+      assert.equal('pod' in bDismiss, false);
+      assert.equal(bDismiss.node.status, 'settled');
+      assert.equal(bDismiss.node.pending_swap_gross_g, null);
       const [[spStillUnchanged]] = await pool.query('SELECT status, remaining_weight_g FROM spools WHERE id = ?', [oldSpoolId]);
       assert.equal(spStillUnchanged.status, 'active');
       assert.equal(Number(spStillUnchanged.remaining_weight_g), 55);
 
       // Re-trigger swap jump so step 4 can test retire_empty swap-confirm
-      const rSwap2 = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rSwap2 = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 1210.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 1210.0, status: 'settled' })
       });
       assert.equal((await rSwap2.json()).swap_pending, true);
 
       // 4. Confirm swap as retire_empty
-      const rConfirm = await fetch(`${baseUrl}/api/pods/${podId}/swap-confirm`, {
+      const rConfirm = await fetch(`${baseUrl}/api/nodes/${podId}/swap-confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -167,6 +168,7 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(rConfirm.status, 200);
       const bConfirm = await rConfirm.json();
       assert.equal(bConfirm.ok, true);
+      assert.equal('pod' in bConfirm, false);
       assert.equal(bConfirm.action, 'retire_empty');
       assert.equal(bConfirm.outgoing_spool.status, 'empty');
       assert.equal(bConfirm.outgoing_spool.remaining_g, 0);
@@ -175,11 +177,11 @@ test('Normal weight drop, +50g swap jump, and retire_empty swap-confirm with Squ
       assert.equal(bConfirm.new_spool.color, 'Matte Black');
       assert.equal(bConfirm.new_spool.remaining_g, 1000); // 1210 - 210
       assert.equal(bConfirm.new_spool.low_weight_alert_g, 100);
-      assert.equal(bConfirm.pod.status, 'settled');
-      assert.equal(bConfirm.pod.pending_swap_gross_g, null);
-      assert.equal(bConfirm.pod.last_spool_id, bConfirm.new_spool.id);
-      assert.equal(bConfirm.pod.effective_alert_g, 100);
-      assert.equal(bConfirm.pod.low_filament_alert, false);
+      assert.equal(bConfirm.node.status, 'settled');
+      assert.equal(bConfirm.node.pending_swap_gross_g, null);
+      assert.equal(bConfirm.node.last_spool_id, bConfirm.new_spool.id);
+      assert.equal(bConfirm.node.effective_alert_g, 100);
+      assert.equal(bConfirm.node.low_filament_alert, false);
       createdSpoolIds.push(bConfirm.new_spool.id);
 
       // Outgoing spool released nfc_uid, new spool holds it
@@ -229,16 +231,16 @@ test('shelve_partial preserves outgoing weight, releases NFC, and unknown_uid re
 
     try {
       // Trigger swap jump (+580g jump: gross 1200.5g -> net 1000.5g vs 420.5g)
-      const rSwap = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rSwap = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 1200.5, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 1200.5, status: 'settled' })
       });
       assert.equal(rSwap.status, 200);
       assert.equal((await rSwap.json()).swap_pending, true);
 
       // Confirm as shelve_partial
-      const rConfirm = await fetch(`${baseUrl}/api/pods/${podId}/swap-confirm`, {
+      const rConfirm = await fetch(`${baseUrl}/api/nodes/${podId}/swap-confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -266,10 +268,10 @@ test('shelve_partial preserves outgoing weight, releases NFC, and unknown_uid re
       assert.equal(bConfirm.new_spool.remaining_g, 985.5); // 1200.5 - 215
 
       // Now send telemetry with an unregistered tag on the same bay -> must return suggested_defaults from last_spool_id
-      const rUnknown = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const rUnknown = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: unknownUid, gross_weight_g: 1180.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: unknownUid, gross_weight_g: 1180.0, status: 'settled' })
       });
       assert.equal(rUnknown.status, 200);
       const bUnknown = await rUnknown.json();
@@ -286,12 +288,12 @@ test('shelve_partial preserves outgoing weight, releases NFC, and unknown_uid re
         initial_weight_g: 1000
       });
 
-      // Also verify GET /api/pods returns suggested_defaults for the unbound bay
-      const rPods = await fetch(`${baseUrl}/api/pods/${podId}`);
-      assert.equal(rPods.status, 200);
-      const podInfo = await rPods.json();
-      assert.equal(podInfo.suggested_defaults.brand, 'Polymaker');
-      assert.equal(podInfo.suggested_defaults.empty_spool_tare_g, 215);
+      // Also verify GET /api/nodes/:id returns suggested_defaults for the unbound bay
+      const rNode = await fetch(`${baseUrl}/api/nodes/${podId}`);
+      assert.equal(rNode.status, 200);
+      const nodeInfo = await rNode.json();
+      assert.equal(nodeInfo.suggested_defaults.brand, 'Polymaker');
+      assert.equal(nodeInfo.suggested_defaults.empty_spool_tare_g, 215);
     } finally {
       await pool.query('DELETE FROM spool_usage_events WHERE pod_id = ?', [podId]);
       await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
@@ -302,9 +304,9 @@ test('shelve_partial preserves outgoing weight, releases NFC, and unknown_uid re
   });
 });
 
-test('PATCH /api/pods/:podId/alert-threshold configures per-bay alert threshold and 0 disables alert', async () => {
+test('PATCH /api/nodes/:nodeId/alert-threshold configures per-bay alert threshold and 0 disables alert', async () => {
   await withServer(async baseUrl => {
-    const podId = 'pod-alert-cfg';
+    const podId = 'node-alert-cfg';
     const uid = '041234567890AB';
 
     await pool.query('DELETE FROM pods WHERE pod_id = ?', [podId]);
@@ -318,15 +320,15 @@ test('PATCH /api/pods/:podId/alert-threshold configures per-bay alert threshold 
     const spoolId = spRes.insertId;
 
     try {
-      // Initial reading: gross 290g -> net 150g, default pod alert 65g -> low_filament_alert = false
-      await fetch(`${baseUrl}/api/pods/telemetry`, {
+      // Initial reading: gross 290g -> net 150g, default node alert 65g -> low_filament_alert = false
+      await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pod_id: podId, nfc_uid: uid, gross_weight_g: 290.0, status: 'settled' })
+        body: JSON.stringify({ node_id: podId, nfc_uid: uid, gross_weight_g: 290.0, status: 'settled' })
       });
 
       // Raise bay threshold to 230g (large print bay) -> 150g <= 230g -> alert true
-      const r1 = await fetch(`${baseUrl}/api/pods/${podId}/alert-threshold`, {
+      const r1 = await fetch(`${baseUrl}/api/nodes/${podId}/alert-threshold`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ low_weight_alert_g: 230 })
@@ -338,7 +340,7 @@ test('PATCH /api/pods/:podId/alert-threshold configures per-bay alert threshold 
       assert.equal(p1.low_filament_alert, true);
 
       // Set bay threshold to 0 (disabled) -> alert false
-      const r0 = await fetch(`${baseUrl}/api/pods/${podId}/alert-threshold`, {
+      const r0 = await fetch(`${baseUrl}/api/nodes/${podId}/alert-threshold`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ low_weight_alert_g: 0 })
@@ -350,7 +352,7 @@ test('PATCH /api/pods/:podId/alert-threshold configures per-bay alert threshold 
       assert.equal(p0.low_filament_alert, false);
 
       // Invalid negative value rejected with 400
-      const rBad = await fetch(`${baseUrl}/api/pods/${podId}/alert-threshold`, {
+      const rBad = await fetch(`${baseUrl}/api/nodes/${podId}/alert-threshold`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ low_weight_alert_g: -5 })

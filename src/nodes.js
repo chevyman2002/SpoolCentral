@@ -2,7 +2,7 @@ import express from 'express';
 import { pool } from './db.js';
 import { syncSettledWeight } from './square.js';
 import { computeCostPerGram, dispatchWebhookEvent } from './analytics.js';
-import { resolveActiveBatchForPod, recomputeBatchTotals } from './batches.js';
+import { resolveActiveBatchForNode, recomputeBatchTotals } from './batches.js';
 import { upsertStorageLocation } from './inventory.js';
 import { compareVersions, getLatestKnownFirmwareVersion } from './updater.js';
 import {
@@ -26,20 +26,18 @@ export const CONSUMPTION_DEADBAND_G = Number(process.env.CONSUMPTION_DEADBAND_G 
 export const SETTLE_TOLERANCE_G = 1.0;
 export const SETTLE_SAMPLES_REQUIRED = 2;
 export const DEFAULT_NODE_ALERT_G = 65.00;
-export const DEFAULT_POD_ALERT_G = DEFAULT_NODE_ALERT_G;
 export const DEFAULT_MAX_RH_THRESHOLD = 20.00;
 export const DESICCANT_SUSTAINED_MINUTES = 30;
-export const NODE_OFFLINE_THRESHOLD_SEC = Number(process.env.NODE_OFFLINE_THRESHOLD_SEC || process.env.POD_OFFLINE_THRESHOLD_SEC || 60);
-export const POD_OFFLINE_THRESHOLD_SEC = NODE_OFFLINE_THRESHOLD_SEC;
+export const NODE_OFFLINE_THRESHOLD_SEC = Number(process.env.NODE_OFFLINE_THRESHOLD_SEC || 60);
 
 /**
- * Normalizes legacy and canonical role values ('master'/'MASTER'/'hub' -> 'hub', 'slave'/'cluster_node'/'node' -> 'node').
+ * Normalizes canonical node role values ('hub' or 'node').
  */
 export function normalizeNodeRole(role, fallback = 'hub') {
   if (typeof role === 'string') {
     const r = role.trim().toLowerCase();
-    if (r === 'hub' || r === 'master') return 'hub';
-    if (r === 'node' || r === 'slave' || r === 'cluster_node') return 'node';
+    if (r === 'hub') return 'hub';
+    if (r === 'node') return 'node';
   }
   return fallback;
 }
@@ -64,8 +62,8 @@ const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : 
  * Resolves the effective max RH% threshold for a pod given its configured max_rh_threshold
  * and the currently loaded spool's material (e.g. 15% cap for Nylon/TPU/PC/PVA).
  */
-export function resolveEffectiveMaxRh(podMaxRh, material) {
-  const baseThreshold = num(podMaxRh) ?? DEFAULT_MAX_RH_THRESHOLD;
+export function resolveEffectiveMaxRh(nodeMaxRh, material) {
+  const baseThreshold = num(nodeMaxRh) ?? DEFAULT_MAX_RH_THRESHOLD;
   let materialOverride = null;
   if (typeof material === 'string' && material.trim()) {
     for (const rule of HYGROSCOPIC_MATERIAL_RH_RULES) {
@@ -79,7 +77,7 @@ export function resolveEffectiveMaxRh(podMaxRh, material) {
     ? Math.min(baseThreshold, materialOverride)
     : baseThreshold;
   return {
-    pod_max_rh_threshold: +baseThreshold.toFixed(2),
+    node_max_rh_threshold: +baseThreshold.toFixed(2),
     material_rh_override: materialOverride,
     effective_max_rh_threshold: +effective.toFixed(2)
   };
@@ -136,11 +134,11 @@ export async function compute24hHumidityTrend(connOrPool, podId, referenceDate =
 }
 
 /**
- * effective_alert_g = spool.low_weight_alert_g ?? pod.low_weight_alert_g.
+ * effective_alert_g = spool.low_weight_alert_g ?? node.low_weight_alert_g.
  * An effective threshold of 0 disables the alert.
  */
-export function computeAlert(netFilamentG, spoolAlertG, podAlertG) {
-  const effective = num(spoolAlertG) ?? num(podAlertG) ?? DEFAULT_POD_ALERT_G;
+export function computeAlert(netFilamentG, spoolAlertG, nodeAlertG) {
+  const effective = num(spoolAlertG) ?? num(nodeAlertG) ?? DEFAULT_NODE_ALERT_G;
   const net = num(netFilamentG);
   return {
     effective_alert_g: effective,
@@ -152,6 +150,7 @@ export function computeAlert(netFilamentG, spoolAlertG, podAlertG) {
 export function decorateNode(row) {
   if (!row) return row;
   const {
+    pod_id, master_pod_id,
     last_brand, last_material, last_color_name, last_color_hex,
     last_empty_spool_tare_g, last_low_weight_alert_g, last_initial_weight_g,
     last_tare_profile_id, last_empty_tare_grams,
@@ -170,8 +169,8 @@ export function decorateNode(row) {
     spoolCustomTare: hasSpool ? spool_empty_tare_grams : null,
     spoolProfileWeight: hasSpool ? spool_tp_weight : null,
     spoolLegacyTare: hasSpool ? row.empty_spool_tare_g : null,
-    podCustomTare: row.empty_tare_grams,
-    podProfileWeight: pod_tp_weight
+    nodeCustomTare: row.empty_tare_grams,
+    nodeProfileWeight: pod_tp_weight
   });
 
   const initialG = hasSpool ? (num(row.spool_initial_g) || 1000) : null;
@@ -213,15 +212,13 @@ export function decorateNode(row) {
   const secondsSinceSeen = lastHeartbeatMs !== null
     ? Math.max(0, Math.round((Date.now() - lastHeartbeatMs) / 1000))
     : null;
-  const isOffline = secondsSinceSeen === null || secondsSinceSeen >= POD_OFFLINE_THRESHOLD_SEC;
+  const isOffline = secondsSinceSeen === null || secondsSinceSeen >= NODE_OFFLINE_THRESHOLD_SEC;
 
   const out = {
     ...rest,
-    node_id: row.pod_id,
-    pod_id: row.pod_id,
-    role: normalizeNodeRole(row.role, row.master_pod_id ? 'node' : 'hub'),
-    hub_node_id: row.master_pod_id ?? null,
-    master_pod_id: row.master_pod_id ?? null,
+    node_id: pod_id,
+    role: normalizeNodeRole(row.role, master_pod_id ? 'node' : 'hub'),
+    hub_node_id: master_pod_id ?? null,
     last_heartbeat_at: lastHeartbeat,
     seconds_since_seen: secondsSinceSeen,
     is_offline: isOffline,
@@ -244,7 +241,7 @@ export function decorateNode(row) {
     tare_profile_id: activeProfileId,
     tare_profile_label: activeProfileLabel,
     spool_empty_tare_grams: num(spool_empty_tare_grams),
-    max_rh_threshold: rhCfg.pod_max_rh_threshold,
+    max_rh_threshold: rhCfg.node_max_rh_threshold,
     effective_max_rh_threshold: rhCfg.effective_max_rh_threshold,
     material_rh_override: rhCfg.material_rh_override,
     desiccant_last_recharged_at: row.desiccant_last_recharged_at ?? null,
@@ -272,7 +269,6 @@ export function decorateNode(row) {
   }
   return out;
 }
-export const decoratePod = decorateNode;
 
 export const NODE_SPOOL_JOIN_SQL = `SELECT p.*,
             s.id AS spool_id, s.qr_code_id, s.brand, s.material, s.color_name,
@@ -305,7 +301,6 @@ export const NODE_SPOOL_JOIN_SQL = `SELECT p.*,
      LEFT JOIN printers ap ON ap.id = p.assigned_printer_id
      LEFT JOIN printer_slots ps ON ps.assigned_pod_id = p.pod_id
      LEFT JOIN printers ps_pr ON ps_pr.id = ps.printer_id`;
-export const POD_SPOOL_JOIN_SQL = NODE_SPOOL_JOIN_SQL;
 
 const spoolSummary = s => s && ({
   id: s.id,
@@ -338,19 +333,19 @@ export function normalizeNfcUid(uid) {
 }
 
 /**
- * Normalizes a node entry from SpoolCentral-Node / legacy SpoolSync-Pod (v7.1+ { nodes/pods: [...] } fleet push)
+ * Normalizes a node entry from SpoolCentral-Node ({ nodes: [...] } fleet push)
  * into the standard processNodeTelemetry payload format.
  */
-export function normalizeDryboxFleetEntry(entry, index = 0, hubNodeId = null) {
+export function normalizeNodeFleetEntry(entry, index = 0, hubNodeId = null) {
   if (!entry || typeof entry !== 'object') return null;
-  const rawNodeName = typeof (entry.node_id || entry.node || entry.pod_id || entry.pod) === 'string'
-    ? String(entry.node_id || entry.node || entry.pod_id || entry.pod).trim()
+  const rawNodeName = typeof (entry.node_id || entry.node) === 'string'
+    ? String(entry.node_id || entry.node).trim()
     : '';
   const bayNum = entry.bay != null && Number.isFinite(Number(entry.bay)) ? Math.round(Number(entry.bay)) : null;
-  const podId = (rawNodeName || (bayNum != null ? `drybox-bay-${bayNum}` : `drybox-${index + 1}`)).slice(0, 32);
+  const nodeId = (rawNodeName || (bayNum != null ? `node-bay-${bayNum}` : `node-${index + 1}`)).slice(0, 32);
   const bayName = (typeof entry.bay_name === 'string' && entry.bay_name.trim())
     ? entry.bay_name.trim().slice(0, 64)
-    : (rawNodeName || (bayNum != null ? `Bay ${bayNum}` : podId));
+    : (rawNodeName || (bayNum != null ? `Bay ${bayNum}` : nodeId));
 
   const printerName = typeof entry.printer === 'string' ? entry.printer.trim() : '';
   const printerLabel = (typeof entry.printer_label === 'string' && entry.printer_label.trim())
@@ -377,8 +372,7 @@ export function normalizeDryboxFleetEntry(entry, index = 0, hubNodeId = null) {
 
   return {
     ...entry,
-    node_id: podId,
-    pod_id: podId,
+    node_id: nodeId,
     bay_name: bayName,
     printer_label: printerLabel,
     mac_address: entry.mac_address || entry.mac || null,
@@ -390,8 +384,8 @@ export function normalizeDryboxFleetEntry(entry, index = 0, hubNodeId = null) {
     nfc_uid: normalizeNfcUid(entry.nfc_uid),
     status: status || 'reading',
     role: normalizeNodeRole(entry.role, index === 0 ? 'hub' : 'node'),
-    relayed_by: entry.relayed_by || entry.hub_node_id || entry.hub_id || entry.master_pod_id || (index > 0 ? hubNodeId : null),
-    firmware_version: entry.firmware_version || entry.fw || '7.2'
+    relayed_by: entry.relayed_by || entry.hub_node_id || entry.hub_id || (index > 0 ? hubNodeId : null),
+    firmware_version: entry.firmware_version || entry.fw || '8.7'
   };
 }
 
@@ -594,12 +588,10 @@ export async function processNodeTelemetry(connOrPool, body) {
     }
   }
 }
-export const processPodTelemetry = processNodeTelemetry;
 
 async function _processNodeTelemetryOnce(connOrPool, body) {
   const {
     node_id,
-    pod_id,
     nfc_uid,
     gross_weight_g,
     humidity_pct,
@@ -617,27 +609,24 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     relayed_by,
     hub_id,
     hub_node_id,
-    master_pod_id,
-    detected_by_master_id,
     rssi,
     role
   } = body || {};
 
-  const rawNodeId = node_id ?? pod_id;
-  if (!rawNodeId || typeof rawNodeId !== 'string' || !rawNodeId.trim()) {
-    throw Object.assign(new Error('node_id (or pod_id) is required'), { status: 400 });
+  if (!node_id || typeof node_id !== 'string' || !node_id.trim()) {
+    throw Object.assign(new Error('node_id is required'), { status: 400 });
   }
 
-  const podId = rawNodeId.trim().slice(0, 32);
+  const podId = node_id.trim().slice(0, 32);
   const cleanNfcUid = normalizeNfcUid(nfc_uid);
   const rawMac = typeof (mac_address || mac) === 'string'
     ? String(mac_address || mac).replace(/[^a-fA-F0-9]/g, '').toUpperCase()
     : '';
   const cleanMac = rawMac.length === 12 ? rawMac.match(/.{2}/g).join(':') : null;
-  const rawRelay = relayed_by ?? hub_node_id ?? hub_id ?? master_pod_id ?? detected_by_master_id;
+  const rawRelay = relayed_by ?? hub_node_id ?? hub_id;
   const relayedByRaw = (typeof rawRelay === 'string' && rawRelay.trim()) ? rawRelay.trim().slice(0, 32) : null;
   const relayedBy = (relayedByRaw && relayedByRaw !== podId) ? relayedByRaw : null;
-  const podRole = relayedBy ? 'node' : normalizeNodeRole(role, 'hub');
+  const nodeRole = relayedBy ? 'node' : normalizeNodeRole(role, 'hub');
   const rssiVal = rssi != null && Number.isFinite(Number(rssi)) ? Math.round(Number(rssi)) : null;
   // Clamp sensor values to MariaDB DECIMAL column bounds so uncalibrated HX711/AHT20 readings never fail with ER_WARN_DATA_OUT_OF_RANGE
   const grossWeight = gross_weight_g != null && Number.isFinite(Number(gross_weight_g))
@@ -875,8 +864,8 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
       spoolCustomTare: matchedSpool?.empty_tare_grams,
       spoolProfileWeight: matchedSpool?.profile_tare_g,
       spoolLegacyTare: matchedSpool?.empty_spool_tare_g ?? matchedSpool?.tare_weight_g,
-      podCustomTare: existingPod?.empty_tare_grams,
-      podProfileWeight: existingPod?.pod_tp_weight
+      nodeCustomTare: existingPod?.empty_tare_grams,
+      nodeProfileWeight: existingPod?.pod_tp_weight
     });
 
     let calculatedNet = null;
@@ -936,7 +925,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
         try {
           await syncSettledWeight(matchedSpool, Math.abs(deltaG), eventRes.insertId);
         } catch (sqErr) {
-          console.error('[pods:square] Inventory sync error:', sqErr.message);
+          console.error('[nodes:square] Inventory sync error:', sqErr.message);
         }
       }
       // -consumptionThresholdG < delta < +50.0: within deadband / handling noise; spool weight unchanged
@@ -1024,7 +1013,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
          printer_label = COALESCE(printer_label, VALUES(printer_label)),
          ip_address = COALESCE(VALUES(ip_address), ip_address),
          mac_address = COALESCE(VALUES(mac_address), mac_address),
-         role = IF(? IS NOT NULL, 'node', IF(LOWER(role) = 'master', 'hub', IF(LOWER(role) IN ('slave', 'cluster_node'), 'node', role))),
+         role = IF(? IS NOT NULL, 'node', role),
          master_pod_id = COALESCE(VALUES(master_pod_id), master_pod_id),
          rssi = COALESCE(VALUES(rssi), rssi),
          current_nfc_uid = VALUES(current_nfc_uid),
@@ -1054,7 +1043,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
         incomingPrinterLabel,
         incomingIp,
         cleanMac,
-        podRole,
+        nodeRole,
         relayedBy,
         rssiVal,
         effectiveNfcUid,
@@ -1126,7 +1115,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
           ]
         );
       } catch (swapErr) {
-        console.error('[pods:swap] Outgoing swap event error:', swapErr.message);
+        console.error('[nodes:swap] Outgoing swap event error:', swapErr.message);
       }
     }
     if (swapBaselineSynced && matchedSpool) {
@@ -1142,7 +1131,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
         );
         await conn.query('UPDATE printer_slots SET assigned_spool_id = ? WHERE assigned_pod_id = ?', [matchedSpool.id, podId]);
       } catch (swapErr) {
-        console.error('[pods:swap] Incoming swap event error:', swapErr.message);
+        console.error('[nodes:swap] Incoming swap event error:', swapErr.message);
       }
     }
 
@@ -1155,7 +1144,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
           : computeCostPerGram(matchedSpool.purchase_price ?? matchedSpool.purchase_cost, matchedSpool.initial_weight_g || 1000);
         const estimatedCost = +(gramsUsed * cpg).toFixed(4);
         const startedAt = existingPod?.consumption_started_at ? new Date(existingPod.consumption_started_at) : new Date();
-        const activeBatch = await resolveActiveBatchForPod(conn, linkedPrinterId);
+        const activeBatch = await resolveActiveBatchForNode(conn, linkedPrinterId);
         const batchIdStr = activeBatch ? String(activeBatch.id) : (matchedSpool.lot_batch_number || null);
         const prodBatchId = activeBatch ? activeBatch.id : null;
         await conn.query(
@@ -1179,7 +1168,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
           await recomputeBatchTotals(conn, activeBatch.id);
         }
       } catch (ledgerErr) {
-        console.error('[pods:ledger] Usage event error:', ledgerErr.message);
+        console.error('[nodes:ledger] Usage event error:', ledgerErr.message);
       }
     }
 
@@ -1236,7 +1225,6 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     if (alert.low_filament_alert && (!prevAlert.low_filament_alert || consumed)) {
       dispatchWebhookEvent('low_filament', {
         node_id: podId,
-        pod_id: podId,
         bay_name: podRow?.bay_name || customBayName || podId,
         brand: matchedSpool?.brand,
         material: matchedSpool?.material,
@@ -1248,7 +1236,6 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
     if (rechargeDesiccant && !existingPod?.desiccant_alert) {
       dispatchWebhookEvent('desiccant_recharge', {
         node_id: podId,
-        pod_id: podId,
         bay_name: podRow?.bay_name || customBayName || podId,
         humidity_pct: humidity,
         effective_max_rh_threshold: rhCfg.effective_max_rh_threshold
@@ -1287,7 +1274,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
       desiccant_alert: rechargeDesiccant,
       recharge_desiccant: rechargeDesiccant,
       high_humidity_alert: highHumidityAlert,
-      max_rh_threshold: rhCfg.pod_max_rh_threshold,
+      max_rh_threshold: rhCfg.node_max_rh_threshold,
       effective_max_rh_threshold: rhCfg.effective_max_rh_threshold,
       material_rh_override: rhCfg.material_rh_override,
       rh_exceeded_since: nextRhExceededSince,
@@ -1329,7 +1316,7 @@ async function _processNodeTelemetryOnce(connOrPool, body) {
   }
 }
 
-// ---- Nodes Telemetry Routes (Single Node + SpoolCentral-Node / legacy SpoolSync-Pod Fleet Batch) ----
+// ---- Nodes Telemetry Routes (Single Node + SpoolCentral-Node Fleet Batch) ----
 function formatTelemetryResponse(result) {
   const body = {
     ok: result.ok,
@@ -1378,24 +1365,21 @@ function formatTelemetryResponse(result) {
 const handleTelemetryRequest = wrap(async (req, res) => {
   const payload = req.body || {};
   const reqIp = (req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '') || null;
-  // Support SpoolCentral-Node / legacy SpoolSync-Pod v7.1+ fleet batch payload: { nodes/pods: [ ... ] }
-  const fleetList = Array.isArray(payload.nodes)
-    ? payload.nodes
-    : (Array.isArray(payload.pods) ? payload.pods : null);
+  // Temporary v8.6 -> v8.7 OTA handoff safety: accept payload.pods inbound alongside canonical payload.nodes
+  const fleetList = Array.isArray(payload.nodes) ? payload.nodes : (Array.isArray(payload.pods) ? payload.pods : null);
   if (fleetList) {
     const results = [];
     let hubNodeId = null;
     for (let i = 0; i < fleetList.length; i++) {
-      const normalized = normalizeDryboxFleetEntry(fleetList[i], i, hubNodeId);
+      const normalized = normalizeNodeFleetEntry(fleetList[i], i, hubNodeId);
       if (!normalized) continue;
       if (i === 0) {
-        hubNodeId = normalized.pod_id;
+        hubNodeId = normalized.node_id;
         if (!normalized.ip_address && reqIp) normalized.ip_address = reqIp;
       }
       const r = await processNodeTelemetry(pool, normalized);
       results.push({
-        node_id: normalized.pod_id,
-        pod_id: normalized.pod_id,
+        node_id: normalized.node_id,
         bay_name: r.bay_name,
         linked_printer_name: r.linked_printer_name,
         linked_slot_number: r.linked_slot_number,
@@ -1416,14 +1400,13 @@ const handleTelemetryRequest = wrap(async (req, res) => {
       ingested: results.length,
       temp_unit: results[0]?.temp_unit || 'F',
       rfid_enabled: results[0]?.rfid_enabled !== false,
-      nodes: results,
-      pods: results
+      nodes: results
     });
   }
 
-  // Also tolerate single-node payloads using compact v7.1 field names (node/pod, raw_g, settled_g, humidity)
-  const single = (!payload.node_id && !payload.pod_id && (payload.node || payload.pod))
-    ? normalizeDryboxFleetEntry(payload, 0, null)
+  // Also tolerate single-node payloads using compact field names (node, raw_g, settled_g, humidity)
+  const single = (!payload.node_id && payload.node)
+    ? normalizeNodeFleetEntry(payload, 0, null)
     : { ...payload };
   if (!single.ip_address && !single.relayed_by && !single.hub_id && !single.hub_node_id && reqIp) single.ip_address = reqIp;
   const result = await processNodeTelemetry(pool, single);
@@ -1431,19 +1414,19 @@ const handleTelemetryRequest = wrap(async (req, res) => {
 });
 
 router.post(
-  ['/api/nodes/telemetry', '/api/pods/telemetry', '/api/drybox/telemetry', '/api/nodes/heartbeat', '/api/pods/heartbeat'],
+  ['/api/nodes/telemetry', '/api/nodes/heartbeat'],
   handleTelemetryRequest
 );
 
 // ---- Nodes Configuration Routes ----
-router.get(['/api/nodes/config', '/api/pods/config'], wrap(async (req, res) => {
+router.get('/api/nodes/config', wrap(async (req, res) => {
   let config = null;
   try {
     const [[row]] = await pool.query('SELECT * FROM pod_config WHERE id = 1');
     config = row;
   } catch { /* unmigrated table fallback */ }
-  const [rawPods] = await pool.query('SELECT pod_id, bay_name, cfg_seq, grams_per_deg_c, status, firmware_version, last_seen FROM pods ORDER BY pod_id');
-  const pods = rawPods.map(r => ({ ...r, node_id: r.pod_id }));
+  const [rawNodes] = await pool.query('SELECT pod_id, bay_name, cfg_seq, grams_per_deg_c, status, firmware_version, last_seen FROM pods ORDER BY pod_id');
+  const nodes = rawNodes.map(({ pod_id, ...rest }) => ({ node_id: pod_id, ...rest }));
   res.json({
     cfg_seq: config?.cfg_seq || 1,
     target_tag_url: config?.target_tag_url || process.env.SQUARE_STORE_URL || null,
@@ -1451,14 +1434,13 @@ router.get(['/api/nodes/config', '/api/pods/config'], wrap(async (req, res) => {
     consumption_threshold_g: Number(config?.consumption_threshold_g ?? CONSUMPTION_DEADBAND_G),
     temp_unit: config?.temp_unit === 'C' ? 'C' : 'F',
     rfid_enabled: config?.rfid_enabled == null ? true : Boolean(Number(config.rfid_enabled)),
-    nodes: pods,
-    pods
+    nodes
   });
 }));
 
-router.post(['/api/nodes/config', '/api/pods/config'], wrap(async (req, res) => {
-  const { target_tag_url, node_id, pod_id, cfg_seq, grams_per_deg_c, consumption_threshold_g, temp_unit, rfid_enabled } = req.body || {};
-  const targetNodeId = node_id || pod_id;
+router.post('/api/nodes/config', wrap(async (req, res) => {
+  const { target_tag_url, node_id, cfg_seq, grams_per_deg_c, consumption_threshold_g, temp_unit, rfid_enabled } = req.body || {};
+  const targetNodeId = node_id;
 
   let nextSeq = (cfg_seq != null && Number.isInteger(Number(cfg_seq)) && Number(cfg_seq) > 0)
     ? Number(cfg_seq)
@@ -1548,26 +1530,25 @@ router.post(['/api/nodes/config', '/api/pods/config'], wrap(async (req, res) => 
     consumption_threshold_g: Number(finalConfig?.consumption_threshold_g ?? thresholdVal ?? CONSUMPTION_DEADBAND_G),
     temp_unit: finalConfig?.temp_unit === 'C' ? 'C' : (tempUnitVal || 'F'),
     rfid_enabled: finalConfig?.rfid_enabled == null ? (rfidEnabledVal !== 0) : Boolean(Number(finalConfig.rfid_enabled)),
-    node_id: targetNodeId || 'all',
-    pod_id: targetNodeId || 'all'
+    node_id: targetNodeId || 'all'
   });
 }));
 
 // ---- Nodes Management & Inspection Routes ----
-router.get(['/api/nodes', '/api/pods'], wrap(async (req, res) => {
+router.get('/api/nodes', wrap(async (req, res) => {
   const [rows] = await pool.query(`${NODE_SPOOL_JOIN_SQL} ORDER BY p.pod_id`);
   res.json(rows.map(decorateNode));
 }));
 
-router.get(['/api/nodes/:id', '/api/pods/:id'], wrap(async (req, res) => {
+router.get('/api/nodes/:id', wrap(async (req, res) => {
   const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.id]);
   if (!pod) return res.status(404).json({ error: 'node not found' });
   res.json(decorateNode(pod));
 }));
 
 // Manually identify/assign a spool on a node without requiring an NFC tag (or clear manual assignment).
-router.post(['/api/nodes/:podId/assign-spool', '/api/pods/:podId/assign-spool'], wrap(async (req, res) => {
-  const podId = req.params.podId;
+router.post('/api/nodes/:nodeId/assign-spool', wrap(async (req, res) => {
+  const podId = req.params.nodeId;
   const { spool_id, new_spool, clear } = req.body || {};
   const conn = await pool.getConnection();
   try {
@@ -1592,7 +1573,7 @@ router.post(['/api/nodes/:podId/assign-spool', '/api/pods/:podId/assign-spool'],
       await conn.commit();
       const [[updated]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
       const decorated = decorateNode(updated);
-      return res.json({ ok: true, node: decorated, pod: decorated });
+      return res.json({ ok: true, node: decorated });
     }
 
     let targetSpoolId = null;
@@ -1648,8 +1629,8 @@ router.post(['/api/nodes/:podId/assign-spool', '/api/pods/:podId/assign-spool'],
       spoolCustomTare: spoolRow.empty_tare_grams,
       spoolProfileWeight: spoolRow.profile_tare_g,
       spoolLegacyTare: spoolRow.empty_spool_tare_g ?? spoolRow.tare_weight_g,
-      podCustomTare: pod.empty_tare_grams,
-      podProfileWeight: pod.pod_tp_weight
+      nodeCustomTare: pod.empty_tare_grams,
+      nodeProfileWeight: pod.pod_tp_weight
     });
     const nextNet = pod.gross_weight_g != null
       ? Math.max(0, +(Number(pod.gross_weight_g) - effectiveTare).toFixed(2))
@@ -1672,7 +1653,7 @@ router.post(['/api/nodes/:podId/assign-spool', '/api/pods/:podId/assign-spool'],
     await conn.commit();
     const [[updated]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
     const decorated = decorateNode(updated);
-    res.json({ ok: true, node: decorated, pod: decorated });
+    res.json({ ok: true, node: decorated });
   } catch (e) {
     await conn.rollback();
     throw e;
@@ -1682,8 +1663,8 @@ router.post(['/api/nodes/:podId/assign-spool', '/api/pods/:podId/assign-spool'],
 }));
 
 // Link node to a Printer & Slot (full automation: node NFC + scale drives the slot) or set free-text printer_label.
-router.patch(['/api/nodes/:podId/printer-assignment', '/api/pods/:podId/printer-assignment'], wrap(async (req, res) => {
-  const podId = req.params.podId;
+router.patch('/api/nodes/:nodeId/printer-assignment', wrap(async (req, res) => {
+  const podId = req.params.nodeId;
   const rawLabel = req.body?.printer_label;
   const rawPrinterId = req.body?.assigned_printer_id ?? req.body?.printer_id;
   const hasSlotNumber = req.body?.slot_number !== undefined && req.body?.slot_number !== null && req.body?.slot_number !== '';
@@ -1742,42 +1723,42 @@ router.patch(['/api/nodes/:podId/printer-assignment', '/api/pods/:podId/printer-
 }));
 
 // Per-bay low-weight swap threshold (grams). 0 disables the alert.
-router.patch(['/api/nodes/:podId/alert-threshold', '/api/pods/:podId/alert-threshold'], wrap(async (req, res) => {
+router.patch('/api/nodes/:nodeId/alert-threshold', wrap(async (req, res) => {
   const value = num(req.body?.low_weight_alert_g);
   if (value === null || value < 0 || value > 99999.99) {
     throw httpError(400, 'low_weight_alert_g must be a number between 0 and 99999.99 (0 disables the alert)');
   }
-  const [r] = await pool.query('UPDATE pods SET low_weight_alert_g = ? WHERE pod_id = ?', [+value.toFixed(2), req.params.podId]);
+  const [r] = await pool.query('UPDATE pods SET low_weight_alert_g = ? WHERE pod_id = ?', [+value.toFixed(2), req.params.nodeId]);
   if (!r.affectedRows) throw httpError(404, 'node not found');
-  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
+  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.nodeId]);
   res.json(decorateNode(pod));
 }));
 
 // Per-bay maximum relative humidity threshold (% RH) for desiccant saturation monitoring.
-router.patch(['/api/nodes/:podId/env-threshold', '/api/pods/:podId/env-threshold'], wrap(async (req, res) => {
+router.patch('/api/nodes/:nodeId/env-threshold', wrap(async (req, res) => {
   const value = num(req.body?.max_rh_threshold);
   if (value === null || value < 5 || value > 95) {
     throw httpError(400, 'max_rh_threshold must be a number between 5 and 95 (% RH)');
   }
   const threshold = +value.toFixed(2);
-  const [r] = await pool.query('UPDATE pods SET max_rh_threshold = ? WHERE pod_id = ?', [threshold, req.params.podId]);
+  const [r] = await pool.query('UPDATE pods SET max_rh_threshold = ? WHERE pod_id = ?', [threshold, req.params.nodeId]);
   if (!r.affectedRows) throw httpError(404, 'node not found');
 
-  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
+  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.nodeId]);
   const rhCfg = resolveEffectiveMaxRh(threshold, pod.spool_id ? pod.material : null);
   if (pod.humidity_pct != null && Number(pod.humidity_pct) <= rhCfg.effective_max_rh_threshold && (pod.rh_exceeded_since || pod.desiccant_alert)) {
     await pool.query(
       "UPDATE pods SET rh_exceeded_since = NULL, desiccant_alert = 0, status = IF(status = 'RECHARGE_DESICCANT', 'settled', status) WHERE pod_id = ?",
-      [req.params.podId]
+      [req.params.nodeId]
     );
-    const [[refreshed]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
+    const [[refreshed]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.nodeId]);
     return res.json(decorateNode(refreshed));
   }
   res.json(decorateNode(pod));
 }));
 
 // Reset desiccant saturation alert and record fresh silica timestamp.
-router.post(['/api/nodes/:podId/desiccant-refreshed', '/api/pods/:podId/desiccant-refreshed'], wrap(async (req, res) => {
+router.post('/api/nodes/:nodeId/desiccant-refreshed', wrap(async (req, res) => {
   const [r] = await pool.query(
     `UPDATE pods
      SET desiccant_last_recharged_at = NOW(),
@@ -1785,17 +1766,17 @@ router.post(['/api/nodes/:podId/desiccant-refreshed', '/api/pods/:podId/desiccan
          desiccant_alert = 0,
          status = IF(status = 'RECHARGE_DESICCANT', 'settled', status)
      WHERE pod_id = ?`,
-    [req.params.podId]
+    [req.params.nodeId]
   );
   if (!r.affectedRows) throw httpError(404, 'node not found');
-  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
+  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.nodeId]);
   const decorated = decorateNode(pod);
-  res.json({ ok: true, node: decorated, pod: decorated });
+  res.json({ ok: true, node: decorated });
 }));
 
 // 24-hour AHT20 environmental history and humidity trend for a node.
-router.get(['/api/nodes/:podId/env-history', '/api/pods/:podId/env-history'], wrap(async (req, res) => {
-  const [[pod]] = await pool.query('SELECT pod_id FROM pods WHERE pod_id = ?', [req.params.podId]);
+router.get('/api/nodes/:nodeId/env-history', wrap(async (req, res) => {
+  const [[pod]] = await pool.query('SELECT pod_id FROM pods WHERE pod_id = ?', [req.params.nodeId]);
   if (!pod) throw httpError(404, 'node not found');
   const hours = Math.min(168, Math.max(1, Number(req.query.hours) || 24));
   const [readings] = await pool.query(
@@ -1803,10 +1784,10 @@ router.get(['/api/nodes/:podId/env-history', '/api/pods/:podId/env-history'], wr
      FROM pod_env_readings
      WHERE pod_id = ? AND recorded_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)
      ORDER BY recorded_at ASC`,
-    [req.params.podId, hours]
+    [req.params.nodeId, hours]
   );
-  const trend = await compute24hHumidityTrend(pool, req.params.podId);
-  res.json({ node_id: req.params.podId, pod_id: req.params.podId, hours, ...trend, readings });
+  const trend = await compute24hHumidityTrend(pool, req.params.nodeId);
+  res.json({ node_id: req.params.nodeId, hours, ...trend, readings });
 }));
 
 /**
@@ -1956,8 +1937,7 @@ export async function confirmSwap(connOrPool, podId, body = {}) {
       action,
       outgoing_spool: spoolSummary(outRow),
       new_spool: spoolSummary(newRow),
-      node: decorated,
-      pod: decorated
+      node: decorated
     };
   } catch (e) {
     await conn.rollback();
@@ -1979,13 +1959,13 @@ export async function confirmSwap(connOrPool, podId, body = {}) {
   return result;
 }
 
-router.post(['/api/nodes/:podId/swap-confirm', '/api/pods/:podId/swap-confirm'], wrap(async (req, res) => {
-  res.json(await confirmSwap(pool, req.params.podId, req.body || {}));
+router.post('/api/nodes/:nodeId/swap-confirm', wrap(async (req, res) => {
+  res.json(await confirmSwap(pool, req.params.nodeId, req.body || {}));
 }));
 
 // Dismiss a false-positive swap_pending alert (e.g. hand pressure / bump while testing) without modifying inventory.
-router.post(['/api/nodes/:podId/swap-dismiss', '/api/pods/:podId/swap-dismiss'], wrap(async (req, res) => {
-  const podId = req.params.podId;
+router.post('/api/nodes/:nodeId/swap-dismiss', wrap(async (req, res) => {
+  const podId = req.params.nodeId;
   const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
   if (!pod) throw httpError(404, 'node not found');
 
@@ -1993,8 +1973,8 @@ router.post(['/api/nodes/:podId/swap-dismiss', '/api/pods/:podId/swap-dismiss'],
     spoolCustomTare: pod.spool_empty_tare_grams,
     spoolProfileWeight: pod.spool_tp_weight,
     spoolLegacyTare: pod.empty_spool_tare_g,
-    podCustomTare: pod.empty_tare_grams,
-    podProfileWeight: pod.pod_tp_weight
+    nodeCustomTare: pod.empty_tare_grams,
+    nodeProfileWeight: pod.pod_tp_weight
   });
   const recalcNet = (pod.spool_id && pod.gross_weight_g != null)
     ? Math.max(0, +(Number(pod.gross_weight_g) - effTare).toFixed(2))
@@ -2009,7 +1989,7 @@ router.post(['/api/nodes/:podId/swap-dismiss', '/api/pods/:podId/swap-dismiss'],
   );
   const [[refreshed]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [podId]);
   const decorated = decorateNode(refreshed);
-  res.json({ ok: true, dismissed: true, node: decorated, pod: decorated });
+  res.json({ ok: true, dismissed: true, node: decorated });
 }));
 
 /**
@@ -2124,8 +2104,7 @@ async function _recordEmptyTareOnce(connOrPool, podId, body = {}) {
         spool_size_grams: Number(profile.spool_size_grams),
         label: formatTareProfileLabel(profile.brand, profile.spool_material, profile.spool_size_grams)
       },
-      node: decorated,
-      pod: decorated
+      node: decorated
     };
   } catch (e) {
     await conn.rollback();
@@ -2135,11 +2114,11 @@ async function _recordEmptyTareOnce(connOrPool, podId, body = {}) {
   }
 }
 
-router.post(['/api/nodes/:id/record-empty-tare', '/api/pods/:id/record-empty-tare'], wrap(async (req, res) => {
+router.post('/api/nodes/:id/record-empty-tare', wrap(async (req, res) => {
   res.json(await recordEmptyTare(pool, req.params.id, req.body || {}));
 }));
 
-router.get(['/api/nodes/:id/events', '/api/pods/:id/events'], wrap(async (req, res) => {
+router.get('/api/nodes/:id/events', wrap(async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
   const [rows] = await pool.query(
     `SELECT e.*, s.qr_code_id, s.brand, s.material, s.color_name,
@@ -2151,7 +2130,7 @@ router.get(['/api/nodes/:id/events', '/api/pods/:id/events'], wrap(async (req, r
      ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
     [req.params.id, limit]
   );
-  res.json(rows);
+  res.json(rows.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null })));
 }));
 
 function buildUsageRollups(events) {
@@ -2192,7 +2171,7 @@ function buildUsageRollups(events) {
 }
 
 // Node Detail & Weight Usage Timeline
-router.get(['/api/nodes/:id/timeline', '/api/pods/:id/timeline'], wrap(async (req, res) => {
+router.get('/api/nodes/:id/timeline', wrap(async (req, res) => {
   const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.id]);
   if (!pod) return res.status(404).json({ error: 'node not found' });
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
@@ -2206,13 +2185,13 @@ router.get(['/api/nodes/:id/timeline', '/api/pods/:id/timeline'], wrap(async (re
      ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
     [req.params.id, limit]
   );
-  const rollups = buildUsageRollups(events);
+  const cleanEvents = events.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null }));
+  const rollups = buildUsageRollups(cleanEvents);
   const decorated = decorateNode(pod);
   res.json({
     node: decorated,
-    pod: decorated,
     ...rollups,
-    events
+    events: cleanEvents
   });
 }));
 
@@ -2243,15 +2222,15 @@ router.get('/api/spools/:id/timeline', wrap(async (req, res) => {
     estimated_gross_grams: +(rem + effectiveTare).toFixed(2)
   };
 
-  let mountedPod = null;
+  let mountedNode = null;
   if (spoolRow.nfc_uid) {
     const [[mp]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.current_nfc_uid = ? LIMIT 1`, [spoolRow.nfc_uid]);
-    if (mp) mountedPod = decorateNode(mp);
+    if (mp) mountedNode = decorateNode(mp);
   }
 
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
   const [events] = await pool.query(
-    `SELECT e.*, p.bay_name AS pod_bay_name,
+    `SELECT e.*, p.bay_name AS node_bay_name,
             COALESCE(NULLIF(e.printer_label, ''), pr.name, p.printer_label) AS printer_name
      FROM weight_usage_events e
      LEFT JOIN pods p ON p.pod_id = e.pod_id
@@ -2260,13 +2239,13 @@ router.get('/api/spools/:id/timeline', wrap(async (req, res) => {
      ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
     [req.params.id, limit]
   );
-  const rollups = buildUsageRollups(events);
+  const cleanEvents = events.map(({ pod_id, ...rest }) => ({ ...rest, node_id: pod_id ?? null }));
+  const rollups = buildUsageRollups(cleanEvents);
   res.json({
     spool,
-    mounted_node: mountedPod,
-    mounted_pod: mountedPod,
+    mounted_node: mountedNode,
     ...rollups,
-    events
+    events: cleanEvents
   });
 }));
 
@@ -2303,9 +2282,9 @@ router.post('/api/spools/:id/nfc', wrap(async (req, res) => {
 }));
 
 // Quick-assign modal endpoint: link a node's unassigned NFC tag to an existing or new spool
-router.post(['/api/nodes/bind', '/api/pods/bind'], wrap(async (req, res) => {
-  const { node_id, pod_id, nfc_uid, spool_id, empty_spool_tare_g, empty_tare_grams, tare_profile_id, new_spool } = req.body || {};
-  const targetNodeId = node_id || pod_id;
+router.post('/api/nodes/bind', wrap(async (req, res) => {
+  const { node_id, nfc_uid, spool_id, empty_spool_tare_g, empty_tare_grams, tare_profile_id, new_spool } = req.body || {};
+  const targetNodeId = node_id;
   const cleanUid = normalizeNfcUid(nfc_uid);
   if (!cleanUid) return res.status(400).json({ error: 'Valid nfc_uid hex string is required' });
 
@@ -2387,7 +2366,8 @@ router.post(['/api/nodes/bind', '/api/pods/bind'], wrap(async (req, res) => {
     return res.status(400).json({ error: 'Either spool_id or new_spool must be provided' });
   }
 
-  // If node_id/pod_id is supplied, update the node's net weight, last_spool_id, and clear any swap_pending state
+  // If node_id is supplied, update the node's net weight, last_spool_id, and clear any swap_pending state
+  let decoratedNode = null;
   if (targetNodeId) {
     const [[pod]] = await pool.query('SELECT gross_weight_g FROM pods WHERE pod_id = ?', [targetNodeId]);
     if (pod && pod.gross_weight_g != null) {
@@ -2403,8 +2383,10 @@ router.post(['/api/nodes/bind', '/api/pods/bind'], wrap(async (req, res) => {
         [cleanUid, targetSpoolId, targetNodeId]
       );
     }
+    const [[updatedNode]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [targetNodeId]);
+    if (updatedNode) decoratedNode = decorateNode(updatedNode);
   }
 
   const [[spool]] = await pool.query('SELECT * FROM spools WHERE id = ?', [targetSpoolId]);
-  res.json({ ok: true, spool });
+  res.json({ ok: true, node: decoratedNode, spool });
 }));

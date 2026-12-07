@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { migrate, migrateWeightDrivenCleanup } from '../src/migrate.js';
-import { processNodeTelemetry as processPodTelemetry } from '../src/nodes.js';
+import { processNodeTelemetry } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 test('Weight-driven cleanup migration drops legacy job/API tables & columns, preserves spools/printers, and is idempotent', async () => {
@@ -72,8 +72,8 @@ test('Weight-driven telemetry records consumption events into weight_usage_event
     spoolId = ins.insertId;
 
     // Initial baseline reading (1000g gross -> 800g net)
-    await processPodTelemetry(pool, {
-      pod_id: podId,
+    await processNodeTelemetry(pool, {
+      node_id: podId,
       nfc_uid: uid,
       gross_weight_g: 1000.0,
       humidity_pct: 16.0,
@@ -81,8 +81,8 @@ test('Weight-driven telemetry records consumption events into weight_usage_event
     });
 
     // Settled drop of 75g (925g gross -> 725g net)
-    await processPodTelemetry(pool, {
-      pod_id: podId,
+    await processNodeTelemetry(pool, {
+      node_id: podId,
       nfc_uid: uid,
       gross_weight_g: 925.0,
       humidity_pct: 16.0,

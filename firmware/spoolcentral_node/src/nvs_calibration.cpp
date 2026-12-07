@@ -48,9 +48,6 @@ NodeProvisioningData NvsCalibrationStore::loadProvisioning() {
   }
 
   prov.node_id        = prefs_.getString("node_id", "");
-  if (prov.node_id.length() == 0) {
-    prov.node_id = prefs_.getString("pod_id", "");
-  }
   prov.bay_name       = prefs_.getString("bay_name", "");
   prov.wifi_ssid      = prefs_.getString("wifi_ssid", "");
   prov.wifi_pass      = prefs_.getString("wifi_pass", "");
@@ -62,8 +59,6 @@ NodeProvisioningData NvsCalibrationStore::loadProvisioning() {
 
   if (prefs_.getBytesLength("h_mac") == 6) {
     prefs_.getBytes("h_mac", prov.hub_mac, 6);
-  } else if (prefs_.getBytesLength("m_mac") == 6) {
-    prefs_.getBytes("m_mac", prov.hub_mac, 6);
   }
   if (prefs_.getBytesLength("c_key") == 16) {
     prefs_.getBytes("c_key", prov.cluster_key, 16);
@@ -176,7 +171,6 @@ bool NvsCalibrationStore::resetProvisioning() {
   prefs_.remove("wifi_ssid");
   prefs_.remove("wifi_pass");
   prefs_.remove("h_mac");
-  prefs_.remove("m_mac");
   prefs_.remove("c_key");
   prefs_.remove("en_chan");
   prefs_.end();

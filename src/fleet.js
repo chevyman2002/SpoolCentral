@@ -39,7 +39,6 @@ export function encryptPromoteHubPayload(nodeEcdhPubHex, {
   password = '',
   server_url = '',
   node_id = '',
-  pod_id = '',
   bay_name = ''
 }) {
   if (typeof nodeEcdhPubHex !== 'string') {
@@ -69,7 +68,7 @@ export function encryptPromoteHubPayload(nodeEcdhPubHex, {
   const nonce = crypto.randomBytes(12);
 
   // Null-delimited compact payload: ssid\0password\0server_url\0node_id\0bay_name\0
-  const targetId = String(node_id || pod_id || '').trim();
+  const targetId = String(node_id || '').trim();
   const plain = Buffer.from(
     `${String(ssid).trim()}\0${String(password ?? '')}\0${String(server_url || '').trim()}\0${targetId}\0${String(bay_name || '').trim()}\0`,
     'utf8'
@@ -90,20 +89,19 @@ export function encryptPromoteHubPayload(nodeEcdhPubHex, {
     ciphertext_hex: ciphertext.toString('hex').toUpperCase()
   };
 }
-export const encryptPromoteMasterPayload = encryptPromoteHubPayload;
 
 // ---- Discovery Ingestion (Hub -> Backend) ----
-router.post(['/api/nodes/discovered', '/api/pods/discovered'], wrap(async (req, res) => {
+router.post('/api/nodes/discovered', wrap(async (req, res) => {
   const b = req.body || {};
   const mac = normalizeMacAddress(b.mac_address || b.mac);
   if (!mac) throw httpError(400, 'Valid 6-byte mac_address is required');
 
   const hubId = String(
-    b.detected_by_hub_id || b.detected_by_master_id || b.hub_node_id || b.hub_id || b.discovered_by || ''
+    b.detected_by_hub_id || b.hub_node_id || b.hub_id || b.discovered_by || ''
   ).trim().slice(0, 32);
-  if (!hubId) throw httpError(400, 'detected_by_hub_id (or detected_by_master_id / discovered_by) is required');
+  if (!hubId) throw httpError(400, 'detected_by_hub_id (or discovered_by) is required');
 
-  const rawChan = b.hub_channel ?? b.master_channel;
+  const rawChan = b.hub_channel;
   const channel = Number.isInteger(Number(rawChan)) && Number(rawChan) >= 1 && Number(rawChan) <= 13
     ? Number(rawChan)
     : 1;
@@ -124,11 +122,11 @@ router.post(['/api/nodes/discovered', '/api/pods/discovered'], wrap(async (req, 
     [mac, hubId, channel, rssi, rawPub, fwVersion]
   );
 
-  // Check if there is a queued JOIN_CLUSTER or PROMOTE_HUB/PROMOTE_MASTER command for this MAC
+  // Check if there is a queued JOIN_CLUSTER or PROMOTE_HUB command for this MAC
   let command = null;
   const [cmds] = await pool.query(
     `SELECT * FROM pod_commands
-     WHERE target_mac = ? AND status = 'pending' AND command_type IN ('JOIN_CLUSTER', 'PROMOTE_HUB', 'PROMOTE_MASTER')
+     WHERE target_mac = ? AND status = 'pending' AND command_type IN ('JOIN_CLUSTER', 'PROMOTE_HUB')
      ORDER BY id ASC LIMIT 1`,
     [mac]
   );
@@ -143,20 +141,19 @@ router.post(['/api/nodes/discovered', '/api/pods/discovered'], wrap(async (req, 
     mac_address: mac,
     short_id: shortMacId(mac),
     detected_by_hub_id: hubId,
-    detected_by_master_id: hubId,
     command
   });
 }));
 
 // ---- Discovered Nodes Feed (UI Polling) ----
-router.get(['/api/nodes/discovered', '/api/pods/discovered'], wrap(async (req, res) => {
+router.get('/api/nodes/discovered', wrap(async (req, res) => {
   const includeStale = String(req.query.all || 'false').toLowerCase() === 'true';
   const ttlMinutes = Math.min(1440, Math.max(1, Number(req.query.ttl_minutes) || 15));
   const whereTime = includeStale ? '' : 'AND d.discovered_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE)';
   const params = includeStale ? [] : [ttlMinutes];
 
   const [rows] = await pool.query(
-    `SELECT d.*, m.bay_name AS master_bay_name, m.zone_name AS master_zone_name
+    `SELECT d.*, m.bay_name AS hub_bay_name, m.zone_name AS hub_zone_name
      FROM discovered_pods d
      LEFT JOIN pods existing ON existing.mac_address = d.mac_address
      LEFT JOIN pods m ON m.pod_id = d.detected_by_master_id
@@ -165,36 +162,33 @@ router.get(['/api/nodes/discovered', '/api/pods/discovered'], wrap(async (req, r
     params
   );
 
-  res.json(rows.map(r => ({
+  res.json(rows.map(({ detected_by_master_id, master_channel, ...r }) => ({
     ...r,
-    detected_by_hub_id: r.detected_by_master_id,
-    hub_channel: r.master_channel,
-    hub_bay_name: r.master_bay_name,
-    hub_zone_name: r.master_zone_name,
+    detected_by_hub_id: detected_by_master_id,
+    hub_channel: master_channel,
     short_id: shortMacId(r.mac_address),
     has_public_key: Boolean(r.public_key && r.public_key.length === 64)
   })));
 }));
 
-// ---- Node Adoption (JOIN_CLUSTER or PROMOTE_HUB / legacy PROMOTE_MASTER) ----
+// ---- Node Adoption (JOIN_CLUSTER or PROMOTE_HUB) ----
 async function handleAdoptNode(req, res, forcedMode = null) {
   const b = req.body || {};
   const mac = normalizeMacAddress(req.params.mac || b.mac_address || b.mac);
   if (!mac) throw httpError(400, 'Valid mac_address is required');
 
-  const rawMode = String(forcedMode || b.mode || b.action || '').trim().toUpperCase();
-  if (!['JOIN_CLUSTER', 'PROMOTE_HUB', 'PROMOTE_MASTER'].includes(rawMode)) {
+  const mode = String(forcedMode || b.mode || b.action || '').trim().toUpperCase();
+  if (!['JOIN_CLUSTER', 'PROMOTE_HUB'].includes(mode)) {
     throw httpError(400, 'mode must be "JOIN_CLUSTER" or "PROMOTE_HUB"');
   }
-  const mode = rawMode === 'PROMOTE_MASTER' ? 'PROMOTE_HUB' : rawMode;
 
   const [[disc]] = await pool.query('SELECT * FROM discovered_pods WHERE mac_address = ?', [mac]);
   const shortId = shortMacId(mac);
-  const rawId = b.node_id || b.pod_id;
+  const rawId = b.node_id;
   const nodeId = (typeof rawId === 'string' && rawId.trim())
     ? rawId.trim().slice(0, 32)
     : `node-${shortId}`;
-  const rawBay = b.bay_name || b.node_name || b.pod_name;
+  const rawBay = b.bay_name || b.node_name;
   const bayName = (typeof rawBay === 'string' && String(rawBay).trim())
     ? String(rawBay).trim().slice(0, 64)
     : `Node ${shortId}`;
@@ -203,8 +197,8 @@ async function handleAdoptNode(req, res, forcedMode = null) {
     : null;
 
   if (mode === 'JOIN_CLUSTER') {
-    const hubNodeId = String(b.hub_node_id || b.hub_id || b.master_pod_id || disc?.detected_by_master_id || '').trim().slice(0, 32);
-    if (!hubNodeId) throw httpError(400, 'hub_node_id (or master_pod_id) is required to join a cluster');
+    const hubNodeId = String(b.hub_node_id || b.hub_id || disc?.detected_by_master_id || '').trim().slice(0, 32);
+    if (!hubNodeId) throw httpError(400, 'hub_node_id is required to join a cluster');
 
     const [[hubRow]] = await pool.query('SELECT pod_id, role FROM pods WHERE pod_id = ?', [hubNodeId]);
     if (!hubRow) throw httpError(404, `Hub node ${hubNodeId} not found`);
@@ -227,7 +221,6 @@ async function handleAdoptNode(req, res, forcedMode = null) {
       action: 'JOIN_CLUSTER',
       target_mac: mac,
       assigned_node_id: nodeId,
-      assigned_pod_id: nodeId,
       assigned_bay_name: bayName
     };
     const [cmdRes] = await pool.query(
@@ -237,26 +230,24 @@ async function handleAdoptNode(req, res, forcedMode = null) {
     );
 
     await pool.query('DELETE FROM discovered_pods WHERE mac_address = ?', [mac]);
-    const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [nodeId]);
-    const decorated = decorateNode(pod);
+    const [[nodeRow]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [nodeId]);
+    const decorated = decorateNode(nodeRow);
 
     return res.status(201).json({
       ok: true,
       mode: 'JOIN_CLUSTER',
       command_id: cmdRes.insertId,
       routed_via_hub_id: hubNodeId,
-      routed_via_master_id: hubNodeId,
-      node: decorated,
-      pod: decorated
+      node: decorated
     });
   }
 
   // PROMOTE_HUB: encrypt Wi-Fi credentials with node's ephemeral Curve25519 public key
   const detectingHubId = String(
-    b.detected_by_hub_id || b.detected_by_master_id || b.hub_node_id || b.hub_id || b.master_pod_id || disc?.detected_by_master_id || ''
+    b.detected_by_hub_id || b.hub_node_id || b.hub_id || disc?.detected_by_master_id || ''
   ).trim().slice(0, 32);
   if (!detectingHubId) {
-    throw httpError(400, 'detected_by_hub_id (or detected_by_master_id) is required to relay PROMOTE_HUB over ESP-NOW');
+    throw httpError(400, 'detected_by_hub_id is required to relay PROMOTE_HUB over ESP-NOW');
   }
   const pubKeyHex = String(b.public_key || disc?.public_key || '').trim();
   const serverUrl = String(b.server_url || `${req.protocol}://${req.get('host')}`).trim();
@@ -287,7 +278,6 @@ async function handleAdoptNode(req, res, forcedMode = null) {
     action: 'PROMOTE_HUB',
     target_mac: mac,
     assigned_node_id: nodeId,
-    assigned_pod_id: nodeId,
     assigned_bay_name: bayName,
     ...encrypted
   };
@@ -298,26 +288,24 @@ async function handleAdoptNode(req, res, forcedMode = null) {
   );
 
   await pool.query('DELETE FROM discovered_pods WHERE mac_address = ?', [mac]);
-  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [nodeId]);
-  const decorated = decorateNode(pod);
+  const [[nodeRow]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [nodeId]);
+  const decorated = decorateNode(nodeRow);
 
   res.status(201).json({
     ok: true,
     mode: 'PROMOTE_HUB',
     command_id: cmdRes.insertId,
     routed_via_hub_id: detectingHubId,
-    routed_via_master_id: detectingHubId,
     encrypted_bytes: encrypted.ciphertext_hex.length / 2,
-    node: decorated,
-    pod: decorated
+    node: decorated
   });
 }
 
 router.post(
-  ['/api/nodes/adopt', '/api/pods/adopt', '/api/nodes/discovered/:mac/adopt', '/api/pods/discovered/:mac/adopt'],
+  ['/api/nodes/adopt', '/api/nodes/discovered/:mac/adopt'],
   wrap((req, res) => handleAdoptNode(req, res))
 );
-router.post(['/api/fleet/promote-hub', '/api/fleet/promote-master'], wrap((req, res) => handleAdoptNode(req, res, 'PROMOTE_HUB')));
+router.post('/api/fleet/promote-hub', wrap((req, res) => handleAdoptNode(req, res, 'PROMOTE_HUB')));
 router.post('/api/fleet/join-cluster', wrap((req, res) => handleAdoptNode(req, res, 'JOIN_CLUSTER')));
 
 /**
@@ -340,19 +328,19 @@ async function tryDirectNodePush(ipAddress, pathAndQuery) {
 }
 
 // ---- Node Identify Command (10s OLED flash/invert for Hub, Cluster Node, or Discovered Node) ----
-router.post(['/api/nodes/:target/identify', '/api/pods/:target/identify', '/api/fleet/nodes/:target/identify'], wrap(async (req, res) => {
+router.post(['/api/nodes/:target/identify', '/api/fleet/nodes/:target/identify'], wrap(async (req, res) => {
   const rawTarget = String(req.params.target || '').trim();
   const durationSec = Math.min(60, Math.max(1, Number(req.body?.duration_sec) || 10));
   const maybeMac = normalizeMacAddress(rawTarget);
 
-  let pod = null;
+  let nodeRow = null;
   if (maybeMac) {
     const [[byMac]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE mac_address = ?', [maybeMac]);
-    pod = byMac || null;
+    nodeRow = byMac || null;
   }
-  if (!pod) {
+  if (!nodeRow) {
     const [[byId]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE pod_id = ?', [rawTarget]);
-    pod = byId || null;
+    nodeRow = byId || null;
   }
 
   let hubNodeId = null;
@@ -360,12 +348,12 @@ router.post(['/api/nodes/:target/identify', '/api/pods/:target/identify', '/api/
   let targetMac = maybeMac;
   let hubIp = null;
 
-  if (pod) {
-    targetNodeId = pod.pod_id;
-    targetMac = pod.mac_address || maybeMac;
-    const isChild = normalizeNodeRole(pod.role, pod.master_pod_id ? 'node' : 'hub') === 'node';
-    hubNodeId = isChild ? (pod.master_pod_id || null) : pod.pod_id;
-    hubIp = isChild ? null : (pod.ip_address || null);
+  if (nodeRow) {
+    targetNodeId = nodeRow.pod_id;
+    targetMac = nodeRow.mac_address || maybeMac;
+    const isChild = normalizeNodeRole(nodeRow.role, nodeRow.master_pod_id ? 'node' : 'hub') === 'node';
+    hubNodeId = isChild ? (nodeRow.master_pod_id || null) : nodeRow.pod_id;
+    hubIp = isChild ? null : (nodeRow.ip_address || null);
     if (!hubIp && hubNodeId) {
       const [[mRow]] = await pool.query('SELECT ip_address FROM pods WHERE pod_id = ?', [hubNodeId]);
       hubIp = mRow?.ip_address || null;
@@ -388,7 +376,7 @@ router.post(['/api/nodes/:target/identify', '/api/pods/:target/identify', '/api/
   // Instant LAN push if the Hub's IP is known; falls back to telemetry-response queue otherwise
   let pushedDirectly = false;
   if (hubIp) {
-    const qs = `?sec=${durationSec}&node=${encodeURIComponent(targetNodeId || '')}&pod=${encodeURIComponent(targetNodeId || '')}&mac=${encodeURIComponent(targetMac || '')}`;
+    const qs = `?sec=${durationSec}&node=${encodeURIComponent(targetNodeId || '')}&mac=${encodeURIComponent(targetMac || '')}`;
     pushedDirectly = await tryDirectNodePush(hubIp, `/identify${qs}`);
     if (pushedDirectly) {
       await pool.query("UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id = ?", [cmdRes.insertId]);
@@ -399,23 +387,21 @@ router.post(['/api/nodes/:target/identify', '/api/pods/:target/identify', '/api/
     ok: true,
     command_id: cmdRes.insertId,
     target_node_id: targetNodeId,
-    target_pod_id: targetNodeId,
     target_mac: targetMac,
     routed_via_hub_id: hubNodeId,
-    routed_via_master_id: hubNodeId,
     duration_sec: durationSec,
     pushed_directly: pushedDirectly
   });
 }));
 
 // ---- Node Remote Tare Command (zeros scale immediately via LAN push or on next telemetry sync) ----
-router.post(['/api/nodes/:target/remote-tare', '/api/pods/:target/remote-tare', '/api/fleet/nodes/:target/remote-tare'], wrap(async (req, res) => {
+router.post(['/api/nodes/:target/remote-tare', '/api/fleet/nodes/:target/remote-tare'], wrap(async (req, res) => {
   const rawTarget = String(req.params.target || '').trim();
-  const [[pod]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE pod_id = ?', [rawTarget]);
-  if (!pod) throw httpError(404, `Node ${rawTarget} not found`);
-  const isChild = normalizeNodeRole(pod.role, pod.master_pod_id ? 'node' : 'hub') === 'node';
-  const hubNodeId = isChild ? (pod.master_pod_id || null) : pod.pod_id;
-  let hubIp = isChild ? null : (pod.ip_address || null);
+  const [[nodeRow]] = await pool.query('SELECT pod_id, mac_address, ip_address, role, master_pod_id FROM pods WHERE pod_id = ?', [rawTarget]);
+  if (!nodeRow) throw httpError(404, `Node ${rawTarget} not found`);
+  const isChild = normalizeNodeRole(nodeRow.role, nodeRow.master_pod_id ? 'node' : 'hub') === 'node';
+  const hubNodeId = isChild ? (nodeRow.master_pod_id || null) : nodeRow.pod_id;
+  let hubIp = isChild ? null : (nodeRow.ip_address || null);
   if (!hubIp && hubNodeId) {
     const [[mRow]] = await pool.query('SELECT ip_address FROM pods WHERE pod_id = ?', [hubNodeId]);
     hubIp = mRow?.ip_address || null;
@@ -424,33 +410,33 @@ router.post(['/api/nodes/:target/remote-tare', '/api/pods/:target/remote-tare', 
   const [cmdRes] = await pool.query(
     `INSERT INTO pod_commands (master_pod_id, target_pod_id, target_mac, command_type, payload_json, status)
      VALUES (?, ?, ?, 'TARE', ?, 'pending')`,
-    [hubNodeId, pod.pod_id, pod.mac_address || null, JSON.stringify({ target_node_id: pod.pod_id, target_pod_id: pod.pod_id })]
+    [hubNodeId, nodeRow.pod_id, nodeRow.mac_address || null, JSON.stringify({ target_node_id: nodeRow.pod_id })]
   );
 
   let pushedDirectly = false;
   if (hubIp) {
-    const qs = `?node=${encodeURIComponent(pod.pod_id)}&pod=${encodeURIComponent(pod.pod_id)}&mac=${encodeURIComponent(pod.mac_address || '')}`;
+    const qs = `?node=${encodeURIComponent(nodeRow.pod_id)}&mac=${encodeURIComponent(nodeRow.mac_address || '')}`;
     pushedDirectly = await tryDirectNodePush(hubIp, `/remote-tare${qs}`);
     if (pushedDirectly) {
       await pool.query("UPDATE pod_commands SET status = 'dispatched', dispatched_at = NOW() WHERE id = ?", [cmdRes.insertId]);
     }
   }
 
-  res.json({ ok: true, command_id: cmdRes.insertId, target_node_id: pod.pod_id, target_pod_id: pod.pod_id, pushed_directly: pushedDirectly });
+  res.json({ ok: true, command_id: cmdRes.insertId, target_node_id: nodeRow.pod_id, pushed_directly: pushedDirectly });
 }));
 
 // ---- Guided 2-Point Scale Calibration Push (Hub Direct LAN /calibrate?known_g=...) ----
-router.post(['/api/nodes/:target/calibrate-scale', '/api/pods/:target/calibrate-scale', '/api/fleet/nodes/:target/calibrate-scale'], wrap(async (req, res) => {
+router.post(['/api/nodes/:target/calibrate-scale', '/api/fleet/nodes/:target/calibrate-scale'], wrap(async (req, res) => {
   const rawTarget = String(req.params.target || '').trim();
   const knownG = Number(req.body?.known_grams ?? req.body?.known_g);
   if (!Number.isFinite(knownG) || knownG < 20 || knownG > 5000) {
     throw httpError(400, 'known_grams must be a number between 20 and 5000');
   }
-  const [[pod]] = await pool.query('SELECT pod_id, bay_name, ip_address, role FROM pods WHERE pod_id = ?', [rawTarget]);
-  if (!pod) throw httpError(404, `Node ${rawTarget} not found`);
-  const ip = typeof pod.ip_address === 'string' ? pod.ip_address.trim().replace(/^::ffff:/, '') : '';
+  const [[nodeRow]] = await pool.query('SELECT pod_id, bay_name, ip_address, role FROM pods WHERE pod_id = ?', [rawTarget]);
+  if (!nodeRow) throw httpError(404, `Node ${rawTarget} not found`);
+  const ip = typeof nodeRow.ip_address === 'string' ? nodeRow.ip_address.trim().replace(/^::ffff:/, '') : '';
   if (!ip || ip === '127.0.0.1' || ip === '::1') {
-    throw httpError(400, `Node ${pod.bay_name} has no reachable LAN IP address yet. Wait for it to check in first.`);
+    throw httpError(400, `Node ${nodeRow.bay_name} has no reachable LAN IP address yet. Wait for it to check in first.`);
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
@@ -466,8 +452,7 @@ router.post(['/api/nodes/:target/calibrate-scale', '/api/pods/:target/calibrate-
     }
     res.json({
       ok: true,
-      node_id: pod.pod_id,
-      pod_id: pod.pod_id,
+      node_id: nodeRow.pod_id,
       known_grams: knownG,
       scale_factor: body.scale_factor,
       measured_g: body.measured_g
@@ -480,9 +465,9 @@ router.post(['/api/nodes/:target/calibrate-scale', '/api/pods/:target/calibrate-
 }));
 
 // ---- Hub Command Poll Endpoint ----
-router.get(['/api/nodes/commands', '/api/pods/commands', '/api/fleet/commands'], wrap(async (req, res) => {
-  const hubNodeId = String(req.query.hub_node_id || req.query.hub_id || req.query.master_pod_id || '').trim();
-  if (!hubNodeId) throw httpError(400, 'hub_node_id (or master_pod_id) query parameter is required');
+router.get(['/api/nodes/commands', '/api/fleet/commands'], wrap(async (req, res) => {
+  const hubNodeId = String(req.query.hub_node_id || req.query.hub_id || '').trim();
+  if (!hubNodeId) throw httpError(400, 'hub_node_id query parameter is required');
 
   const [rows] = await pool.query(
     `SELECT * FROM pod_commands
@@ -512,7 +497,7 @@ router.get(['/api/nodes/commands', '/api/pods/commands', '/api/fleet/commands'],
         } else if (row.target_mac) {
           identifyNodes.push({ mac: row.target_mac, duration_sec: dur });
         }
-      } else if (['JOIN_CLUSTER', 'PROMOTE_HUB', 'PROMOTE_MASTER'].includes(row.command_type)) {
+      } else if (['JOIN_CLUSTER', 'PROMOTE_HUB'].includes(row.command_type)) {
         provision.push(parsed);
       }
     }
@@ -521,7 +506,6 @@ router.get(['/api/nodes/commands', '/api/pods/commands', '/api/fleet/commands'],
   res.json({
     ok: true,
     hub_node_id: hubNodeId,
-    master_pod_id: hubNodeId,
     identify_self: identifySelfSec > 0,
     identify_self_seconds: identifySelfSec,
     identify_nodes: identifyNodes,
@@ -530,7 +514,7 @@ router.get(['/api/nodes/commands', '/api/pods/commands', '/api/fleet/commands'],
 }));
 
 // ---- Logical Zone Assignment & Bulk Zone Desiccant Refresh ----
-router.patch(['/api/nodes/:podId/zone', '/api/pods/:podId/zone', '/api/fleet/nodes/:podId/zone'], wrap(async (req, res) => {
+router.patch(['/api/nodes/:nodeId/zone', '/api/fleet/nodes/:nodeId/zone'], wrap(async (req, res) => {
   const b = req.body || {};
   const updates = [];
   const params = [];
@@ -546,17 +530,17 @@ router.patch(['/api/nodes/:podId/zone', '/api/pods/:podId/zone', '/api/fleet/nod
   }
   if (!updates.length) throw httpError(400, 'zone_name or bay_name is required');
 
-  params.push(req.params.podId);
+  params.push(req.params.nodeId);
   const [r] = await pool.query(`UPDATE pods SET ${updates.join(', ')} WHERE pod_id = ?`, params);
   if (!r.affectedRows) throw httpError(404, 'node not found');
-  const [[pod]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.podId]);
-  res.json(decorateNode(pod));
+  const [[nodeRow]] = await pool.query(`${NODE_SPOOL_JOIN_SQL} WHERE p.pod_id = ?`, [req.params.nodeId]);
+  res.json(decorateNode(nodeRow));
 }));
 
 router.get('/api/zones', wrap(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT COALESCE(NULLIF(TRIM(zone_name), ''), 'Unassigned') AS zone_name,
-            COUNT(*) AS pod_count,
+            COUNT(*) AS node_count,
             SUM(CASE WHEN desiccant_alert = 1 OR status = 'RECHARGE_DESICCANT' THEN 1 ELSE 0 END) AS desiccant_alert_count
      FROM pods
      GROUP BY COALESCE(NULLIF(TRIM(zone_name), ''), 'Unassigned')
@@ -564,8 +548,7 @@ router.get('/api/zones', wrap(async (req, res) => {
   );
   res.json(rows.map(r => ({
     zone_name: r.zone_name,
-    node_count: Number(r.pod_count),
-    pod_count: Number(r.pod_count),
+    node_count: Number(r.node_count),
     desiccant_alert_count: Number(r.desiccant_alert_count || 0)
   })));
 }));
@@ -590,18 +573,17 @@ async function handleZoneDesiccantRefresh(req, res) {
     params
   );
 
-  const [updatedPods] = await pool.query(
+  const [updatedNodes] = await pool.query(
     `${NODE_SPOOL_JOIN_SQL} WHERE ${isUnassigned ? "(p.zone_name IS NULL OR TRIM(p.zone_name) = '')" : 'p.zone_name = ?'} ORDER BY p.pod_id`,
     params
   );
-  const decorated = updatedPods.map(decorateNode);
+  const decorated = updatedNodes.map(decorateNode);
 
   res.json({
     ok: true,
     zone_name: rawZone,
     updated_count: r.affectedRows,
-    nodes: decorated,
-    pods: decorated
+    nodes: decorated
   });
 }
 

@@ -7,9 +7,7 @@ export const SECRET_ENV_KEYS = [
   'SQUARE_ACCESS_TOKEN',
   'GITHUB_TOKEN',
   'NODE_API_KEY',
-  'SPOOLCENTRAL_API_KEY',
-  'POD_API_KEY',
-  'SPOOLSYNC_API_KEY'
+  'SPOOLCENTRAL_API_KEY'
 ];
 
 const decryptCache = new Map();
@@ -29,8 +27,8 @@ function runPowerShellDpapi(mode, inputStr) {
     : [
         'Add-Type -AssemblyName System.Security',
         '$bytes = [Convert]::FromBase64String($env:SPOOLCENTRAL_SECRET_IN)',
-        '$entNew = [System.Text.Encoding]::UTF8.GetBytes("SpoolCentral-DPAPI-v1")',
-        'try { $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $entNew, [System.Security.Cryptography.DataProtectionScope]::LocalMachine) } catch { $entOld = [System.Text.Encoding]::UTF8.GetBytes("SpoolSync-DPAPI-v1"); $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $entOld, [System.Security.Cryptography.DataProtectionScope]::LocalMachine) }',
+        '$ent = [System.Text.Encoding]::UTF8.GetBytes("SpoolCentral-DPAPI-v1")',
+        '$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $ent, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)',
         '[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))'
       ].join('; ');
 

@@ -107,17 +107,17 @@ test('parseSlicerMetadata extracts multi-tool weights and materials from both .g
   assert.equal(parsedB.tools[1].required_grams, 42.1);
 });
 
-test('POST /api/preflight-check validates toolheads against live pod weight and humidity health (PASS / WARN / FAIL)', async () => {
-  const podOk = 'pod-pf-ok';
-  const podWet = 'pod-pf-wet';
-  const podShort = 'pod-pf-short';
+test('POST /api/preflight-check validates toolheads against live node weight and humidity health (PASS / WARN / FAIL)', async () => {
+  const nodeOk = 'node-pf-ok';
+  const nodeWet = 'node-pf-wet';
+  const nodeShort = 'node-pf-short';
   const uidOk = '04FA0000000001';
   const uidWet = '04FA0000000002';
   const uidShort = '04FA0000000003';
 
   const cleanup = async () => {
-    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?, ?)', [podOk, podWet, podShort]);
-    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?, ?)', [podOk, podWet, podShort]);
+    await pool.query('DELETE FROM pod_env_readings WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
+    await pool.query('DELETE FROM pods WHERE pod_id IN (?, ?, ?)', [nodeOk, nodeWet, nodeShort]);
     await pool.query('DELETE FROM spools WHERE nfc_uid IN (?, ?, ?)', [uidOk, uidWet, uidShort]);
   };
 
@@ -134,17 +134,17 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
         [uidOk, uidWet, uidShort]
       );
 
-      // Seed pods: Pod 3 = 510g gross (310g net, 16% RH), Pod Wet = 600g gross (400g net, 24% RH, desiccant_alert=1), Pod Short = 280g gross (80g net)
+      // Seed nodes: Node 3 = 510g gross (310g net, 16% RH), Node Wet = 600g gross (400g net, 24% RH, desiccant_alert=1), Node Short = 280g gross (80g net)
       await pool.query(
         `INSERT INTO pods (pod_id, bay_name, current_nfc_uid, gross_weight_g, net_filament_g, humidity_pct, temp_c, status, desiccant_alert, last_seen)
          VALUES
-           (?, 'Pod 3', ?, 510.0, 310.0, 16.0, 23.0, 'settled', 0, NOW()),
-           (?, 'Pod 4', ?, 600.0, 400.0, 24.0, 23.5, 'RECHARGE_DESICCANT', 1, NOW()),
-           (?, 'Pod 5', ?, 280.0, 80.0, 15.0, 22.8, 'settled', 0, NOW())`,
-        [podOk, uidOk, podWet, uidWet, podShort, uidShort]
+           (?, 'Node 3', ?, 510.0, 310.0, 16.0, 23.0, 'settled', 0, NOW()),
+           (?, 'Node 4', ?, 600.0, 400.0, 24.0, 23.5, 'RECHARGE_DESICCANT', 1, NOW()),
+           (?, 'Node 5', ?, 280.0, 80.0, 15.0, 22.8, 'settled', 0, NOW())`,
+        [nodeOk, uidOk, nodeWet, uidWet, nodeShort, uidShort]
       );
 
-      // 1. PASS case via binary .bgcode upload: Tool 1 needs 142g PETG -> Pod 3 has 310g net, 16% RH [OK]
+      // 1. PASS case via binary .bgcode upload: Tool 1 needs 142g PETG -> Node 3 has 310g net, 16% RH [OK]
       const bgPass = buildMockBgcode({
         printIni: 'filament used [g]=142\nestimated printing time (normal mode)=3h 15m\n',
         slicerIni: 'filament_type=PETG\n'
@@ -154,7 +154,7 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
         headers: {
           'Content-Type': 'application/octet-stream',
           'X-Filename': 'part.bgcode',
-          'X-Tool-Pod-Map': JSON.stringify({ 1: podOk })
+          'X-Tool-Node-Map': JSON.stringify({ 1: nodeOk })
         },
         body: bgPass
       });
@@ -163,17 +163,19 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
       assert.equal(bPass.overall_status, 'PASS');
       assert.equal(bPass.can_print, true);
       assert.equal(bPass.tools[0].status, 'PASS');
-      assert.equal(bPass.tools[0].pod.pod_id, podOk);
-      assert.match(bPass.tools[0].summary, /Tool 1: 142g PETG needed -> Pod 3 has 310g net, 16% RH \[OK\]/);
+      assert.equal(bPass.tools[0].node.node_id, nodeOk);
+      assert.equal('pod' in bPass.tools[0], false);
+      assert.equal('pod_id' in bPass.tools[0].node, false);
+      assert.match(bPass.tools[0].summary, /Tool 1: 142g PETG needed -> Node 3 has 310g net, 16% RH \[OK\]/);
 
-      // 2. WARN case: Nylon needs 100g -> Pod 4 has 400g net, but RECHARGE_DESICCANT active
+      // 2. WARN case: Nylon needs 100g -> Node 4 has 400g net, but RECHARGE_DESICCANT active
       const rWarn = await fetch(`${baseUrl}/api/preflight-check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           filename: 'gear.gcode',
           content: '; filament used [g] = 100\n; filament_type = Nylon\n',
-          tool_pod_map: { 1: podWet }
+          tool_node_map: { 1: nodeWet }
         })
       });
       const bWarn = await rWarn.json();
@@ -182,14 +184,14 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
       assert.equal(bWarn.tools[0].status, 'WARN');
       assert.ok(bWarn.tools[0].reasons.some(r => r.includes('RECHARGE_DESICCANT')));
 
-      // 3. FAIL case: Tool 1 needs 142g PETG (PASS) + Tool 2 needs 200g PLA (Pod 5 only has 80g net -> FAIL)
+      // 3. FAIL case: Tool 1 needs 142g PETG (PASS) + Tool 2 needs 200g PLA (Node 5 only has 80g net -> FAIL)
       const rFail = await fetch(`${baseUrl}/api/preflight-check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           filename: 'multicolor.gcode',
           content: '; filament used [g] = 142, 200\n; filament_type = PETG;PLA\n',
-          tool_pod_map: { 1: podOk, 2: podShort }
+          tool_node_map: { 1: nodeOk, 2: nodeShort }
         })
       });
       const bFail = await rFail.json();
@@ -199,7 +201,7 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
       assert.equal(bFail.tools[1].status, 'FAIL');
       assert.ok(bFail.tools[1].reasons.some(r => r.includes('120g short')));
 
-      // 4. Auto-matching check without tool_pod_map (uses unique HIPS material so parallel tests cannot interfere)
+      // 4. Auto-matching check without tool_node_map (uses unique HIPS material so parallel tests cannot interfere)
       const rAutoMiss = await fetch(`${baseUrl}/api/preflight-check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -211,7 +213,7 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
       const bAutoMiss = await rAutoMiss.json();
       assert.equal(bAutoMiss.overall_status, 'FAIL');
       assert.equal(bAutoMiss.tools[0].node, null);
-      assert.equal(bAutoMiss.tools[0].pod, null);
+      assert.equal('pod' in bAutoMiss.tools[0], false);
       assert.match(bAutoMiss.tools[0].summary, /No matching active node loaded \[FAIL\]/);
     });
   } finally {
