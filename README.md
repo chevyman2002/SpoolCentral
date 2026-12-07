@@ -16,13 +16,15 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 - **Live Net-Weight OLED Display:** Displays net filament grams, a 128 px percentage progress bar, material/color, temperature (`°F` default or `°C`), humidity, desiccant alerts, and prolonged-outage offline indicators.
 - **Captive Setup Portal with Wi-Fi Scanning:** Automatically scans nearby 2.4 GHz networks into a signal-sorted dropdown (with manual SSID entry for hidden networks), includes mesh-friendly AP selection, 60 s multi-attempt boot retries, and a 2-minute idle AP auto-recovery loop.
 - **Bidirectional LAN Controls:** Instant **Identify** (flashes the node OLED + LED for 10 s), **Remote Tare**, and a **Guided 2-Point Scale Calibration Wizard** directly from the web UI.
-- **Local LAN OTA Updates:** Hosts `firmware.bin` and `manifest.json` on `/ota` for cloud-free local firmware rollouts.
+- **Local LAN OTA & 1-Click Browser USB Flasher:** Hosts `firmware.bin` and `manifest.json` on `/ota` for cloud-free local firmware rollouts, plus a built-in **ESP Web Tools Browser USB Flasher** at `/flash.html` (`/api/ota/web-manifest.json`) so DIY kit builders can flash ESP32-C3 nodes directly from Chrome/Edge without Arduino IDE.
 
 ### Inventory, Fleet & Production Management
 - **2-Tap SpoolmanDB Catalog Auto-Fill:** Pre-populated with a curated offline starter library (60+ popular real-world filaments across 10 major brands) plus 1-click live **SpoolmanDB** sync to auto-fill brand, material, hex color, density, weight, and spool tare in two taps.
 - **Full Spoolman Drop-In Read + Write API:** Drop-in replacement for **Moonraker, Mainsail, Fluidd, OctoPrint, and OrcaSlicer** (`GET/POST/PATCH /api/v1/spool`, `PUT /api/v1/spool/:id/use`, `GET/POST /api/v1/filament`, `GET /api/v1/vendor`) featuring **Smart Scale Protection** — live drybox load cells remain authoritative so slicer estimates never overwrite or double-deduct physical scale weight, while shelved spools deduct cleanly in the database.
 - **Home Assistant Native MQTT Auto-Discovery & 1-Click Add-on:** Built-in zero-dependency MQTT 3.1.1 client publishes **7 auto-discovered entities per Smart Drybox Node** (Net Filament, Filament Remaining, Humidity, Temperature, Active Filament, Desiccant Alert, Low Filament Alert) plus a 1-click Home Assistant OS Add-on with automatic Mosquitto detection.
 - **Filament Moisture Exposure & Drying Log:** Tracks cumulative humid-hour exposure per spool, applies material-specific drying profiles (Nylon/PA, PVA, PC, TPU, PETG, ABS/ASA, PLA), displays moisture health badges (`DRY`, `EXPOSED`, `DRY RECOMMENDED`), and logs drying cycles.
+- **Passive Printer Job Correlation & Scrap Waste Tracker:** Passively ingests print lifecycle webhooks (`POST /api/jobs/event`) from Moonraker, PrusaLink, Bambu LAN MQTT / Home Assistant, or OctoPrint to tag real load-cell drops with G-code filenames, slicer-vs-real purge variance, and failure/scrap cost (`GET /api/jobs/history`, `GET /api/jobs/waste-summary`) — without ever letting printer APIs override physical scale weights.
+- **Print Farm Quote & Profit / COGS Calculator:** Built-in SKU pricing engine (`POST /api/quotes/calculate`, `GET/POST /api/quotes`, CSV export) pulling live spool `$/g` or real Production Batch grams to compute material + purge waste + machine rate + electricity + labor + packaging COGS alongside side-by-side **Direct, Square POS, Shopify, and Etsy** fee & profit-margin pricing.
 - **Brand-Agnostic Multi-Slot Printers & Smart Matchmaker:** Configure any printer with 1–16+ toolhead slots, link nodes directly to slots for zero-touch automation, 2-click swap slots, and run the RGB color-distance replacement matchmaker when a slot runs low.
 - **Tare Weight Library:** Pre-seeded empty spool tare profiles (including `140 g` 1 kg cardboard baselines for Inland, Overture, Elegoo, Polymaker, Generic Cardboard, plus Prusament `201 g` and Bambu Lab Reusable `250 g`) with 1-click live empty-spool calibration.
 - **Manual Production Batches (True COGS):** Start/End project or SKU runs per printer or globally across all nodes to capture true real-world grams consumed (including purges/waste) and material cost.
@@ -97,8 +99,14 @@ docker compose -f docker-compose.sqlite.yml up -d
 
 ## Flashing an ESP32-C3 Node
 
-> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.22.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
+> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.22.scad` & `SpoolCentral-ScalePuck_v1.0.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
 
+### Option A: 1-Click Browser USB Flasher (Recommended — No IDE Required)
+1. Stage the latest ESP32-C3 release in **Settings → Automatic Software & ESP32 OTA Updates** (or upload a `.bin`).
+2. Plug your ESP32-C3 SuperMini into your computer via USB-C and open **`http://<server-ip>:3000/flash.html`** in Chrome or Edge.
+3. Click **Flash ESP32-C3 via USB** to flash directly from your browser via ESP Web Tools.
+
+### Option B: Arduino IDE
 1. Open `esp32-C3-SuperMini/SpoolCentral-Node.ino` in the **Arduino IDE** (ESP32 board package 3.x, board: `ESP32C3 Dev Module` with `USB CDC On Boot: Enabled` for Serial Monitor).
 2. Install required libraries: `Adafruit GFX`, `Adafruit SSD1306`, `Adafruit AHTX0`, `Adafruit PN532`, `HX711`, `ArduinoJson` (v7).
 3. Flash the board. On first boot, the node broadcasts `SpoolCentral-Setup` (password: `spoolcentral`).
@@ -147,9 +155,9 @@ SpoolCentral/
 ├── docker-compose.yml           # 60-second full stack (SpoolCentral + MariaDB 11 + named volumes)
 ├── docker-compose.sqlite.yml    # Ultra-light single-container SQLite stack (~45 MB RAM / Raspberry Pi)
 ├── homeassistant-addon/         # 1-click Home Assistant OS / Supervised Add-on manifest & config
-├── src/                         # Express REST API, telemetry engine, migrations, Spoolman API, MQTT, drying, OTA
-├── public/                      # Single-page web dashboard UI
-├── test/                        # Node.js built-in test runner suite (70+ automated tests)
+├── src/                         # Express REST API, telemetry, SQLite/MariaDB, Spoolman API, MQTT, drying, quotes, job correlation, OTA
+├── public/                      # Single-page web dashboard UI (`index.html`) & Browser USB Flasher (`flash.html`)
+├── test/                        # Node.js built-in test runner suite (90+ automated tests)
 ├── docs/                        # Deployment Guide (DEPLOYMENT.md), Hardware BOM & Wiring/Assembly Guide
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source

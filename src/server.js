@@ -21,6 +21,8 @@ import { router as updaterRouter, startBackgroundUpdateWatcher } from './updater
 import { router as catalogRouter } from './catalog.js';
 import { router as mqttRouter, initMqttFromConfig } from './mqtt.js';
 import { router as dryingRouter, computeMoistureHealth } from './drying.js';
+import { router as quotesRouter } from './quotes.js';
+import { router as jobCorrelationRouter } from './job-correlation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -67,6 +69,8 @@ app.use(updaterRouter);
 app.use(catalogRouter);
 app.use(mqttRouter);
 app.use(dryingRouter);
+app.use(quotesRouter);
+app.use(jobCorrelationRouter);
 app.use('/vendor', express.static(path.join(__dirname, '../node_modules/html5-qrcode')));
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => { if (!e.status) console.error(e); res.status(e.status || 500).json({ error: e.message }); });

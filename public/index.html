@@ -3287,13 +3287,17 @@ function renderTrendChartSvg({ series, valueFn, unit, colorPalette, thresholdVal
 }
 
 async function viewAnalytics() {
-  let data, reorder, envData;
+  let data, reorder, envData, jobsHist, savedQuotes, invData, batchesData;
   try {
     const nodeQ = analyticsEnvNode && analyticsEnvNode !== 'all' ? `&node_id=${encodeURIComponent(analyticsEnvNode)}` : '';
-    [data, reorder, envData] = await Promise.all([
+    [data, reorder, envData, jobsHist, savedQuotes, invData, batchesData] = await Promise.all([
       api(`/api/analytics/consumption?timeframe=${encodeURIComponent(analyticsTimeframe)}`),
       api('/api/analytics/reorder-list?threshold_g=500&days=30').catch(() => ({ items: [], reorder_count: 0, threshold_g: 500 })),
-      api(`/api/analytics/environment?timeframe=${encodeURIComponent(analyticsTimeframe)}${nodeQ}`).catch(() => ({ timeframe: analyticsTimeframe, total_readings: 0, nodes: [], series: [] }))
+      api(`/api/analytics/environment?timeframe=${encodeURIComponent(analyticsTimeframe)}${nodeQ}`).catch(() => ({ timeframe: analyticsTimeframe, total_readings: 0, nodes: [], series: [] })),
+      api('/api/jobs/history?days=30&limit=20').catch(() => ({ jobs: [], summary: { total_jobs: 0, completed_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, total_measured_g: 0, total_material_cost: 0, scrap_grams: 0, scrap_cost: 0, scrap_rate_pct: 0 } })),
+      api('/api/quotes').catch(() => []),
+      api('/api/inventory').catch(() => ({ spools: [] })),
+      api('/api/batches').catch(() => [])
     ]);
   } catch (e) {
     $('#analytics').innerHTML = `<p class="err">Failed to load analytics: ${esc(e.message)}</p>`;
@@ -3432,6 +3436,85 @@ async function viewAnalytics() {
       ${data.logs.length ? `<table><tr><th>Completed</th><th>Spool</th><th>Node / Printer</th><th>Used</th><th>Est. Cost</th><th>Notes</th></tr>${data.logs.map(l =>
         `<tr><td>${ago(l.ended_at)}</td><td><b>${esc(l.brand)} ${esc(l.color_name)} ${esc(l.material)}</b><div class="mute">${esc(l.qr_code_id)}${l.lot_batch_number ? ` · Lot ${esc(l.lot_batch_number)}` : ''}</div></td><td>${esc(l.printer_name || '—')}<div class="mute">${esc(l.node_bay_name || l.node_id || '')}</div></td><td><b>${Number(l.grams_used).toFixed(1)} g</b></td><td>$${Number(l.estimated_cost).toFixed(4)}</td><td class="mute">${esc(l.notes || '')}</td></tr>`
       ).join('')}</table>` : '<p class="mute">No settled consumption cycles logged yet. Entries are recorded automatically whenever a smart drybox node settles after printing.</p>'}
+    </div>
+    <h2 style="margin-top:22px">🖨️ Passive Print Job Correlation &amp; Scrap Waste (30d)</h2>
+    <div class="card" style="overflow-x:auto">
+      ${(() => {
+        const js = jobsHist?.summary || {};
+        const jobsList = jobsHist?.jobs || [];
+        return jobsList.length ? `
+          <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:10px;font-size:.86rem">
+            <span><b>${js.total_jobs || 0}</b> correlated job(s)</span>
+            <span><b>${Number(js.total_measured_g || 0).toFixed(1)} g</b> measured</span>
+            <span style="color:${Number(js.scrap_grams || 0) > 0 ? 'var(--warn)' : 'var(--mute)'}"><b>${Number(js.scrap_grams || 0).toFixed(1)} g</b> scrap ($${Number(js.scrap_cost || 0).toFixed(2)} · ${Number(js.scrap_rate_pct || 0).toFixed(1)}%)</span>
+          </div>
+          <table><tr><th>Job</th><th>Printer / Source</th><th>Status</th><th>Measured</th><th>Slicer Est.</th><th>Variance</th><th>Cost</th></tr>${jobsList.map(j => {
+            const pillCls = j.status === 'completed' ? 'st-idle' : (j.is_scrap ? 'st-attention' : 'st-offline');
+            const vTxt = j.variance_g == null ? '—' : `${Number(j.variance_g) >= 0 ? '+' : ''}${Number(j.variance_g).toFixed(1)} g`;
+            return `<tr><td><b>${esc(j.filename)}</b><div class="mute">${ago(j.ended_at || j.started_at)}</div></td><td>${esc(j.printer_name || j.printer_id || '—')}<div class="mute">${esc(j.source || 'generic')}</div></td><td><span class="pill ${pillCls}">${esc(j.status)}</span></td><td><b>${Number(j.measured_grams_used || 0).toFixed(1)} g</b></td><td class="mute">${j.slicer_estimated_g != null ? `${Number(j.slicer_estimated_g).toFixed(1)} g` : '—'}</td><td class="mute">${vTxt}</td><td>$${Number(j.measured_material_cost || 0).toFixed(2)}${j.is_scrap ? ' <span class="err">(scrap)</span>' : ''}</td></tr>`;
+          }).join('')}</table>` : '<p class="mute">No correlated print jobs recorded yet. Point Moonraker, PrusaLink, Bambu LAN MQTT, Home Assistant, or OctoPrint webhooks at <code>POST /api/jobs/event</code> to correlate physical scale usage &amp; scrap waste automatically.</p>';
+      })()}
+    </div>
+    <div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">💰 Print Farm Quote &amp; Profit / COGS Calculator</h2>
+      <a class="s btn-sm" href="/api/quotes/export.csv" style="text-decoration:none;border:1px solid var(--accent);border-radius:7px">⬇️ Export Quotes CSV</a>
+    </div>
+    <div class="cols" style="margin-top:8px">
+      <div class="card">
+        <div class="two">
+          <div><label>Part / SKU Name (for saving)</label><input id="qName" placeholder="e.g. Gridfinity 2x4 Bin"></div>
+          <div><label>SKU Code (optional)</label><input id="qSku" placeholder="e.g. GF-2X4-BLK"></div>
+        </div>
+        <div class="two">
+          <div><label>Auto-Fill from Spool (optional)</label>
+            <select id="qSpool">
+              <option value="">Manual $/g</option>
+              ${(invData?.spools || []).map(sp => `<option value="${sp.id}" data-cpg="${Number(sp.cost_per_gram || 0)}">${esc(sp.brand)} ${esc(sp.color_name)} ${esc(sp.material)} (${sp.cost_per_gram ? `$${Number(sp.cost_per_gram).toFixed(4)}/g` : 'no price'})</option>`).join('')}
+            </select>
+          </div>
+          <div><label>Auto-Fill from Batch (optional)</label>
+            <select id="qBatch">
+              <option value="">Manual grams</option>
+              ${(Array.isArray(batchesData) ? batchesData : (batchesData?.batches || [])).map(b => `<option value="${b.id}" data-g="${Number(b.total_grams_used || 0)}">${esc(b.name)} (${Number(b.total_grams_used || 0).toFixed(1)} g)</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="two">
+          <div><label>Filament Used (g)</label><input id="qGrams" type="number" step="0.1" value="50"></div>
+          <div><label>Cost per Gram ($)</label><input id="qCpg" type="number" step="0.0001" value="0.0250"></div>
+        </div>
+        <div class="two">
+          <div><label>Purge / Scrap Waste (%)</label><input id="qWaste" type="number" step="1" value="10"></div>
+          <div><label>Print Time (hours)</label><input id="qHours" type="number" step="0.1" value="2.5"></div>
+        </div>
+        <div class="two">
+          <div><label>Machine Rate ($/hr)</label><input id="qMach" type="number" step="0.1" value="1.50"></div>
+          <div><label>Labor (min @ $20/hr)</label><input id="qLabor" type="number" step="1" value="10"></div>
+        </div>
+        <div class="two">
+          <div><label>Packaging + Shipping ($)</label><input id="qPack" type="number" step="0.05" value="1.25"></div>
+          <div><label>Target Profit Margin (%)</label><input id="qMargin" type="number" step="1" value="50"></div>
+        </div>
+        <label>Sales Channel</label>
+        <select id="qChannel">
+          <option value="direct">Direct / Local Cash (0%)</option>
+          <option value="square">Square POS In-Person (2.6% + $0.10)</option>
+          <option value="shopify">Shopify Basic (2.9% + $0.30)</option>
+          <option value="etsy">Etsy Marketplace (9.5% + $0.45)</option>
+        </select>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button type="button" class="p btn-sm" id="qCalcBtn">🧮 Calculate Quote</button>
+          <button type="button" class="s btn-sm" id="qSaveBtn">💾 Save SKU Preset</button>
+          <span id="qMsg" class="mute"></span>
+        </div>
+        <div id="qResultBox" style="margin-top:12px"></div>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <h3 style="margin-top:0">Saved SKU Quotes (${(Array.isArray(savedQuotes) ? savedQuotes : []).length})</h3>
+        ${(Array.isArray(savedQuotes) && savedQuotes.length) ? `<table><tr><th>SKU / Name</th><th>Channel</th><th>COGS</th><th>Price</th><th>Profit</th><th></th></tr>${savedQuotes.map(q =>
+          `<tr><td><b>${esc(q.name)}</b>${q.sku ? `<div class="mute">${esc(q.sku)}</div>` : ''}</td><td class="mute">${esc(q.channel)}</td><td>$${Number(q.total_cogs || 0).toFixed(2)}</td><td><b>$${Number(q.recommended_price || 0).toFixed(2)}</b></td><td style="color:var(--accent)">$${Number(q.net_profit || 0).toFixed(2)}</td><td><button type="button" class="d btn-sm" data-qdel="${q.id}">✕</button></td></tr>`
+        ).join('')}</table>` : '<p class="mute">No saved SKU quotes yet. Calculate a part quote on the left and click Save SKU Preset.</p>'}
+      </div>
     </div>`;
 
   document.querySelectorAll('[data-an-tf]').forEach(b => b.onclick = () => {
@@ -3445,6 +3528,72 @@ async function viewAnalytics() {
       viewAnalytics();
     };
   }
+  const readQuoteInputs = () => ({
+    name: ($('#qName')?.value || '').trim(),
+    sku: ($('#qSku')?.value || '').trim() || null,
+    spool_id: $('#qSpool')?.value ? Number($('#qSpool').value) : null,
+    batch_id: $('#qBatch')?.value ? Number($('#qBatch').value) : null,
+    grams_used: Number($('#qGrams')?.value || 0),
+    cost_per_gram: Number($('#qCpg')?.value || 0),
+    waste_pct: Number($('#qWaste')?.value || 0),
+    print_hours: Number($('#qHours')?.value || 0),
+    machine_hourly_rate: Number($('#qMach')?.value || 0),
+    labor_minutes: Number($('#qLabor')?.value || 0),
+    packaging_cost: Number($('#qPack')?.value || 0),
+    target_margin_pct: Number($('#qMargin')?.value || 50),
+    channel: $('#qChannel')?.value || 'direct'
+  });
+  if ($('#qSpool')) {
+    $('#qSpool').onchange = () => {
+      const opt = $('#qSpool').selectedOptions[0];
+      const cpg = Number(opt?.dataset?.cpg || 0);
+      if (cpg > 0) $('#qCpg').value = cpg.toFixed(4);
+    };
+  }
+  if ($('#qBatch')) {
+    $('#qBatch').onchange = () => {
+      const opt = $('#qBatch').selectedOptions[0];
+      const g = Number(opt?.dataset?.g || 0);
+      if (g > 0) $('#qGrams').value = g.toFixed(1);
+    };
+  }
+  const runQuoteCalc = async () => {
+    try {
+      const res = await api('/api/quotes/calculate', 'POST', readQuoteInputs());
+      const q = res.quote;
+      $('#qResultBox').innerHTML = `
+        <div style="padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
+          <div class="row" style="margin-bottom:6px">
+            <span><b>Recommended Price:</b> <span style="font-size:1.15rem;color:var(--accent)">$${q.recommended_price.toFixed(2)}</span></span>
+            <span class="pill st-idle">Net Profit: $${q.net_profit.toFixed(2)} (${q.actual_margin_pct.toFixed(1)}%)</span>
+          </div>
+          <div class="mute" style="font-size:.82rem;margin-bottom:8px">
+            Total COGS: <b>$${q.total_cogs.toFixed(2)}</b> (Material $${q.material_cost.toFixed(2)} + Waste $${q.waste_cost.toFixed(2)} + Machine $${q.machine_cost.toFixed(2)} + Power $${q.electricity_cost.toFixed(2)} + Labor $${q.labor_cost.toFixed(2)} + Pack $${q.packaging_cost.toFixed(2)}) · Fees: $${q.marketplace_fees.toFixed(2)} · Break-even: $${q.break_even_price.toFixed(2)}
+          </div>
+          <table style="font-size:.82rem"><tr><th>Channel</th><th>Rec. Price</th><th>Fees</th><th>Net Profit</th></tr>${(q.channels_comparison || []).map(c =>
+            `<tr><td>${esc(c.label)}</td><td><b>$${c.recommended_price.toFixed(2)}</b></td><td class="mute">$${c.marketplace_fees.toFixed(2)}</td><td style="color:var(--accent)">$${c.net_profit.toFixed(2)}</td></tr>`
+          ).join('')}</table>
+        </div>`;
+      $('#qMsg').textContent = '';
+    } catch (e) { $('#qMsg').textContent = e.message; }
+  };
+  if ($('#qCalcBtn')) $('#qCalcBtn').onclick = runQuoteCalc;
+  if ($('#qSaveBtn')) {
+    $('#qSaveBtn').onclick = async () => {
+      const payload = readQuoteInputs();
+      if (!payload.name) { $('#qMsg').textContent = 'Enter a Part / SKU Name first.'; return; }
+      try {
+        await api('/api/quotes', 'POST', payload);
+        viewAnalytics();
+      } catch (e) { $('#qMsg').textContent = e.message; }
+    };
+  }
+  document.querySelectorAll('[data-qdel]').forEach(b => b.onclick = async () => {
+    if (confirm('Delete this saved quote preset?')) {
+      await api('/api/quotes/' + b.dataset.qdel, 'DELETE');
+      viewAnalytics();
+    }
+  });
 }
 
 // ---------- Square ----------
@@ -3661,6 +3810,7 @@ async function viewSettings() {
           <span id="setUpdMsg" class="mute"></span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a class="s btn-sm" href="/flash.html" style="text-decoration:none;border:1px solid var(--accent);border-radius:7px">⚡ USB Browser Flasher</a>
           <button type="button" class="s btn-sm" id="checkUpdatesNowBtn">🔍 Check Now</button>
           ${updStatus?.web?.update_available ? `<button type="button" class="p btn-sm" id="setApplyWebBtn">⬆️ Update Web App</button>` : ''}
           ${updStatus?.firmware?.release_update_available ? `<button type="button" class="p btn-sm" id="setSyncFwBtn">⬆️ Sync &amp; Push Node OTA</button>` : ''}

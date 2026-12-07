@@ -1,4 +1,6 @@
 import { pool } from './db.js';
+import { migrateQuotes } from './quotes.js';
+import { migrateJobCorrelation } from './job-correlation.js';
 
 async function addColumn(table, column, ddl) {
   const [r] = await pool.query(
@@ -692,6 +694,8 @@ export async function migrate() {
   await migrateRfidAndManualTracking();
   await migrateUpdaterSettings();
   await migrateDryingAndIntegrations();
+  await migrateQuotes();
+  await migrateJobCorrelation();
   // Older builds named spools opened from stock like FIL-1001.1; give them standard SPOOL-#### codes.
   const [old] = await pool.query("SELECT id FROM spools WHERE qr_code_id REGEXP '^FIL-[0-9]+[.][0-9]+$' ORDER BY id");
   for (const { id } of old) {

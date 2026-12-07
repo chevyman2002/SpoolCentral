@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-C3 USB Flasher — SpoolCentral</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --card: #121821;
+    --card-elev: #17202c;
+    --line: #233042;
+    --ink: #e8f0f7;
+    --mute: #94a3b8;
+    --accent: #14b8a6;
+    --accent-hover: #2dd4bf;
+    --accent-ink: #04201c;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--accent-hover); text-decoration: underline; }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: rgba(18, 24, 33, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+  }
+  .header-inner {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 1.08rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    border: 1px solid rgba(20, 184, 166, 0.4);
+    background: rgba(20, 184, 166, 0.12);
+    color: var(--accent);
+  }
+  .badge-warn {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--warn);
+  }
+  .badge-ok {
+    border-color: rgba(34, 197, 94, 0.45);
+    background: rgba(34, 197, 94, 0.14);
+    color: var(--ok);
+  }
+  .badge-bad {
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.14);
+    color: var(--bad);
+  }
+
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 0.88rem;
+    font-weight: 600;
+  }
+  .back-link:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  main {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 24px 20px 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .hero h2 {
+    margin: 0;
+    font-size: 1.55rem;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+  }
+  .hero p {
+    margin: 0;
+    color: var(--mute);
+    font-size: 0.95rem;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .card-head h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 700;
+  }
+
+  .notice {
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 0.9rem;
+    border: 1px solid var(--line);
+    background: var(--card-elev);
+    margin-bottom: 14px;
+  }
+  .notice:last-child { margin-bottom: 0; }
+  .notice-warn {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.1);
+    color: #fde68a;
+  }
+  .notice-bad {
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.1);
+    color: #fecaca;
+  }
+  .notice-info {
+    border-color: rgba(20, 184, 166, 0.35);
+    background: rgba(20, 184, 166, 0.08);
+    color: #ccfbf1;
+  }
+  .notice strong { color: var(--ink); }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .meta-item {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 11px 13px;
+    min-width: 0;
+  }
+  .meta-label {
+    font-size: 0.74rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mute);
+    margin-bottom: 4px;
+  }
+  .meta-value {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--ink);
+    word-break: break-all;
+  }
+  .meta-sub {
+    font-size: 0.78rem;
+    color: var(--mute);
+    margin-top: 2px;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.86em;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    padding: 2px 6px;
+    border-radius: 5px;
+    color: #e2e8f0;
+  }
+
+  .flash-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+
+  .flash-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px 22px;
+    border-radius: 9px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font: inherit;
+    font-size: 0.98rem;
+    font-weight: 750;
+    cursor: pointer;
+    transition: background 0.15s ease, transform 0.1s ease;
+  }
+  .flash-btn:hover { background: var(--accent-hover); }
+  .flash-btn:active { transform: translateY(1px); }
+  .flash-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+  .empty-state {
+    text-align: center;
+    padding: 28px 16px;
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .empty-state h4 {
+    margin: 0 0 8px;
+    font-size: 1.05rem;
+  }
+  .empty-state p {
+    margin: 0 auto 16px;
+    max-width: 520px;
+    color: var(--mute);
+    font-size: 0.92rem;
+  }
+
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .step {
+    display: grid;
+    grid-template-columns: 32px 1fr;
+    gap: 12px;
+    align-items: start;
+    padding: 13px 14px;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+  }
+  .step-num {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: rgba(20, 184, 166, 0.15);
+    border: 1px solid rgba(20, 184, 166, 0.4);
+    color: var(--accent);
+    font-weight: 750;
+    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .step-body h4 {
+    margin: 0 0 4px;
+    font-size: 0.96rem;
+    font-weight: 700;
+  }
+  .step-body p {
+    margin: 0;
+    color: var(--mute);
+    font-size: 0.9rem;
+  }
+
+  .copy-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .copy-row code {
+    padding: 5px 9px;
+    font-size: 0.86rem;
+    color: var(--accent-hover);
+    border-color: rgba(20, 184, 166, 0.35);
+    background: rgba(20, 184, 166, 0.08);
+    word-break: break-all;
+  }
+
+  .footer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    color: var(--mute);
+    font-size: 0.84rem;
+  }
+
+  .hide { display: none !important; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <h1>SpoolCentral</h1>
+      <span class="badge">ESP32-C3 USB Flasher</span>
+    </div>
+    <a class="back-link" href="/">&larr; Back to SpoolCentral Dashboard</a>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <h2>1-Click ESP32-C3 SuperMini USB Flasher</h2>
+    <p>Flash staged SpoolCentral Smart Drybox Node firmware directly from Chrome or Edge over USB-C using Web Serial (ESP Web Tools).</p>
+  </div>
+
+  <div id="compatBanner" class="notice notice-warn hide" role="status"></div>
+  <div id="moduleBanner" class="notice notice-warn hide" role="status"></div>
+
+  <section class="card" aria-labelledby="stagedHeading">
+    <div class="card-head">
+      <h3 id="stagedHeading">Staged Local Firmware</h3>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="modeBadge" class="badge">Checking&hellip;</span>
+        <button id="refreshBtn" type="button" class="btn-ghost">Refresh</button>
+      </div>
+    </div>
+
+    <div id="firmwareContent">
+      <p style="color:var(--mute);margin:0">Loading staged firmware metadata from <code>/api/ota/info</code>&hellip;</p>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="stepsHeading">
+    <div class="card-head">
+      <h3 id="stepsHeading">ESP32-C3 SuperMini USB Flashing &amp; First-Boot Steps</h3>
+    </div>
+    <ol class="steps">
+      <li class="step">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <h4>Connect ESP32-C3 SuperMini via USB-C Data Cable</h4>
+          <p>Plug your ESP32-C3 SuperMini into this computer using a <strong>USB-C data cable</strong> (charge-only cables will not appear). If the board is not auto-detected, hold <code>BOOT</code>, tap <code>RST</code>, then release <code>BOOT</code> to enter ROM download mode.</p>
+        </div>
+      </li>
+      <li class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <h4>Flash Firmware in Chrome or Edge</h4>
+          <p>Click <strong>&#9889; Flash ESP32-C3 via USB</strong> above in Google Chrome or Microsoft Edge, choose the <strong>USB JTAG/Serial</strong> port, and wait for flashing and verification to complete.</p>
+        </div>
+      </li>
+      <li class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <h4>Connect to <code>SpoolCentral-Setup</code> &amp; Configure Telemetry</h4>
+          <p>After reboot, join the node's temporary Wi-Fi network <code>SpoolCentral-Setup</code> (password: <code>spoolcentral</code>), open <a href="http://192.168.4.1" target="_blank" rel="noopener noreferrer">http://192.168.4.1</a>, select your <strong>2.4 GHz Wi-Fi</strong>, and enter this server's telemetry URL:</p>
+          <div class="copy-row">
+            <code id="telemetryUrl"></code>
+            <button id="copyUrlBtn" type="button" class="btn-ghost">Copy URL</button>
+          </div>
+        </div>
+      </li>
+      <li class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <h4>Verify Online in SpoolCentral Dashboard</h4>
+          <p>Once saved, the node reboots onto your Wi-Fi and begins sending scale, NFC, and environment telemetry automatically. <a href="/">Return to the SpoolCentral Dashboard &rarr;</a></p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <div class="footer-bar">
+    <a href="/">&larr; Back to SpoolCentral Dashboard</a>
+    <span>Manifest endpoint: <a href="/api/ota/web-manifest.json" target="_blank" rel="noopener noreferrer"><code>/api/ota/web-manifest.json</code></a></span>
+  </div>
+</main>
+
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module" id="ewtScript"></script>
+<script>
+(function () {
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;'
+  }[c]));
+
+  const telemetryUrl = window.location.origin + '/api/nodes/telemetry';
+  const telemetryEl = document.getElementById('telemetryUrl');
+  if (telemetryEl) telemetryEl.textContent = telemetryUrl;
+
+  const copyBtn = document.getElementById('copyUrlBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(telemetryUrl);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy URL'; }, 1800);
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(telemetryEl);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        copyBtn.textContent = 'Selected';
+        setTimeout(() => { copyBtn.textContent = 'Copy URL'; }, 1800);
+      }
+    });
+  }
+
+  // Graceful browser Web Serial API compatibility check
+  const compatBanner = document.getElementById('compatBanner');
+  const hasWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
+  if (!hasWebSerial) {
+    compatBanner.classList.remove('hide');
+    if (!window.isSecureContext) {
+      compatBanner.innerHTML =
+        '<strong>Web Serial requires a secure context:</strong> Your browser disables USB flashing on plain LAN HTTP origins (<code>' +
+        esc(window.location.origin) +
+        '</code>). Open this page via <strong>Chrome or Edge</strong> on <code>http://localhost:' +
+        esc(window.location.port || '3000') +
+        '/flash.html</code> (directly on the SpoolCentral host) or over <strong>HTTPS</strong>.';
+    } else {
+      compatBanner.innerHTML =
+        '<strong>Unsupported browser for Web Serial USB flashing:</strong> <code>navigator.serial</code> is not available in this browser. Please open this page in desktop <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> to flash over USB-C.';
+    }
+  }
+
+  // Detect if ESP Web Tools CDN module failed to load (e.g., offline LAN)
+  const moduleBanner = document.getElementById('moduleBanner');
+  const ewtScript = document.getElementById('ewtScript');
+  const showOfflineModuleNotice = () => {
+    moduleBanner.classList.remove('hide');
+    moduleBanner.innerHTML =
+      '<strong>ESP Web Tools module could not be loaded:</strong> Browser USB flashing loads the official ESP Web Tools component from <code>unpkg.com</code>. Verify internet access in your browser, or download the staged binary directly from <code>/ota/firmware.bin</code> and flash offline with <code>esptool</code>.';
+  };
+  if (ewtScript) {
+    ewtScript.addEventListener('error', showOfflineModuleNotice);
+  }
+  setTimeout(() => {
+    if (hasWebSerial && typeof customElements !== 'undefined' && !customElements.get('esp-web-install-button')) {
+      showOfflineModuleNotice();
+    }
+  }, 5000);
+
+  function formatKb(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return n + ' B (' + (n / 1024).toFixed(2) + ' KB)';
+    return (n / 1024).toFixed(1) + ' KB';
+  }
+
+  function formatDate(val) {
+    if (!val) return '—';
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? String(val) : d.toLocaleString();
+  }
+
+  async function loadStagedFirmware() {
+    const container = document.getElementById('firmwareContent');
+    const modeBadge = document.getElementById('modeBadge');
+    modeBadge.className = 'badge';
+    modeBadge.textContent = 'Checking…';
+
+    try {
+      const res = await fetch('/api/ota/info', { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error('Server returned HTTP ' + res.status);
+      }
+      const info = await res.json();
+
+      const hasFactory = Boolean(info.factory_exists && Number(info.factory_size_bytes) > 0);
+      const hasFirmware = Boolean(info.firmware_exists && Number(info.firmware_size_bytes) > 0);
+
+      if (!hasFactory && !hasFirmware) {
+        modeBadge.className = 'badge badge-bad';
+        modeBadge.textContent = 'No Binary Staged';
+        container.innerHTML =
+          '<div class="empty-state">' +
+            '<h4>No ESP32-C3 Firmware Binary Staged Yet</h4>' +
+            '<p>There is currently no compiled firmware binary in <code>/ota</code>. Sync the latest release from <strong>Settings &rarr; Automatic Software &amp; ESP32 OTA Updates</strong> or upload a compiled <code>.bin</code> file first.</p>' +
+            '<a class="flash-btn" href="/">Open SpoolCentral Settings</a>' +
+          '</div>';
+        return;
+      }
+
+      const isFactory = hasFactory;
+      const activeFile = isFactory ? 'factory.bin' : 'firmware.bin';
+      const activeOffsetHex = isFactory ? '0x0' : '0x10000';
+      const activeSize = isFactory ? Number(info.factory_size_bytes) : Number(info.firmware_size_bytes);
+      const activeMd5 = isFactory ? info.factory_md5 : info.firmware_md5;
+      const activeUpdated = isFactory ? info.factory_updated_at : info.firmware_updated_at;
+      const version = info.manifest && info.manifest.version ? String(info.manifest.version) : 'Unknown (no manifest.json)';
+      const releaseNotes = info.manifest && info.manifest.release_notes ? String(info.manifest.release_notes) : '';
+
+      if (isFactory) {
+        modeBadge.className = 'badge badge-ok';
+        modeBadge.textContent = 'Merged Factory (0x0)';
+      } else {
+        modeBadge.className = 'badge';
+        modeBadge.textContent = 'App Partition (0x10000)';
+      }
+
+      const modeNotice = isFactory
+        ? '<div class="notice notice-info"><strong>Merged Factory Binary Staged (<code>factory.bin</code> @ <code>0x0</code>):</strong> Includes bootloader, partition table, and firmware for full first-time flashing on blank ESP32-C3 boards.</div>'
+        : '<div class="notice notice-info"><strong>App-Only OTA Binary Staged (<code>firmware.bin</code> @ <code>0x10000</code>):</strong> Flashes the ESP32-C3 <code>app0</code> partition. Works on boards that already have an ESP32-C3 bootloader &amp; partition table; blank factory chips require a merged <code>factory.bin</code> at <code>0x0</code> or initial Arduino IDE flash.</div>';
+
+      const placeholderWarning = activeSize < 10000
+        ? '<div class="notice notice-warn"><strong>Small / Starter Binary Detected (' + esc(activeSize) + ' bytes):</strong> This looks like a placeholder file rather than a compiled ESP32-C3 firmware image. Sync a release in <strong>Settings &rarr; Automatic Software &amp; ESP32 OTA Updates</strong> or upload your compiled <code>.bin</code> before flashing hardware.</div>'
+        : '';
+
+      const notesHtml = releaseNotes
+        ? '<div class="meta-item" style="margin-bottom:14px"><div class="meta-label">Release Notes</div><div style="font-size:0.9rem;color:var(--ink)">' + esc(releaseNotes) + '</div></div>'
+        : '';
+
+      container.innerHTML =
+        modeNotice +
+        placeholderWarning +
+        '<div class="meta-grid">' +
+          '<div class="meta-item">' +
+            '<div class="meta-label">Firmware Version</div>' +
+            '<div class="meta-value">' + esc(version) + '</div>' +
+            '<div class="meta-sub">Target: ESP32-C3</div>' +
+          '</div>' +
+          '<div class="meta-item">' +
+            '<div class="meta-label">Binary Size</div>' +
+            '<div class="meta-value">' + esc(formatKb(activeSize)) + '</div>' +
+            '<div class="meta-sub">' + esc(activeSize.toLocaleString()) + ' bytes</div>' +
+          '</div>' +
+          '<div class="meta-item">' +
+            '<div class="meta-label">Flash Target</div>' +
+            '<div class="meta-value"><code>' + esc(activeFile) + '</code></div>' +
+            '<div class="meta-sub">Offset <code>' + esc(activeOffsetHex) + '</code></div>' +
+          '</div>' +
+          '<div class="meta-item">' +
+            '<div class="meta-label">Updated</div>' +
+            '<div class="meta-value" style="font-size:0.88rem">' + esc(formatDate(activeUpdated)) + '</div>' +
+            '<div class="meta-sub">Local <code>/ota</code> staging</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="meta-item" style="margin-bottom:14px">' +
+          '<div class="meta-label">MD5 Checksum</div>' +
+          '<div class="meta-value" style="font-size:0.86rem"><code>' + esc(activeMd5 || '—') + '</code></div>' +
+        '</div>' +
+        notesHtml +
+        '<div class="flash-actions">' +
+          '<esp-web-install-button manifest="/api/ota/web-manifest.json">' +
+            '<button slot="activate" type="button" class="flash-btn">&#9889; Flash ESP32-C3 via USB</button>' +
+            '<span slot="unsupported" class="notice notice-warn" style="display:inline-block;margin:0">Web Serial is unsupported in this browser. Open in desktop <strong>Chrome</strong> or <strong>Edge</strong>.</span>' +
+            '<span slot="not-allowed" class="notice notice-warn" style="display:inline-block;margin:0">Web Serial requires <code>http://localhost</code> or <strong>HTTPS</strong>.</span>' +
+          '</esp-web-install-button>' +
+          '<a class="btn-ghost" href="/ota/' + esc(activeFile) + '">Download ' + esc(activeFile) + '</a>' +
+        '</div>';
+    } catch (err) {
+      modeBadge.className = 'badge badge-bad';
+      modeBadge.textContent = 'Load Error';
+      container.innerHTML =
+        '<div class="notice notice-bad"><strong>Failed to load staged firmware status:</strong> ' +
+        esc(err && err.message ? err.message : String(err)) +
+        '</div>';
+    }
+  }
+
+  document.getElementById('refreshBtn').addEventListener('click', loadStagedFirmware);
+  loadStagedFirmware();
+})();
+</script>
+</body>
+</html>
