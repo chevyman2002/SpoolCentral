@@ -212,7 +212,7 @@ router.post('/api/batches', wrap(async (req, res) => {
         }
       } else {
         await conn.rollback();
-        throw httpError(409, `An active batch ("${existingActive[0].name}") is already running for this ${printerId ? 'printer' : 'all-pods scope'}. End it first or pass replace_active: true.`);
+        throw httpError(409, `An active batch ("${existingActive[0].name}") is already running for this ${printerId ? 'printer' : 'all-nodes scope'}. End it first or pass replace_active: true.`);
       }
     }
 

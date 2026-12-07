@@ -11,7 +11,7 @@ import { writeLogEntry } from './logger.js';
 const execFileAsync = promisify(execFile);
 
 export const router = Router();
-export const DEFAULT_GITHUB_REPO = process.env.GITHUB_REPO || 'chevyman2002/SpoolSync';
+export const DEFAULT_GITHUB_REPO = process.env.GITHUB_REPO || 'chevyman2002/SpoolCentral';
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
   if (!e.status) console.error('[updater]', e);
@@ -106,13 +106,15 @@ export async function getUpdaterSettings(dbPool = pool) {
     const [[row]] = await dbPool.query(
       'SELECT auto_update_web, auto_update_pods, update_check_minutes FROM pod_config WHERE id = 1'
     );
+    const autoNodes = Boolean(Number(row?.auto_update_pods ?? 0));
     return {
       auto_update_web: Boolean(Number(row?.auto_update_web ?? 0)),
-      auto_update_pods: Boolean(Number(row?.auto_update_pods ?? 0)),
+      auto_update_nodes: autoNodes,
+      auto_update_pods: autoNodes,
       update_check_minutes: Math.max(5, Math.min(1440, Number(row?.update_check_minutes ?? 30) || 30))
     };
   } catch {
-    return { auto_update_web: false, auto_update_pods: false, update_check_minutes: 30 };
+    return { auto_update_web: false, auto_update_nodes: false, auto_update_pods: false, update_check_minutes: 30 };
   }
 }
 
@@ -173,7 +175,7 @@ let updateInProgress = false;
 function githubHeaders(accept = 'application/vnd.github+json') {
   const headers = {
     'Accept': accept,
-    'User-Agent': 'SpoolSync-Updater/1.0'
+    'User-Agent': 'SpoolCentral-Updater/1.0'
   };
   if (process.env.GITHUB_TOKEN) {
     headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
@@ -202,7 +204,7 @@ function parseReleaseEntry(rel) {
 }
 
 /**
- * Checks GitHub for both newer SpoolSync web commits on origin/main and newer
+ * Checks GitHub for both newer SpoolCentral web commits on origin/main and newer
  * compiled ESP32-C3 firmware releases.
  */
 export async function checkForUpdates({
@@ -267,6 +269,8 @@ export async function checkForUpdates({
     remote_manifest_url: null,
     available_releases: [],
     release_update_available: false,
+    nodes_needing_update: 0,
+    outdated_nodes: [],
     pods_needing_update: 0,
     outdated_pods: [],
     error: null
@@ -307,23 +311,27 @@ export async function checkForUpdates({
     firmware.error = e.message;
   }
 
-  // Count connected pods running an older firmware than target version
+  // Count connected nodes running an older firmware than target version
   const targetFwVer = (firmware.remote_bin_url && firmware.remote_version && (!localOta.version || compareVersions(firmware.remote_version, localOta.version) >= 0))
     ? firmware.remote_version
     : (localOta.is_real_binary ? localOta.version : null);
   try {
     const [podRows] = await pool.query('SELECT pod_id, bay_name, firmware_version, pending_ota_version FROM pods ORDER BY pod_id');
     if (targetFwVer) {
-      firmware.outdated_pods = podRows
+      const outdated = podRows
         .filter(p => !p.firmware_version || compareVersions(targetFwVer, p.firmware_version) > 0)
         .map(p => ({
+          node_id: p.pod_id,
           pod_id: p.pod_id,
           bay_name: p.bay_name,
           current_version: p.firmware_version || 'unknown',
           target_version: targetFwVer,
           pending_ota_version: p.pending_ota_version || null
         }));
-      firmware.pods_needing_update = firmware.outdated_pods.length;
+      firmware.outdated_nodes = outdated;
+      firmware.nodes_needing_update = outdated.length;
+      firmware.outdated_pods = outdated;
+      firmware.pods_needing_update = outdated.length;
     }
   } catch { /* ignore */ }
 
@@ -430,13 +438,14 @@ export async function syncFirmwareFromRelease({
     }
   }
 
-  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, tag: chosen.tag, rollback: isRollback, size_bytes: binBuf.length, md5: actualMd5, queued_pods: queuedPods, automatic });
+  writeLogEntry({ level: 'info', event: 'ota_firmware_synced', version: finalVersion, tag: chosen.tag, rollback: isRollback, size_bytes: binBuf.length, md5: actualMd5, queued_nodes: queuedPods, queued_pods: queuedPods, automatic });
   const releaseTag = chosen.tag || `fw-v${finalVersion}`;
-  const notesFirstLine = String(finalManifest.release_notes || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || `ESP32-C3 pod firmware v${finalVersion}`;
+  const notesFirstLine = String(finalManifest.release_notes || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || `ESP32-C3 node firmware v${finalVersion}`;
   await recordAppliedUpdate('firmware', {
     version: finalVersion,
     tag: releaseTag,
     rollback: isRollback,
+    queued_nodes: queuedPods,
     queued_pods: queuedPods,
     automatic: Boolean(automatic),
     summary: notesFirstLine.slice(0, 220),
@@ -451,6 +460,7 @@ export async function syncFirmwareFromRelease({
     size_bytes: binBuf.length,
     md5: actualMd5,
     cfg_seq: nextSeq,
+    queued_nodes: queuedPods,
     queued_pods: queuedPods
   };
 }
@@ -536,12 +546,12 @@ export async function applyWebUpdate({
 async function runScheduledCheckAndAutoApply() {
   try {
     const status = await checkForUpdates();
-    if (status.settings.auto_update_pods && status.firmware.release_update_available) {
-      console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing pod rollout...`);
+    if ((status.settings.auto_update_nodes || status.settings.auto_update_pods) && status.firmware.release_update_available) {
+      console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing node rollout...`);
       await syncFirmwareFromRelease({ rollout: true, automatic: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
     }
     if (status.settings.auto_update_web && status.web.can_auto_apply) {
-      console.log(`[updater] Auto-applying SpoolSync web update (${status.web.local_commit} -> ${status.web.remote_commit})...`);
+      console.log(`[updater] Auto-applying SpoolCentral web update (${status.web.local_commit} -> ${status.web.remote_commit})...`);
       await applyWebUpdate({ automatic: true }).catch(e => console.error('[updater] Auto web update failed:', e.message));
     }
   } catch (e) {
@@ -579,7 +589,7 @@ router.get('/api/updater/status', wrap(async (req, res) => {
       settings,
       recent_update,
       web: { repo: DEFAULT_GITHUB_REPO, update_available: false, behind_count: 0, commits: [] },
-      firmware: { local_version: localOta.version, local_is_real_binary: localOta.is_real_binary, release_update_available: false, pods_needing_update: 0, outdated_pods: [] }
+      firmware: { local_version: localOta.version, local_is_real_binary: localOta.is_real_binary, release_update_available: false, nodes_needing_update: 0, outdated_nodes: [], pods_needing_update: 0, outdated_pods: [] }
     });
   }
   res.json({ ...cachedStatus, updating: updateInProgress, settings, recent_update });
@@ -596,16 +606,17 @@ router.post('/api/updater/dismiss-notice', wrap(async (req, res) => {
 }));
 
 router.post('/api/updater/settings', wrap(async (req, res) => {
-  const { auto_update_web, auto_update_pods, update_check_minutes } = req.body || {};
+  const { auto_update_web, auto_update_nodes, auto_update_pods, update_check_minutes } = req.body || {};
+  const autoNodesVal = auto_update_nodes !== undefined ? auto_update_nodes : auto_update_pods;
   const cols = [];
   const params = [];
   if (auto_update_web !== undefined) {
     cols.push('auto_update_web = ?');
     params.push(auto_update_web ? 1 : 0);
   }
-  if (auto_update_pods !== undefined) {
+  if (autoNodesVal !== undefined) {
     cols.push('auto_update_pods = ?');
-    params.push(auto_update_pods ? 1 : 0);
+    params.push(autoNodesVal ? 1 : 0);
   }
   if (update_check_minutes !== undefined) {
     const mins = Math.max(5, Math.min(1440, Math.round(Number(update_check_minutes) || 30)));

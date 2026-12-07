@@ -1,4 +1,4 @@
-// Standalone runner for the brand-agnostic, weight-driven database cleanup migration.
+// SpoolCentral: Standalone runner for the brand-agnostic, weight-driven database cleanup migration.
 // Usage: node setup/migration_weight_driven_cleanup.js
 import { migrateWeightDrivenCleanup } from '../src/migrate.js';
 import { pool } from '../src/db.js';

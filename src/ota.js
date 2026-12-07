@@ -23,7 +23,7 @@ export function ensureOtaDirectory() {
       target_hardware: 'esp32-c3',
       firmware_file: 'firmware.bin',
       release_date: new Date().toISOString(),
-      release_notes: 'Initial ESP32-C3 Smart Drybox Pod firmware release.'
+      release_notes: 'Initial ESP32-C3 SpoolCentral Smart Drybox Node firmware release.'
     };
     fs.writeFileSync(manifestPath, JSON.stringify(defaultManifest, null, 2), 'utf-8');
   }
@@ -175,7 +175,11 @@ async function readFirmwareSummary() {
     const [rows] = await pool.query(
       'SELECT pod_id, bay_name, zone_name, role, firmware_version, pending_ota_version, cfg_seq, status, last_seen FROM pods ORDER BY pod_id'
     );
-    pods = rows;
+    pods = rows.map(r => {
+      const rawRole = String(r.role || '').trim().toLowerCase();
+      const normRole = (rawRole === 'hub' || rawRole === 'master') ? 'hub' : 'node';
+      return { ...r, node_id: r.pod_id, role: normRole };
+    });
   } catch { /* fallback if DB not migrated yet */ }
 
   return {
@@ -185,6 +189,7 @@ async function readFirmwareSummary() {
     firmware_md5: firmwareMd5,
     firmware_updated_at: firmwareStat?.mtime || null,
     cfg_seq: cfgSeq,
+    nodes: pods,
     pods
   };
 }
@@ -277,7 +282,7 @@ router.post('/api/firmware/upload', rawFirmwareUpload, wrap(handleFirmwareUpload
  * by bumping cfg_seq and recording pending_ota_version so idle ESP32-C3 pods pull /ota/firmware.bin.
  */
 router.post('/api/firmware/rollout', wrap(async (req, res) => {
-  const target = String(req.body?.target || req.body?.pod_id || 'all').trim();
+  const target = String(req.body?.target || req.body?.node_id || req.body?.pod_id || 'all').trim();
   const manifestPath = path.join(OTA_DIR, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     return res.status(404).json({ error: 'No firmware manifest staged in /ota' });
@@ -306,7 +311,7 @@ router.post('/api/firmware/rollout', wrap(async (req, res) => {
       [nextSeq, targetVersion, target]
     );
     if (!r.affectedRows) {
-      return res.status(404).json({ error: `Pod ${target} not found` });
+      return res.status(404).json({ error: `Node ${target} not found` });
     }
     affected = r.affectedRows;
   }
@@ -316,6 +321,7 @@ router.post('/api/firmware/rollout', wrap(async (req, res) => {
     target,
     version: targetVersion,
     cfg_seq: nextSeq,
+    updated_nodes: affected,
     updated_pods: affected
   });
 }));

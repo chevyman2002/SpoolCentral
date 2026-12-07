@@ -5,7 +5,7 @@
 #include "config.h"
 #include "nvs_calibration.h"
 
-enum class PodMotionState : uint8_t {
+enum class NodeMotionState : uint8_t {
   WARMING_UP = 0,          // Filling initial median burst window
   IDLE_SETTLED,            // Static load; +/- 0.5g deadband active; OLED rounded to 1g
   ACTIVE_CONSUMPTION       // Sustained >=2g/15s drop, >=25g step, or NFC tag event
@@ -33,11 +33,11 @@ enum class TelemetryTrigger : uint8_t {
  */
 class WeightStabilizer {
  public:
-  void begin(const PodCalibrationData& cal);
+  void begin(const NodeCalibrationData& cal);
 
   /**
    * Feed one non-blocking HX711 raw ADC reading and current AHT20 temperature.
-   * Returns a TelemetryTrigger if the pod should transmit telemetry now.
+   * Returns a TelemetryTrigger if the node should transmit telemetry now.
    */
   TelemetryTrigger pushRawSample(int32_t rawAdc, float liveTempC, uint32_t nowMs);
 
@@ -57,7 +57,7 @@ class WeightStabilizer {
   void setDriftCoeff(float gramsPerDegC);
 
   // ---- Accessors ----
-  PodMotionState state() const { return state_; }
+  NodeMotionState state() const { return state_; }
   bool isInitialized() const { return initialized_; }
   int32_t medianRawAdc() const { return medianRaw_; }
   float rawCompensatedGrams() const { return compensatedG_; }
@@ -71,7 +71,7 @@ class WeightStabilizer {
   float telemetryWeightGrams() const;
 
   /**
-   * Status string matching SpoolSync POST /api/pods/telemetry contract:
+   * Status string matching SpoolCentral POST /api/nodes/telemetry contract:
    * "settled", "printing", "reading", or "idle".
    */
   const char* telemetryStatusString(TelemetryTrigger trigger) const;
@@ -79,17 +79,17 @@ class WeightStabilizer {
   /** Flicker-free display weight: nearest 1g with hysteresis when idle, 0.1g when active. */
   int32_t idleDisplayGrams() const { return displayedIntG_; }
 
-  /** True when the pod has been continuously settled for >= SETTLED_HOLD_MS (safe for NDEF write). */
+  /** True when the node has been continuously settled for >= SETTLED_HOLD_MS (safe for NDEF write). */
   bool isSafeForNdefWrite(uint32_t nowMs) const;
 
-  const PodCalibrationData& calibration() const { return cal_; }
+  const NodeCalibrationData& calibration() const { return cal_; }
 
  private:
   int32_t computeMedian() const;
   void updateIdleDisplayHysteresis();
 
-  PodCalibrationData cal_;
-  PodMotionState state_ = PodMotionState::WARMING_UP;
+  NodeCalibrationData cal_;
+  NodeMotionState state_ = NodeMotionState::WARMING_UP;
 
   int32_t ring_[HX711_BURST_SAMPLES] = {0};
   size_t  ringIdx_   = 0;

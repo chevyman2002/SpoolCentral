@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createServer } from 'node:http';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 async function withApiServer(run) {
   const app = express();
   app.use(express.json());
-  app.use(podsRouter);
+  app.use(nodesRouter);
 
   const server = createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -141,15 +141,20 @@ test('HTTP POST /api/pods/telemetry end-to-end integration', async () => {
     const [eventsNoise] = await pool.query('SELECT * FROM spool_usage_events WHERE spool_id = ?', [spoolId]);
     assert.equal(eventsNoise.length, 1);
 
-    // 4. Test GET /api/pods endpoint
+    // 4. Test both canonical GET /api/nodes and legacy alias GET /api/pods
+    const nodesRes = await fetch(`${baseUrl}/api/nodes`);
+    assert.equal(nodesRes.status, 200);
+    const nodesList = await nodesRes.json();
+    const foundNode = nodesList.find(p => p.node_id === testPodId && p.pod_id === testPodId);
+    assert.ok(foundNode);
+    assert.equal(foundNode.spool_id, spoolId);
+    assert.equal(foundNode.qr_code_id, 'SPOOL-E2E-101');
+    assert.equal(Number(foundNode.net_filament_g), 643.0);
+
     const podsRes = await fetch(`${baseUrl}/api/pods`);
     assert.equal(podsRes.status, 200);
     const podsList = await podsRes.json();
-    const foundPod = podsList.find(p => p.pod_id === testPodId);
-    assert.ok(foundPod);
-    assert.equal(foundPod.spool_id, spoolId);
-    assert.equal(foundPod.qr_code_id, 'SPOOL-E2E-101');
-    assert.equal(Number(foundPod.net_filament_g), 643.0);
+    assert.ok(podsList.some(p => p.pod_id === testPodId));
 
     // Cleanup
     await pool.query('DELETE FROM spool_usage_events WHERE spool_id = ?', [spoolId]);
@@ -303,32 +308,32 @@ test('HTTP POST /api/drybox/telemetry ingests SpoolSync-Pod.ino v7.1 fleet batch
       assert.equal(mPod.bay_name, masterId);
       assert.equal(mPod.printer_label, 'MK4S - Bay 1');
       assert.equal(mPod.current_nfc_uid, null, '"NONE" must normalize to null, not "E"');
-      assert.equal(mPod.role, 'MASTER');
+      assert.equal(mPod.role, 'hub');
       assert.equal(Number(mPod.humidity_pct), 19.2);
 
       const [[sPod]] = await pool.query('SELECT * FROM pods WHERE pod_id = ?', [slaveId]);
       assert.equal(sPod.printer_label, 'MK3.9S - Bay 2');
       assert.equal(sPod.current_nfc_uid, uidSlave);
-      assert.equal(sPod.role, 'CLUSTER_NODE');
+      assert.equal(sPod.role, 'node');
       assert.equal(sPod.master_pod_id, masterId);
       assert.equal(sPod.status, 'settled');
       assert.equal(Number(sPod.gross_weight_g), 985.2);
 
-      // Verify queued IDENTIFY + TARE commands are returned inside the v7.1/v7.3 fleet telemetry response
+      // Verify queued IDENTIFY + TARE commands are returned inside canonical /api/nodes/telemetry fleet batch response
       await pool.query(
         `INSERT INTO pod_commands (master_pod_id, target_pod_id, command_type, payload_json, status)
          VALUES (?, ?, 'IDENTIFY', '{"duration_sec":12}', 'pending'),
                 (?, ?, 'TARE', '{}', 'pending')`,
         [masterId, masterId, masterId, slaveId]
       );
-      const resCmd = await fetch(`${baseUrl}/api/pods/telemetry`, {
+      const resCmd = await fetch(`${baseUrl}/api/nodes/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(v7Payload)
       });
       assert.equal(resCmd.status, 200);
       const cmdBody = await resCmd.json();
-      const masterResp = cmdBody.pods.find(p => p.pod_id === masterId);
+      const masterResp = cmdBody.nodes.find(p => p.node_id === masterId);
       const slaveResp = cmdBody.pods.find(p => p.pod_id === slaveId);
       assert.equal(masterResp.identify, true);
       assert.equal(masterResp.identify_seconds, 12);

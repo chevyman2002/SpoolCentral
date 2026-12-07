@@ -60,7 +60,7 @@ test('redactSensitivePayload masks passwords, tokens, and bearer headers', () =>
 
 test('validateWebhookUrl allows legitimate URLs and blocks SSRF metadata & bad schemes', () => {
   assert.equal(validateWebhookUrl('https://discord.com/api/webhooks/123/abc').ok, true);
-  assert.equal(validateWebhookUrl('http://192.168.4.50:8123/api/webhook/spoolsync').ok, true);
+  assert.equal(validateWebhookUrl('http://192.168.4.50:8123/api/webhook/spoolcentral').ok, true);
   assert.equal(validateWebhookUrl('http://127.0.0.1:4567/hook').ok, true);
 
   assert.equal(validateWebhookUrl('file:///etc/passwd').ok, false);
@@ -100,6 +100,7 @@ test('securityHeadersMiddleware, optionalApiKeyMiddleware, and createRateLimiter
   app.use(optionalApiKeyMiddleware);
   app.use('/api/limited', createRateLimiter({ windowMs: 60_000, max: 2 }));
   app.get('/api/ping', (req, res) => res.json({ ok: true }));
+  app.post('/api/nodes/telemetry', (req, res) => res.json({ telemetry: true }));
   app.post('/api/pods/telemetry', (req, res) => res.json({ telemetry: true }));
   app.post('/api/spools', (req, res) => res.json({ created: true }));
   app.get('/api/backup/export', (req, res) => res.json({ backup: true }));
@@ -109,11 +110,15 @@ test('securityHeadersMiddleware, optionalApiKeyMiddleware, and createRateLimiter
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
+  const prevNodeKey = process.env.NODE_API_KEY;
   const prevPodKey = process.env.POD_API_KEY;
+  const prevCentralKey = process.env.SPOOLCENTRAL_API_KEY;
   const prevAppKey = process.env.SPOOLSYNC_API_KEY;
   try {
     // 1. Security headers check (with keys unset -> open home LAN mode)
+    delete process.env.NODE_API_KEY;
     delete process.env.POD_API_KEY;
+    delete process.env.SPOOLCENTRAL_API_KEY;
     delete process.env.SPOOLSYNC_API_KEY;
     const r1 = await fetch(`${baseUrl}/api/ping`);
     assert.equal(r1.status, 200);
@@ -125,21 +130,26 @@ test('securityHeadersMiddleware, optionalApiKeyMiddleware, and createRateLimiter
     const openPost = await fetch(`${baseUrl}/api/spools`, { method: 'POST' });
     assert.equal(openPost.status, 200);
 
-    // 2. Enable optional API keys
-    process.env.POD_API_KEY = 'pod-secret-99';
-    process.env.SPOOLSYNC_API_KEY = 'admin-secret-42';
+    // 2. Enable optional API keys (canonical NODE_API_KEY & SPOOLCENTRAL_API_KEY + legacy header compat)
+    process.env.NODE_API_KEY = 'node-secret-99';
+    process.env.SPOOLCENTRAL_API_KEY = 'admin-secret-42';
 
     // Public GET still allowed
     assert.equal((await fetch(`${baseUrl}/api/ping`)).status, 200);
 
-    // Telemetry blocked without POD_API_KEY, allowed with it
+    // Both canonical /api/nodes/telemetry and legacy /api/pods/telemetry protected
+    assert.equal((await fetch(`${baseUrl}/api/nodes/telemetry`, { method: 'POST' })).status, 401);
     assert.equal((await fetch(`${baseUrl}/api/pods/telemetry`, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/nodes/telemetry`, {
+      method: 'POST',
+      headers: { 'X-SpoolCentral-Key': 'node-secret-99' }
+    })).status, 200);
     assert.equal((await fetch(`${baseUrl}/api/pods/telemetry`, {
       method: 'POST',
-      headers: { 'X-SpoolSync-Key': 'pod-secret-99' }
+      headers: { 'X-SpoolSync-Key': 'node-secret-99' }
     })).status, 200);
 
-    // Mutating route & backup export blocked without SPOOLSYNC_API_KEY, allowed with Bearer token
+    // Mutating route & backup export blocked without SPOOLCENTRAL_API_KEY, allowed with Bearer token
     assert.equal((await fetch(`${baseUrl}/api/spools`, { method: 'POST' })).status, 401);
     assert.equal((await fetch(`${baseUrl}/api/backup/export`)).status, 401);
     assert.equal((await fetch(`${baseUrl}/api/backup/export`, {
@@ -153,7 +163,9 @@ test('securityHeadersMiddleware, optionalApiKeyMiddleware, and createRateLimiter
     assert.equal(rLimit.status, 429);
     assert.ok(Number(rLimit.headers.get('retry-after')) >= 1);
   } finally {
+    if (prevNodeKey === undefined) delete process.env.NODE_API_KEY; else process.env.NODE_API_KEY = prevNodeKey;
     if (prevPodKey === undefined) delete process.env.POD_API_KEY; else process.env.POD_API_KEY = prevPodKey;
+    if (prevCentralKey === undefined) delete process.env.SPOOLCENTRAL_API_KEY; else process.env.SPOOLCENTRAL_API_KEY = prevCentralKey;
     if (prevAppKey === undefined) delete process.env.SPOOLSYNC_API_KEY; else process.env.SPOOLSYNC_API_KEY = prevAppKey;
     const closed = new Promise(resolve => server.close(resolve));
     server.closeAllConnections();

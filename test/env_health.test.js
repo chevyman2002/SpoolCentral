@@ -7,7 +7,7 @@ import {
   router as podsRouter,
   resolveEffectiveMaxRh,
   compute24hHumidityTrend
-} from '../src/pods.js';
+} from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 async function withApiServer(run) {

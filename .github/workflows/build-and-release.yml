@@ -1,4 +1,4 @@
-name: Build & Release SpoolSync Firmware
+name: Build & Release SpoolCentral Firmware
 
 on:
   pull_request:
@@ -27,7 +27,7 @@ jobs:
           node -e "const fs=require('fs'); const html=fs.readFileSync('public/index.html','utf8'); new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]); console.log('Frontend JS OK');"
 
   build-firmware:
-    name: Compile ESP32-C3 Pod Firmware
+    name: Compile ESP32-C3 Node Firmware
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,19 +43,19 @@ jobs:
           arduino-cli core install esp32:esp32
           arduino-cli lib install "Adafruit GFX Library" "Adafruit SSD1306" "Adafruit AHTX0" "Adafruit PN532" "HX711 Arduino Library" "ArduinoJson"
 
-      - name: Compile SpoolSync-Pod.ino for ESP32-C3
+      - name: Compile SpoolCentral-Node.ino for ESP32-C3
         id: compile
         run: |
-          mkdir -p /tmp/SpoolSync-Pod /tmp/ota-out
-          cp esp32-C3-SuperMini/SpoolSync-Pod.ino /tmp/SpoolSync-Pod/SpoolSync-Pod.ino
-          FW_VER=$(grep -E '^#define\s+FW_VERSION\s+"' esp32-C3-SuperMini/SpoolSync-Pod.ino | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
+          mkdir -p /tmp/SpoolCentral-Node /tmp/ota-out
+          cp esp32-C3-SuperMini/SpoolCentral-Node.ino /tmp/SpoolCentral-Node/SpoolCentral-Node.ino
+          FW_VER=$(grep -E '^#define\s+FW_VERSION\s+"' esp32-C3-SuperMini/SpoolCentral-Node.ino | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
           echo "fw_version=${FW_VER}" >> "$GITHUB_OUTPUT"
-          echo "Compiling SpoolSync-Pod v${FW_VER}..."
+          echo "Compiling SpoolCentral-Node v${FW_VER}..."
           arduino-cli compile \
             --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc \
             --output-dir /tmp/ota-out \
-            /tmp/SpoolSync-Pod
-          cp /tmp/ota-out/SpoolSync-Pod.ino.bin /tmp/ota-out/firmware.bin
+            /tmp/SpoolCentral-Node
+          cp /tmp/ota-out/SpoolCentral-Node.ino.bin /tmp/ota-out/firmware.bin
           MD5=$(md5sum /tmp/ota-out/firmware.bin | awk '{print $1}')
           SIZE=$(stat -c%s /tmp/ota-out/firmware.bin)
           echo "md5=${MD5}" >> "$GITHUB_OUTPUT"
@@ -77,7 +77,7 @@ jobs:
       - name: Upload Compiled Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: spoolsync-esp32c3-v${{ steps.compile.outputs.fw_version }}
+          name: spoolcentral-esp32c3-v${{ steps.compile.outputs.fw_version }}
           path: |
             /tmp/ota-out/firmware.bin
             /tmp/ota-out/manifest.json
@@ -88,17 +88,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="fw-v${{ steps.compile.outputs.fw_version }}"
-          NOTES="Automated ESP32-C3 Smart Drybox Pod firmware build **v${{ steps.compile.outputs.fw_version }}** from commit \`${GITHUB_SHA::7}\`.
+          NOTES="Automated ESP32-C3 SpoolCentral Node firmware build **v${{ steps.compile.outputs.fw_version }}** from commit \`${GITHUB_SHA::7}\`.
 
           - **Binary:** \`firmware.bin\` (${{ steps.compile.outputs.size }} bytes)
           - **MD5:** \`${{ steps.compile.outputs.md5 }}\`
-          - SpoolSync servers pull this release into local \`/ota\` and roll it out to ESP32-C3 pods over local LAN."
+          - SpoolCentral servers pull this release into local \`/ota\` and roll it out to ESP32-C3 nodes over local LAN."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json --clobber
-            gh release edit "$TAG" --title "SpoolSync Pod Firmware v${{ steps.compile.outputs.fw_version }}" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "SpoolCentral Node Firmware v${{ steps.compile.outputs.fw_version }}" --notes "$NOTES" --latest
           else
             gh release create "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json \
-              --title "SpoolSync Pod Firmware v${{ steps.compile.outputs.fw_version }}" \
+              --title "SpoolCentral Node Firmware v${{ steps.compile.outputs.fw_version }}" \
               --notes "$NOTES" \
               --latest
           fi

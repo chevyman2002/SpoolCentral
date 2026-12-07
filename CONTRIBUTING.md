@@ -1,6 +1,6 @@
-# Contributing to SpoolSync
+# Contributing to SpoolCentral
 
-Thank you for your interest in improving SpoolSync! Bug reports, feature ideas, hardware notes, and pull requests are all welcome.
+Thank you for your interest in improving SpoolCentral! Bug reports, feature ideas, hardware notes, and pull requests are all welcome.
 
 ## Development Workflow
 
@@ -19,6 +19,6 @@ Thank you for your interest in improving SpoolSync! Bug reports, feature ideas, 
 
 ## Contributor License Agreement
 
-SpoolSync is published under the **PolyForm Noncommercial License 1.0.0**, while the repository owner reserves the right to package and distribute SpoolSync commercially (including with official SpoolSync hardware).
+SpoolCentral is published under the **PolyForm Noncommercial License 1.0.0**, while the repository owner reserves the right to package and distribute SpoolCentral commercially (including with official SpoolCentral hardware).
 
-By submitting a pull request, patch, or other contribution to this repository, you confirm that you have the right to submit it and grant the repository owner a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, distribute, and sublicense your contribution under both the repository's license and any commercial or dual-licensing terms for SpoolSync software and hardware.
+By submitting a pull request, patch, or other contribution to this repository, you confirm that you have the right to submit it and grant the repository owner a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, distribute, and sublicense your contribution under both the repository's license and any commercial or dual-licensing terms for SpoolCentral software and hardware.

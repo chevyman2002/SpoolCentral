@@ -13,6 +13,6 @@ body:
     id: proposal
     attributes:
       label: Proposed Solution
-      description: How would you like this to work in the web UI or pod firmware?
+      description: How would you like this to work in the web UI or node firmware?
     validations:
       required: true

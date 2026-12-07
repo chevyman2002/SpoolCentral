@@ -1,5 +1,6 @@
-CREATE DATABASE IF NOT EXISTS spoolsync_db;
-USE spoolsync_db;
+-- SpoolCentral Reference Database Schema
+CREATE DATABASE IF NOT EXISTS spoolcentral_db;
+USE spoolcentral_db;
 
 CREATE TABLE IF NOT EXISTS printers (
   id VARCHAR(50) PRIMARY KEY,

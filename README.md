@@ -1,36 +1,36 @@
-# SpoolSync
+# SpoolCentral
 
 **Brand-agnostic 3D printer filament inventory & ESP32-C3 smart drybox ecosystem.**
 
-SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load cell + NFC + temperature/humidity + OLED) with a self-hosted **Node.js + MariaDB** web application. Instead of relying on flaky printer APIs or slicer estimates, SpoolSync tracks true physical filament weight, remaining meters, drybox humidity health, and real-world material COGS across any 3D printer or multi-toolchanger fleet (single extruder, MMU, AMS, or 8+ toolhead INDX rigs).
+SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg load cell + NFC + temperature/humidity + OLED) with a self-hosted **Node.js + MariaDB** web application. Instead of relying on flaky printer APIs or slicer estimates, SpoolCentral tracks true physical filament weight, remaining meters, drybox humidity health, and real-world material COGS across any 3D printer or multi-toolchanger fleet (single extruder, MMU, AMS, or 8+ toolhead INDX rigs).
 
 ---
 
 ## Key Features
 
-### Smart Drybox Hardware & Firmware (`esp32-C3-SuperMini/SpoolSync-Pod.ino`)
-- **Unified Master / Slave Firmware:** Single Arduino sketch supporting both standalone Wi-Fi Master Bridges and ESP-NOW Slave Pods (automatically forwarding fleet telemetry to SpoolSync).
+### Smart Drybox Hardware & Firmware (`esp32-C3-SuperMini/SpoolCentral-Node.ino`)
+- **Unified Hub / Node Firmware:** Single Arduino sketch supporting both standalone Wi-Fi Hub Nodes and ESP-NOW Nodes (automatically forwarding fleet telemetry to SpoolCentral).
 - **Real Load-Cell Weight Tracking:** HX711 settled-weight filtering with configurable deadband (default `2.0 g`) ignores spool vibration, pulls, and bumps, and automatically calculates net filament remaining (`gross - empty_spool_tare`) and estimated **meters remaining** by material density.
 - **Weight-Anchored NFC Latching:** Identifies NTAG215 stickers by immutable 7-byte factory UID and keeps the spool latched to its scale weight even when the sticker rotates out of PN532 antenna range — unlatching cleanly on physical lift-off (`< 35 g`), a different tag scan, or a drastic swap jump.
-- **Missing-Tag Alerts, Manual Tracking & Optional RFID Disable:** Detects tagless spools on the scale (`!NO TAG` on OLED + dashboard alert banner showing the exact pod & linked printer slot), supports 1-click **Manual Spool Identification** with full load-cell tracking, or lets you disable RFID scanning entirely in Settings.
+- **Missing-Tag Alerts, Manual Tracking & Optional RFID Disable:** Detects tagless spools on the scale (`!NO TAG` on OLED + dashboard alert banner showing the exact node & linked printer slot), supports 1-click **Manual Spool Identification** with full load-cell tracking, or lets you disable RFID scanning entirely in Settings.
 - **Live Net-Weight OLED Display:** Displays net filament grams, a 128 px percentage progress bar, material/color, temperature (`°F` default or `°C`), humidity, desiccant alerts, and prolonged-outage offline indicators.
 - **Captive Setup Portal with Wi-Fi Scanning:** Automatically scans nearby 2.4 GHz networks into a signal-sorted dropdown (with manual SSID entry for hidden networks), includes mesh-friendly AP selection, 60 s multi-attempt boot retries, and a 2-minute idle AP auto-recovery loop.
-- **Bidirectional LAN Controls:** Instant **Identify** (flashes the pod OLED + LED for 10 s), **Remote Tare**, and a **Guided 2-Point Scale Calibration Wizard** directly from the web UI.
+- **Bidirectional LAN Controls:** Instant **Identify** (flashes the node OLED + LED for 10 s), **Remote Tare**, and a **Guided 2-Point Scale Calibration Wizard** directly from the web UI.
 - **Local LAN OTA Updates:** Hosts `firmware.bin` and `manifest.json` on `/ota` for cloud-free local firmware rollouts.
 
 ### Inventory, Fleet & Production Management
-- **Brand-Agnostic Multi-Slot Printers & Smart Matchmaker:** Configure any printer with 1–16+ toolhead slots, link pods directly to slots for zero-touch automation, 2-click swap slots, and run the RGB color-distance replacement matchmaker when a slot runs low.
+- **Brand-Agnostic Multi-Slot Printers & Smart Matchmaker:** Configure any printer with 1–16+ toolhead slots, link nodes directly to slots for zero-touch automation, 2-click swap slots, and run the RGB color-distance replacement matchmaker when a slot runs low.
 - **Tare Weight Library:** Pre-seeded empty spool tare profiles (including `140 g` 1 kg cardboard baselines for Inland, Overture, Elegoo, Polymaker, Generic Cardboard, plus Prusament `201 g` and Bambu Lab Reusable `250 g`) with 1-click live empty-spool calibration.
-- **Manual Production Batches (True COGS):** Start/End project or SKU runs per printer or globally across all pods to capture true real-world grams consumed (including purges/waste) and material cost.
+- **Manual Production Batches (True COGS):** Start/End project or SKU runs per printer or globally across all nodes to capture true real-world grams consumed (including purges/waste) and material cost.
 - **Bulk Stock Packs & 1-Click Spool Splitting:** Track unopened multi-packs and open individual spools with pre-filled specs and immediate NFC/QR binding.
 - **Shelf & Storage Locations:** Assign partial shelved spools to named locations (e.g., `Rack A - Shelf 2`, `Dry Tote 1`) with scannable location QR codes and status/location filters.
 - **G-Code / BGCode Pre-Flight Validator ("Can I Print This?"):** Drag-and-drop PrusaSlicer or OrcaSlicer `.gcode` / `.bgcode` files to validate required per-tool filament weight and drybox humidity before starting a print.
-- **Desiccant Saturation & Pod Offline Monitoring:** Alerts when humidity stays above threshold (`20%` default, `15%` auto-cap for hygroscopic materials like Nylon/TPU/PC/PVA) for >30 min, tracks 24 h RH% trend, and flags pods offline after 60 s without telemetry.
+- **Desiccant Saturation & Node Offline Monitoring:** Alerts when humidity stays above threshold (`20%` default, `15%` auto-cap for hygroscopic materials like Nylon/TPU/PC/PVA) for >30 min, tracks 24 h RH% trend, and flags nodes offline after 60 s without telemetry.
 - **Analytics, Reorder Watchlist & Backups:** Consumption ledger, 30-day burn-rate reorder watchlist with estimated runway, CSV exports, thermal printable QR labels, outbound webhooks (Discord, Slack, Home Assistant, Generic JSON), Spoolman-compatible read API (`/api/v1/spool`, `/api/v1/filament`), Square POS weight-threshold sync, daily 7-day rotating request logs, and 1-click full JSON database backups.
 
 ---
 
-## Hardware Reference (ESP32-C3 SuperMini Pod)
+## Hardware Reference (ESP32-C3 SuperMini Node)
 
 | Peripheral | Interface | Default ESP32-C3 Pins |
 |---|---|---|
@@ -55,8 +55,8 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/chevyman2002/SpoolSync.git
-   cd SpoolSync
+   git clone https://github.com/chevyman2002/SpoolCentral.git
+   cd SpoolCentral
    ```
 
 2. **Create your environment file:**
@@ -67,7 +67,7 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
 
 3. **Create the database:**
    ```sql
-   CREATE DATABASE IF NOT EXISTS spoolsync_db CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+   CREATE DATABASE IF NOT EXISTS spoolcentral_db CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
    ```
    *(All tables and additive schema migrations run automatically on startup via `src/migrate.js`.)*
 
@@ -81,12 +81,12 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
 
 ---
 
-## Flashing an ESP32-C3 Pod
+## Flashing an ESP32-C3 Node
 
-1. Open `esp32-C3-SuperMini/SpoolSync-Pod.ino` in the **Arduino IDE** (ESP32 board package 3.x, board: `ESP32C3 Dev Module` with `USB CDC On Boot: Enabled` for Serial Monitor).
+1. Open `esp32-C3-SuperMini/SpoolCentral-Node.ino` in the **Arduino IDE** (ESP32 board package 3.x, board: `ESP32C3 Dev Module` with `USB CDC On Boot: Enabled` for Serial Monitor).
 2. Install required libraries: `Adafruit GFX`, `Adafruit SSD1306`, `Adafruit AHTX0`, `Adafruit PN532`, `HX711`, `ArduinoJson` (v7).
-3. Flash the board. On first boot, the pod broadcasts `SpoolSync-Setup` (password: `spoolsync123`).
-4. Connect to `SpoolSync-Setup`, open `http://192.168.4.1`, select your 2.4 GHz Wi-Fi network from the scanned dropdown, set your SpoolSync Telemetry URL (`http://<server-ip>:3000/api/pods/telemetry`), and click **Save & Reboot**.
+3. Flash the board. On first boot, the node broadcasts `SpoolCentral-Setup` (password: `spoolcentral`).
+4. Connect to `SpoolCentral-Setup`, open `http://192.168.4.1`, select your 2.4 GHz Wi-Fi network from the scanned dropdown, set your SpoolCentral Telemetry URL (`http://<server-ip>:3000/api/nodes/telemetry`), and click **Save & Reboot**.
 5. Serial Monitor commands (`115200` baud): send `d` to toggle live network debug output or `status` to print diagnostics.
 
 ---
@@ -98,12 +98,12 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
 | `PORT` | `3000` | Web server port |
 | `DB_HOST` | `127.0.0.1` | MariaDB host |
 | `DB_PORT` | `3306` | MariaDB port |
-| `DB_USER` | `root` | MariaDB user |
+| `DB_USER` | `spoolcentral` | MariaDB user |
 | `DB_PASSWORD` | `""` | MariaDB password |
-| `DB_NAME` | `spoolsync_db` | MariaDB database name |
+| `DB_NAME` | `spoolcentral_db` | MariaDB database name |
 | `LOW_SPOOL_PCT` | `15` | Low-filament percentage warning threshold |
 | `CONSUMPTION_DEADBAND_G` | `2.0` | Settled-weight consumption deadband (grams) |
-| `POD_OFFLINE_THRESHOLD_SEC` | `60` | Seconds without telemetry before a pod is flagged offline |
+| `NODE_OFFLINE_THRESHOLD_SEC` | `60` | Seconds without telemetry before a node is flagged offline |
 | `OTA_DIR` | `./ota` | Local directory serving `/ota/firmware.bin` and `manifest.json` |
 | `LOG_DIR` | `./logs` | Daily rotating JSONL request log directory |
 | `LOG_RETENTION_DAYS` | `7` | Automatic log retention window (days) |
@@ -117,24 +117,24 @@ SpoolSync pairs standalone **ESP32-C3 SuperMini smart drybox pods** (5 kg load c
 ## Repository Layout
 
 ```text
-SpoolSync/
-├── src/                        # Express REST API, telemetry engine, migrations, analytics, OTA
-├── public/                     # Single-page web dashboard UI
-├── test/                       # Node.js built-in test runner suite (43 automated tests)
-├── esp32-C3-SuperMini/         # Unified Arduino firmware (SpoolSync-Pod.ino)
-├── firmware/spoolsync_pod/     # PlatformIO modular firmware source
-├── openscad/                   # Parametric drybox pod enclosure CAD source
-├── ota/                        # Local LAN OTA manifest & firmware staging folder
-└── setup/                      # Reference SQL schema & migration scripts
+SpoolCentral/
+├── src/                         # Express REST API, telemetry engine, migrations, analytics, OTA
+├── public/                      # Single-page web dashboard UI
+├── test/                        # Node.js built-in test runner suite (43 automated tests)
+├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
+├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
+├── openscad/                    # Parametric drybox node enclosure CAD source (SpoolCentral-Node_v9.17.scad)
+├── ota/                         # Local LAN OTA manifest & firmware staging folder
+└── setup/                       # Reference SQL schema & migration scripts
 ```
 
 ---
 
 ## License & Commercial Use
 
-SpoolSync — including **all source code, ESP32 firmware, OpenSCAD scripts, STL/3MF CAD files, and documentation in this repository** — is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+SpoolCentral — including **all source code, ESP32 firmware, OpenSCAD scripts, STL/3MF CAD files, and documentation in this repository** — is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
 
-- **Personal, hobby, educational, and noncommercial use:** Free to clone, fork, self-host, modify, and 3D print enclosures / build DIY drybox pods.
+- **Personal, hobby, educational, and noncommercial use:** Free to clone, fork, self-host, modify, and 3D print enclosures / build DIY drybox nodes.
 - **Commercial hardware & resale:** Commercial packaging, bundling with hardware for sale, selling printed enclosures/kits, or commercial redistribution is reserved exclusively to the copyright holder.
-- **Official SpoolSync hardware buyers:** Purchasing official SpoolSync hardware kits or assembled pods includes a commercial license for print-farm use.
+- **Official SpoolCentral hardware buyers:** Purchasing official SpoolCentral hardware kits or assembled nodes includes a commercial license for print-farm use.
 - **Contributions:** Pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for details.

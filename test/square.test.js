@@ -67,11 +67,11 @@ test('syncSettledWeight triggers Square adjustments based on settled weight thre
     assert.equal(synced[1].units_produced, 4);
 
     assert.equal(mockCalls.length, 2);
-    assert.equal(mockCalls[0].idempotencyKey, `spoolsync-event-evt-1234-map-${m1.insertId}`);
+    assert.equal(mockCalls[0].idempotencyKey, `spoolcentral-event-evt-1234-map-${m1.insertId}`);
     assert.equal(mockCalls[0].changes[0].adjustment.catalogObjectId, 'VAR-TEST-01');
     assert.equal(mockCalls[0].changes[0].adjustment.quantity, '2');
 
-    assert.equal(mockCalls[1].idempotencyKey, `spoolsync-event-evt-1234-map-${m3.insertId}`);
+    assert.equal(mockCalls[1].idempotencyKey, `spoolcentral-event-evt-1234-map-${m3.insertId}`);
     assert.equal(mockCalls[1].changes[0].adjustment.catalogObjectId, 'VAR-TEST-03');
     assert.equal(mockCalls[1].changes[0].adjustment.quantity, '4');
   } finally {

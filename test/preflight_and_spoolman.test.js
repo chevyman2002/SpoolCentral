@@ -5,13 +5,13 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { router as preflightRouter, parseSlicerMetadata } from '../src/preflight.js';
 import { router as spoolmanRouter } from '../src/spoolman.js';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 async function withServer(run) {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
-  app.use(podsRouter);
+  app.use(nodesRouter);
   app.use(preflightRouter);
   app.use(spoolmanRouter);
 
@@ -210,8 +210,9 @@ test('POST /api/preflight-check validates toolheads against live pod weight and 
       });
       const bAutoMiss = await rAutoMiss.json();
       assert.equal(bAutoMiss.overall_status, 'FAIL');
+      assert.equal(bAutoMiss.tools[0].node, null);
       assert.equal(bAutoMiss.tools[0].pod, null);
-      assert.match(bAutoMiss.tools[0].summary, /No matching active pod loaded \[FAIL\]/);
+      assert.match(bAutoMiss.tools[0].summary, /No matching active node loaded \[FAIL\]/);
     });
   } finally {
     await cleanup();

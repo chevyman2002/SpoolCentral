@@ -6,8 +6,8 @@
 #include "nvs_calibration.h"
 
 /**
- * Local SoftAP Captive Portal ("SpoolSync-Setup") for commissioning the very first
- * MASTER_POD (or re-provisioning via a 5-second button hold / 45-second timeout).
+ * Local SoftAP Captive Portal ("SpoolCentral-Setup") for commissioning the very first
+ * HUB_NODE (or re-provisioning via a 5-second button hold / 45-second timeout).
  * Runs 100% non-blockingly from loop().
  */
 class CaptivePortal {

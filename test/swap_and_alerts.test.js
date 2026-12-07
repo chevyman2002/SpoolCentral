@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createServer } from 'node:http';
-import { router as podsRouter, computeAlert } from '../src/pods.js';
+import { router as nodesRouter, computeAlert } from '../src/nodes.js';
 import { _setSquareClient } from '../src/square.js';
 import { pool } from '../src/db.js';
 
 async function withServer(run) {
   const app = express();
   app.use(express.json());
-  app.use(podsRouter);
+  app.use(nodesRouter);
 
   const server = createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

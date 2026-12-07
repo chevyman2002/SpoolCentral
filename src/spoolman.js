@@ -1,7 +1,7 @@
 import express from 'express';
 import { pool } from './db.js';
 import { resolveEffectiveTare } from './tare.js';
-import { resolveEffectiveMaxRh } from './pods.js';
+import { resolveEffectiveMaxRh } from './nodes.js';
 
 export const router = express.Router();
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
@@ -110,8 +110,8 @@ function buildSpoolmanCatalog(spoolRows, typeRows) {
       spool_weight: Number(t.tare_weight_g || 200),
       color_hex: toSpoolmanHex(t.color_hex),
       extra: {
-        spoolsync_type_id: JSON.stringify(Number(t.id)),
-        spoolsync_qr_code: JSON.stringify(t.qr_code_id)
+        spoolcentral_type_id: JSON.stringify(Number(t.id)),
+        spoolcentral_qr_code: JSON.stringify(t.qr_code_id)
       }
     };
     filamentByKey.set(key, fil);
@@ -147,8 +147,8 @@ function buildSpoolmanCatalog(spoolRows, typeRows) {
         spool_weight: effectiveTare,
         color_hex: toSpoolmanHex(s.color_hex),
         extra: {
-          spoolsync_brand: JSON.stringify(vendor.name),
-          spoolsync_color_name: JSON.stringify(s.color_name || '')
+          spoolcentral_brand: JSON.stringify(vendor.name),
+          spoolcentral_color_name: JSON.stringify(s.color_name || '')
         }
       };
       filamentByKey.set(key, filament);
@@ -169,20 +169,20 @@ function buildSpoolmanCatalog(spoolRows, typeRows) {
       || (s.status === 'shelved' ? 'Shelved (No Tag)' : 'Shelf');
 
     const extra = {
-      spoolsync_qr_code: JSON.stringify(s.qr_code_id || ''),
-      spoolsync_status: JSON.stringify(s.status || 'active')
+      spoolcentral_qr_code: JSON.stringify(s.qr_code_id || ''),
+      spoolcentral_status: JSON.stringify(s.status || 'active')
     };
-    if (s.nfc_uid) extra.spoolsync_nfc_uid = JSON.stringify(s.nfc_uid);
+    if (s.nfc_uid) extra.spoolcentral_nfc_uid = JSON.stringify(s.nfc_uid);
     if (s.pod_id) {
       const rhCfg = resolveEffectiveMaxRh(s.pod_max_rh_threshold, s.material);
       const envStatus = Boolean(s.pod_desiccant_alert) || s.pod_status === 'RECHARGE_DESICCANT'
         ? 'RECHARGE_DESICCANT'
         : 'OK';
-      extra.spoolsync_pod_id = JSON.stringify(s.pod_id);
-      extra.spoolsync_live_scale = JSON.stringify(hasLivePodScale);
-      if (s.pod_humidity_pct != null) extra.spoolsync_humidity_pct = JSON.stringify(Number(s.pod_humidity_pct));
-      extra.spoolsync_max_rh_threshold = JSON.stringify(rhCfg.effective_max_rh_threshold);
-      extra.spoolsync_env_status = JSON.stringify(envStatus);
+      extra.spoolcentral_node_id = JSON.stringify(s.pod_id);
+      extra.spoolcentral_live_scale = JSON.stringify(hasLivePodScale);
+      if (s.pod_humidity_pct != null) extra.spoolcentral_humidity_pct = JSON.stringify(Number(s.pod_humidity_pct));
+      extra.spoolcentral_max_rh_threshold = JSON.stringify(rhCfg.effective_max_rh_threshold);
+      extra.spoolcentral_env_status = JSON.stringify(envStatus);
     }
 
     spools.push({
@@ -228,14 +228,14 @@ router.get('/api/v1/health', (req, res) => {
 
 router.get('/api/v1/info', (req, res) => {
   res.json({
-    version: '0.19.0-spoolsync',
+    version: '0.19.0-spoolcentral',
     debug_mode: false,
     automatic_backups: false,
     data_dir: '',
     logs_dir: '',
     backups_dir: '',
     db_type: 'mariadb',
-    git_commit: 'spoolsync'
+    git_commit: 'spoolcentral'
   });
 });
 

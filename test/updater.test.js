@@ -25,7 +25,7 @@ test('compareVersions compares dotted and prefixed firmware versions accurately'
 
 test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUpdate, and settings route', async () => {
   await migrateUpdaterSettings();
-  const tmpOta = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolsync-ota-upd-'));
+  const tmpOta = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolcentral-ota-upd-'));
   const fakeBin = Buffer.alloc(16384, 0x5A);
   const fakeMd5 = crypto.createHash('md5').update(fakeBin).digest('hex');
   const testPod = 'pod-upd-test-01';
@@ -52,7 +52,7 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
         json: async () => ([
           {
             tag_name: 'fw-v9.9',
-            name: 'SpoolSync Pod Firmware v9.9',
+            name: 'SpoolCentral Node Firmware v9.9',
             published_at: '2026-12-06T18:00:00Z',
             body: 'Test automated firmware release v9.9',
             assets: [
@@ -62,7 +62,7 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
           },
           {
             tag_name: 'fw-v9.8',
-            name: 'SpoolSync Pod Firmware v9.8',
+            name: 'SpoolCentral Node Firmware v9.8',
             published_at: '2026-12-05T18:00:00Z',
             body: 'Previous stable release v9.8',
             assets: [

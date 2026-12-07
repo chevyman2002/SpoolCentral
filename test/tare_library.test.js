@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createServer } from 'node:http';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { router as tareRouter, resolveEffectiveTare, computeNetAndPercentage } from '../src/tare.js';
 import { pool } from '../src/db.js';
 
 async function withServer(run) {
   const app = express();
   app.use(express.json());
-  app.use(podsRouter);
+  app.use(nodesRouter);
   app.use(tareRouter);
 
   const server = createServer(app);

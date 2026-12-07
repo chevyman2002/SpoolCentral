@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { migrate, migrateWeightDrivenCleanup } from '../src/migrate.js';
-import { processPodTelemetry } from '../src/pods.js';
+import { processNodeTelemetry as processPodTelemetry } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 test('Weight-driven cleanup migration drops legacy job/API tables & columns, preserves spools/printers, and is idempotent', async () => {

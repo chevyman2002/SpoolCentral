@@ -13,30 +13,33 @@ import {
   listLogFiles,
   getLogFilePath
 } from '../src/logger.js';
-import { router as podsRouter } from '../src/pods.js';
+import { router as nodesRouter } from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 test('Daily log rotation, raw payload capture, malformed JSON logging, and 7-day auto-prune', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolsync-logs-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolcentral-logs-'));
   try {
-    // Seed an old 10-day-ago file and a recent 2-day-ago file
+    // Seed an old 10-day-ago file (plus a legacy spoolsync- old file) and a recent 2-day-ago file
     const now = new Date('2026-12-05T18:00:00Z');
     const oldFile = getLogFilePath('2026-11-24', tmpDir);
+    const oldLegacyFile = path.join(tmpDir, 'spoolsync-2026-11-23.log');
     const keepFile = getLogFilePath('2026-12-03', tmpDir);
     fs.writeFileSync(oldFile, '{"ts":"2026-11-24T10:00:00Z","msg":"old"}\n', 'utf8');
+    fs.writeFileSync(oldLegacyFile, '{"ts":"2026-11-23T10:00:00Z","msg":"old-legacy"}\n', 'utf8');
     fs.writeFileSync(keepFile, '{"ts":"2026-12-03T10:00:00Z","msg":"keep"}\n', 'utf8');
 
     const deleted = pruneOldLogs(7, tmpDir, now);
-    assert.deepEqual(deleted, ['spoolsync-2026-11-24.log']);
+    assert.deepEqual(deleted.sort(), ['spoolcentral-2026-11-24.log', 'spoolsync-2026-11-23.log']);
     assert.equal(fs.existsSync(oldFile), false);
+    assert.equal(fs.existsSync(oldLegacyFile), false);
     assert.equal(fs.existsSync(keepFile), true);
 
-    // Boot mini express app with logger + podsRouter to test exact SpoolSync-Pod.ino payload & uncalibrated huge weight clamping
+    // Boot mini express app with logger + nodesRouter to test exact telemetry payload & uncalibrated huge weight clamping
     const app = express();
     app.use(createRequestLoggerMiddleware({ logDir: tmpDir }));
     app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); } }));
     app.use(jsonErrorHandler);
-    app.use(podsRouter);
+    app.use(nodesRouter);
 
     const server = createServer(app);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

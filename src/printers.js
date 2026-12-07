@@ -506,17 +506,18 @@ router.put('/api/printers/:printerId/slots/:slotNumber', wrap(async (req, res) =
         ? String(b.label).trim().slice(0, 50)
         : slot.label;
 
-      let assignedPodId = b.assigned_pod_id !== undefined
-        ? (b.assigned_pod_id ? String(b.assigned_pod_id).trim() : null)
+      const rawAssignedNode = b.assigned_node_id !== undefined ? b.assigned_node_id : b.assigned_pod_id;
+      let assignedPodId = rawAssignedNode !== undefined
+        ? (rawAssignedNode ? String(rawAssignedNode).trim() : null)
         : slot.assigned_pod_id;
       let assignedSpoolId = b.assigned_spool_id !== undefined
         ? (b.assigned_spool_id ? Number(b.assigned_spool_id) : null)
         : slot.assigned_spool_id;
 
-      // Validate pod & spool if provided
+      // Validate node & spool if provided
       if (assignedPodId) {
         const [[pod]] = await conn.query('SELECT pod_id, current_nfc_uid FROM pods WHERE pod_id = ?', [assignedPodId]);
-        if (!pod) throw httpError(404, `Pod ${assignedPodId} not found`);
+        if (!pod) throw httpError(404, `Node ${assignedPodId} not found`);
         await conn.query('UPDATE printer_slots SET assigned_pod_id = NULL WHERE assigned_pod_id = ? AND id <> ?', [assignedPodId, slot.id]);
         if (b.assigned_spool_id === undefined && pod.current_nfc_uid) {
           const [[sp]] = await conn.query(

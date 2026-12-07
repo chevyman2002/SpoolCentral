@@ -146,7 +146,14 @@ export async function migrateFleetAndDiscovery() {
     await pool.query('ALTER TABLE pods ADD UNIQUE KEY uq_pods_mac_address (mac_address)');
     console.log('[migrate] pods.mac_address unique index');
   }
-  await addColumn('pods', 'role', "VARCHAR(16) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'MASTER'");
+  await addColumn('pods', 'role', "VARCHAR(20) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'node'");
+  const roleCol = await columnInfo('pods', 'role');
+  if (roleCol && (!/^varchar\(20\)$/i.test(roleCol.column_type) || !/node/i.test(String(roleCol.column_default)))) {
+    await pool.query("ALTER TABLE pods MODIFY role VARCHAR(20) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'node'");
+    console.log("[migrate] pods.role -> VARCHAR(20) NOT NULL DEFAULT 'node'");
+  }
+  await pool.query("UPDATE pods SET role = 'hub' WHERE LOWER(role) = 'master'");
+  await pool.query("UPDATE pods SET role = 'node' WHERE LOWER(role) IN ('slave', 'cluster_node')");
   await addColumn('pods', 'master_pod_id', 'VARCHAR(32) COLLATE utf8mb4_general_ci NULL');
   await addColumn('pods', 'zone_name', 'VARCHAR(64) COLLATE utf8mb4_general_ci NULL');
   await addColumn('pods', 'rssi', 'SMALLINT NULL');
@@ -293,7 +300,7 @@ export async function migrateCostingAndLedger() {
     name VARCHAR(100) COLLATE utf8mb4_general_ci NOT NULL,
     url VARCHAR(512) COLLATE utf8mb4_general_ci NOT NULL,
     format VARCHAR(24) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'generic',
-    events VARCHAR(255) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'low_filament,desiccant_recharge,pod_offline',
+    events VARCHAR(255) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'low_filament,desiccant_recharge,node_offline',
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     last_triggered_at TIMESTAMP NULL,
     last_status_code INT NULL,

@@ -6,6 +6,8 @@ export const SECRET_ENV_KEYS = [
   'DB_PASSWORD',
   'SQUARE_ACCESS_TOKEN',
   'GITHUB_TOKEN',
+  'NODE_API_KEY',
+  'SPOOLCENTRAL_API_KEY',
   'POD_API_KEY',
   'SPOOLSYNC_API_KEY'
 ];
@@ -19,16 +21,16 @@ function runPowerShellDpapi(mode, inputStr) {
   const script = mode === 'protect'
     ? [
         'Add-Type -AssemblyName System.Security',
-        '$bytes = [System.Text.Encoding]::UTF8.GetBytes($env:SPOOLSYNC_SECRET_IN)',
-        '$ent = [System.Text.Encoding]::UTF8.GetBytes("SpoolSync-DPAPI-v1")',
+        '$bytes = [System.Text.Encoding]::UTF8.GetBytes($env:SPOOLCENTRAL_SECRET_IN)',
+        '$ent = [System.Text.Encoding]::UTF8.GetBytes("SpoolCentral-DPAPI-v1")',
         '$enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $ent, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)',
         '[Console]::Out.Write([Convert]::ToBase64String($enc))'
       ].join('; ')
     : [
         'Add-Type -AssemblyName System.Security',
-        '$bytes = [Convert]::FromBase64String($env:SPOOLSYNC_SECRET_IN)',
-        '$ent = [System.Text.Encoding]::UTF8.GetBytes("SpoolSync-DPAPI-v1")',
-        '$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $ent, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)',
+        '$bytes = [Convert]::FromBase64String($env:SPOOLCENTRAL_SECRET_IN)',
+        '$entNew = [System.Text.Encoding]::UTF8.GetBytes("SpoolCentral-DPAPI-v1")',
+        'try { $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $entNew, [System.Security.Cryptography.DataProtectionScope]::LocalMachine) } catch { $entOld = [System.Text.Encoding]::UTF8.GetBytes("SpoolSync-DPAPI-v1"); $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $entOld, [System.Security.Cryptography.DataProtectionScope]::LocalMachine) }',
         '[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))'
       ].join('; ');
 
@@ -36,7 +38,7 @@ function runPowerShellDpapi(mode, inputStr) {
   return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     timeout: 15000,
-    env: { ...process.env, SPOOLSYNC_SECRET_IN: inputStr }
+    env: { ...process.env, SPOOLCENTRAL_SECRET_IN: inputStr }
   });
 }
 

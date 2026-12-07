@@ -24,27 +24,27 @@ struct NfcState {
 };
 
 struct OledViewModel {
-  PodRole        role                  = PodRole::UNPROVISIONED;
-  const char*    bay_name              = "";
-  const char*    short_mac_id          = "0000";
-  uint8_t        sweep_channel         = 1;
-  bool           portal_active         = false;
-  bool           identify_active       = false;
-  bool           identify_invert_phase = false;
-  PodMotionState motion_state          = PodMotionState::WARMING_UP;
-  int32_t        idle_grams            = 0;
-  float          active_grams          = 0.0f;
-  EnvReading     env;
-  NfcState       nfc;
-  bool           wifi_connected        = false;
-  bool           swap_pending          = false;
-  bool           unknown_uid           = false;
-  bool           desiccant_alert       = false;
-  float          max_rh_threshold      = 20.0f;
-  const char*    toast_message         = nullptr;
+  NodeRole        role                  = NodeRole::UNPROVISIONED;
+  const char*     bay_name              = "";
+  const char*     short_mac_id          = "0000";
+  uint8_t         sweep_channel         = 1;
+  bool            portal_active         = false;
+  bool            identify_active       = false;
+  bool            identify_invert_phase = false;
+  NodeMotionState motion_state          = NodeMotionState::WARMING_UP;
+  int32_t         idle_grams            = 0;
+  float           active_grams          = 0.0f;
+  EnvReading      env;
+  NfcState        nfc;
+  bool            wifi_connected        = false;
+  bool            swap_pending          = false;
+  bool            unknown_uid           = false;
+  bool            desiccant_alert       = false;
+  float           max_rh_threshold      = 20.0f;
+  const char*     toast_message         = nullptr;
 };
 
-class PodPeripherals {
+class NodePeripherals {
  public:
   bool begin();
 
@@ -60,8 +60,8 @@ class PodPeripherals {
   const NfcState& nfc() const { return nfc_; }
 
   /**
-   * Dual-layer NTAG215 storefront redirect writer (per SpoolSync spec):
-   * Verifies the tag is blank or already matches SPOOLSYNC_STORE_DOMAIN_PREFIX,
+   * Dual-layer NTAG215 storefront redirect writer (per SpoolCentral spec):
+   * Verifies the tag is blank or already matches SPOOLCENTRAL_STORE_DOMAIN_PREFIX,
    * and writes the NDEF URI record only when settled >= 5s.
    */
   bool verifyAndWriteNdefUrl(const String& targetUrl);
@@ -90,13 +90,13 @@ class PodPeripherals {
   uint8_t  nfcMissStreak_  = 0; // Debounce brief RF misses before declaring tag removed
 
   // Last-rendered snapshot to avoid redundant I2C transfers / display flicker
-  int32_t        lastDispIntG_  = -99999;
-  int32_t        lastDispDeciG_ = -99999;
-  int32_t        lastDispTemp_  = -99999;
-  int32_t        lastDispRh_    = -99999;
-  PodMotionState lastDispState_ = PodMotionState::WARMING_UP;
-  String         lastDispUid_;
-  uint16_t       lastDispFlags_ = 0;
-  uint8_t        lastDispChan_  = 0;
-  bool           lastInverted_  = false;
+  int32_t         lastDispIntG_  = -99999;
+  int32_t         lastDispDeciG_ = -99999;
+  int32_t         lastDispTemp_  = -99999;
+  int32_t         lastDispRh_    = -99999;
+  NodeMotionState lastDispState_ = NodeMotionState::WARMING_UP;
+  String          lastDispUid_;
+  uint16_t        lastDispFlags_ = 0;
+  uint8_t         lastDispChan_  = 0;
+  bool            lastInverted_  = false;
 };

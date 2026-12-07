@@ -9,7 +9,7 @@
 #include "config.h"
 #include "nvs_calibration.h"
 #include "weight_stabilizer.h"
-#include "pod_peripherals.h"
+#include "node_peripherals.h"
 #include "telemetry_client.h"
 #include "espnow_mesh.h"
 #include "captive_portal.h"
@@ -19,15 +19,15 @@ namespace {
 HX711               scale;
 NvsCalibrationStore nvsStore;
 WeightStabilizer    stabilizer;
-PodPeripherals      peripherals;
+NodePeripherals     peripherals;
 TelemetryClient     telemetry;
 EspNowMesh          mesh;
 CaptivePortal       portal;
 
-PodProvisioningData prov;
-uint8_t             selfMac[6]     = {0};
-char                selfMacStr[18] = {0};
-char                shortMacId[5]  = {0};
+NodeProvisioningData prov;
+uint8_t              selfMac[6]     = {0};
+char                 selfMacStr[18] = {0};
+char                 shortMacId[5]  = {0};
 
 uint32_t lastHxPollMs       = 0;
 uint32_t lastOtaCheckMs     = 0;
@@ -54,7 +54,7 @@ constexpr uint32_t DESICCANT_SUSTAINED_MS = 30UL * 60UL * 1000UL;
 
 String   serialLine;
 
-// Dedup cache for MASTER_POD forwarding 250ms UNPROVISIONED beacons to POST /api/pods/discovered
+// Dedup cache for HUB_NODE forwarding 250ms UNPROVISIONED beacons to POST /api/nodes/discovered
 struct BeaconCacheEntry {
   uint8_t  mac[6]     = {0};
   uint32_t lastSentMs = 0;
@@ -120,7 +120,7 @@ void performTare(uint32_t nowMs) {
   }
 }
 
-void applyTelemetryResponse(const PodTelemetryResponse& resp, uint32_t nowMs, bool allowOta) {
+void applyTelemetryResponse(const NodeTelemetryResponse& resp, uint32_t nowMs, bool allowOta) {
   lastUnknownUid  = resp.unknown_uid;
   lastSwapPending = resp.swap_pending;
 
@@ -150,18 +150,18 @@ void applyTelemetryResponse(const PodTelemetryResponse& resp, uint32_t nowMs, bo
   if (resp.cfg_seq > activeCfgSeq) {
     activeCfgSeq = resp.cfg_seq;
     nvsStore.saveConfigSync(activeCfgSeq, activeTargetTagUrl);
-    if (allowOta && stabilizer.state() == PodMotionState::IDLE_SETTLED) {
-      telemetry.checkLocalOta(SPOOLSYNC_FW_VERSION);
+    if (allowOta && stabilizer.state() == NodeMotionState::IDLE_SETTLED) {
+      telemetry.checkLocalOta(SPOOLCENTRAL_FW_VERSION);
     }
   }
 }
 
 void dispatchLocalTelemetry(TelemetryTrigger trigger, uint32_t nowMs) {
   if (trigger == TelemetryTrigger::NONE) return;
-  if (prov.role == PodRole::UNPROVISIONED || portal.isActive()) return;
+  if (prov.role == NodeRole::UNPROVISIONED || portal.isActive()) return;
 
-  PodTelemetryPayload pkt;
-  pkt.pod_id           = prov.pod_id.c_str();
+  NodeTelemetryPayload pkt;
+  pkt.node_id          = prov.node_id.c_str();
   pkt.bay_name         = prov.bay_name.c_str();
   pkt.nfc_uid          = peripherals.nfc().present ? peripherals.nfc().uid_hex : "";
   pkt.tag_type         = peripherals.nfc().tag_type;
@@ -171,18 +171,18 @@ void dispatchLocalTelemetry(TelemetryTrigger trigger, uint32_t nowMs) {
   pkt.temp_c           = peripherals.env().temp_c;
   pkt.env_valid        = peripherals.env().valid;
   pkt.status           = stabilizer.telemetryStatusString(trigger);
-  pkt.firmware_version = SPOOLSYNC_FW_VERSION;
+  pkt.firmware_version = SPOOLCENTRAL_FW_VERSION;
   pkt.cfg_seq          = activeCfgSeq;
   pkt.node_mac         = String(selfMacStr);
 
-  if (prov.role == PodRole::CLUSTER_NODE) {
-    // Encrypt with shared AES-128-GCM cluster key and send unicast to Master pod (no Wi-Fi)
+  if (prov.role == NodeRole::CLUSTER_NODE) {
+    // Encrypt with shared AES-128-GCM cluster key and send unicast to Hub node (no Wi-Fi)
     mesh.sendEncryptedTelemetry(pkt);
     return;
   }
 
-  // MASTER_POD: POST directly over HTTP to Node.js backend
-  PodTelemetryResponse resp;
+  // HUB_NODE: POST directly over HTTP to Node.js backend
+  NodeTelemetryResponse resp;
   if (telemetry.sendTelemetry(pkt, resp)) {
     applyTelemetryResponse(resp, nowMs, true);
   }
@@ -195,59 +195,59 @@ void executeProvisionCommand(const BackendProvisionCmd& cmd) {
   EspNowMesh::formatMac(cmd.target_mac, macBuf);
 
   if (cmd.action == BackendProvisionCmd::Action::JOIN_CLUSTER) {
-    Serial.printf("[master] Sending JOIN_CLUSTER -> %s (ch=%u, pod_id=%s)\n",
-                  macBuf, chan, cmd.assigned_pod_id.c_str());
+    Serial.printf("[hub] Sending JOIN_CLUSTER -> %s (ch=%u, node_id=%s)\n",
+                  macBuf, chan, cmd.assigned_node_id.c_str());
     mesh.sendJoinCluster(cmd.target_mac, chan, prov.cluster_key,
-                         cmd.assigned_pod_id, cmd.assigned_bay_name);
-  } else if (cmd.action == BackendProvisionCmd::Action::PROMOTE_MASTER) {
-    Serial.printf("[master] Forwarding ECDH PROMOTE_MASTER -> %s (%u B)\n",
+                         cmd.assigned_node_id, cmd.assigned_bay_name);
+  } else if (cmd.action == BackendProvisionCmd::Action::PROMOTE_HUB) {
+    Serial.printf("[hub] Forwarding ECDH PROMOTE_HUB -> %s (%u B)\n",
                   macBuf, cmd.ciphertext_len);
-    mesh.sendPromoteMaster(cmd.target_mac, cmd.sender_ecdh_pub,
-                           cmd.nonce, cmd.tag, cmd.ciphertext, cmd.ciphertext_len);
+    mesh.sendPromoteHub(cmd.target_mac, cmd.sender_ecdh_pub,
+                        cmd.nonce, cmd.tag, cmd.ciphertext, cmd.ciphertext_len);
   }
 }
 
 void handleEspNowEvents(uint32_t nowMs) {
   EspNowEvent ev;
   while (mesh.pollEvent(ev)) {
-    if (prov.role == PodRole::UNPROVISIONED) {
+    if (prov.role == NodeRole::UNPROVISIONED) {
       if (ev.kind == EspNowEventKind::JOIN_CLUSTER) {
-        String newPodId   = ev.join.pod_id.length() > 0 ? ev.join.pod_id : prov.pod_id;
+        String newNodeId  = ev.join.node_id.length() > 0 ? ev.join.node_id : prov.node_id;
         String newBayName = ev.join.bay_name.length() > 0 ? ev.join.bay_name : prov.bay_name;
-        if (nvsStore.saveClusterConfig(ev.join.master_mac, ev.join.channel,
-                                       ev.join.cluster_key, newPodId, newBayName)) {
-          prov.role           = PodRole::CLUSTER_NODE;
-          prov.espnow_channel = ev.join.channel;
-          prov.pod_id         = newPodId;
-          prov.bay_name       = newBayName;
+        if (nvsStore.saveClusterConfig(ev.join.hub_mac, ev.join.channel,
+                                       ev.join.cluster_key, newNodeId, newBayName)) {
+          prov.role            = NodeRole::CLUSTER_NODE;
+          prov.espnow_channel  = ev.join.channel;
+          prov.node_id         = newNodeId;
+          prov.bay_name        = newBayName;
           prov.has_cluster_key = true;
-          memcpy(prov.master_mac, ev.join.master_mac, 6);
+          memcpy(prov.hub_mac, ev.join.hub_mac, 6);
           memcpy(prov.cluster_key, ev.join.cluster_key, 16);
 
-          mesh.beginClusterNode(prov.master_mac, prov.espnow_channel, prov.cluster_key);
+          mesh.beginClusterNode(prov.hub_mac, prov.espnow_channel, prov.cluster_key);
           Serial.printf("[pair] Joined cluster as CLUSTER_NODE (%s) on ch %u\n",
-                        prov.pod_id.c_str(), prov.espnow_channel);
+                        prov.node_id.c_str(), prov.espnow_channel);
           showToast("PAIRED!", nowMs);
-          dispatchLocalTelemetry(TelemetryTrigger::TAG_EVENT, nowMs);
+          dispatchLocalTelemetry(TelemetryTrigger::TAG_EVENT_DETECTED, nowMs);
         }
-      } else if (ev.kind == EspNowEventKind::PROMOTE_MASTER) {
-        String newPodId   = ev.promote.pod_id.length() > 0 ? ev.promote.pod_id : prov.pod_id;
+      } else if (ev.kind == EspNowEventKind::PROMOTE_HUB) {
+        String newNodeId  = ev.promote.node_id.length() > 0 ? ev.promote.node_id : prov.node_id;
         String newBayName = ev.promote.bay_name.length() > 0 ? ev.promote.bay_name : prov.bay_name;
         String newServer  = ev.promote.server_url.length() > 0 ? ev.promote.server_url : prov.server_url;
         uint8_t newClusterKey[16] = {0};
         esp_fill_random(newClusterKey, sizeof(newClusterKey));
-        if (nvsStore.saveMasterConfig(ev.promote.ssid, ev.promote.password,
-                                      newServer, newPodId, newBayName, newClusterKey)) {
-          Serial.printf("[pair] Promoted to MASTER_POD (SSID='%s', server='%s') -> rebooting\n",
+        if (nvsStore.saveHubConfig(ev.promote.ssid, ev.promote.password,
+                                   newServer, newNodeId, newBayName, newClusterKey)) {
+          Serial.printf("[pair] Promoted to HUB_NODE (SSID='%s', server='%s') -> rebooting\n",
                         ev.promote.ssid.c_str(), newServer.c_str());
-          showToast("MASTER!", nowMs, 2000UL);
+          showToast("HUB!", nowMs, 2000UL);
           rebootScheduledMs = nowMs + 700UL;
         }
       }
       continue;
     }
 
-    if (prov.role == PodRole::CLUSTER_NODE) {
+    if (prov.role == NodeRole::CLUSTER_NODE) {
       if (ev.kind == EspNowEventKind::TELEMETRY_ACK) {
         if (ev.identify_sec > 0) ev.ack.identify_sec = ev.identify_sec;
         applyTelemetryResponse(ev.ack, nowMs, false);
@@ -257,13 +257,13 @@ void handleEspNowEvents(uint32_t nowMs) {
       continue;
     }
 
-    if (prov.role == PodRole::MASTER_POD) {
+    if (prov.role == NodeRole::HUB_NODE) {
       if (ev.kind == EspNowEventKind::BEACON) {
         if (telemetry.isConnected() && shouldForwardBeacon(ev.beacon.mac, nowMs)) {
           BackendProvisionCmd immediateCmd;
           if (telemetry.forwardDiscoveredBeacon(ev.beacon.mac, ev.beacon.fw_version,
                                                 ev.beacon.ecdh_pub, ev.beacon.rssi,
-                                                prov.pod_id, telemetry.wifiChannel(),
+                                                prov.node_id, telemetry.wifiChannel(),
                                                 immediateCmd)) {
             if (immediateCmd.action != BackendProvisionCmd::Action::NONE) {
               executeProvisionCommand(immediateCmd);
@@ -274,9 +274,9 @@ void handleEspNowEvents(uint32_t nowMs) {
         if (telemetry.isConnected()) {
           char nodeMacBuf[18] = {0};
           EspNowMesh::formatMac(ev.telemetry.src_mac, nodeMacBuf);
-          ev.telemetry.payload.relayed_by_pod_id = prov.pod_id;
-          ev.telemetry.payload.node_mac          = String(nodeMacBuf);
-          PodTelemetryResponse relayResp;
+          ev.telemetry.payload.relayed_by_node_id = prov.node_id;
+          ev.telemetry.payload.node_mac           = String(nodeMacBuf);
+          NodeTelemetryResponse relayResp;
           if (telemetry.sendTelemetry(ev.telemetry.payload, relayResp)) {
             mesh.sendTelemetryAck(ev.telemetry.src_mac, relayResp, relayResp.identify_sec);
           }
@@ -306,7 +306,7 @@ void pollSerialConsole(uint32_t nowMs) {
         Serial.printf("[cal] Scale factor saved: %.3f counts/g (ref %.1fg)\n", newScale, knownG);
         showToast("CAL OK", nowMs);
       } else {
-        Serial.println(F("[cal] Failed: place known weight > 1g and ensure pod is tared"));
+        Serial.println(F("[cal] Failed: place known weight > 1g and ensure node is tared"));
       }
     } else if (serialLine.startsWith("drift ")) {
       float coeff = serialLine.substring(6).toFloat();
@@ -323,10 +323,10 @@ void pollSerialConsole(uint32_t nowMs) {
       rebootScheduledMs = nowMs + 300UL;
     } else if (serialLine.equalsIgnoreCase("status")) {
       const auto& cal = stabilizer.calibration();
-      Serial.printf("[status] role=%s mac=%s pod=%s ch=%u state=%d filt=%.2fg disp=%ldg T=%.2fC RH=%.1f%% drift=%.4f\n",
-                    podRoleToString(prov.role),
+      Serial.printf("[status] role=%s mac=%s node=%s ch=%u state=%d filt=%.2fg disp=%ldg T=%.2fC RH=%.1f%% drift=%.4f\n",
+                    nodeRoleToString(prov.role),
                     selfMacStr,
-                    prov.pod_id.c_str(),
+                    prov.node_id.c_str(),
                     mesh.currentChannel(),
                     static_cast<int>(stabilizer.state()),
                     stabilizer.filteredGrams(),
@@ -341,7 +341,7 @@ void pollSerialConsole(uint32_t nowMs) {
 
 // Physical button (GPIO 10, active-LOW):
 // - Hold 1.5s..4.9s (released before 5s): Tare load cell & capture thermal baseline
-// - Hold >= 5.0s: Launch SpoolSync-Setup AP captive portal for Master commissioning
+// - Hold >= 5.0s: Launch SpoolCentral-Setup AP captive portal for Hub commissioning
 void pollPhysicalButton(uint32_t nowMs) {
   if (digitalRead(PIN_TARE_BTN) == LOW) {
     if (btnPressedMs == 0) {
@@ -373,36 +373,36 @@ void setup() {
   EspNowMesh::formatMac(selfMac, selfMacStr);
   EspNowMesh::formatShortMac(selfMac, shortMacId);
 
-  nvsStore.begin("spoolsync");
-  PodCalibrationData cal = nvsStore.load();
-  prov                   = nvsStore.loadProvisioning();
-  activeCfgSeq           = cal.cfg_seq;
-  activeTargetTagUrl     = nvsStore.loadTargetTagUrl();
+  nvsStore.begin("spoolcentral");
+  NodeCalibrationData cal = nvsStore.load();
+  prov                    = nvsStore.loadProvisioning();
+  activeCfgSeq            = cal.cfg_seq;
+  activeTargetTagUrl      = nvsStore.loadTargetTagUrl();
 
-  if (prov.pod_id.length() == 0)   prov.pod_id   = String("pod-") + shortMacId;
-  if (prov.bay_name.length() == 0) prov.bay_name = String("Pod ") + shortMacId;
+  if (prov.node_id.length() == 0)  prov.node_id  = String("node-") + shortMacId;
+  if (prov.bay_name.length() == 0) prov.bay_name = String("Node ") + shortMacId;
 
   stabilizer.begin(cal);
   peripherals.begin();
   scale.begin(PIN_HX711_DOUT, PIN_HX711_SCK);
 
-  if (prov.role == PodRole::MASTER_POD) {
+  if (prov.role == NodeRole::HUB_NODE) {
     if (!prov.has_cluster_key) {
       esp_fill_random(prov.cluster_key, sizeof(prov.cluster_key));
       prov.has_cluster_key = true;
       nvsStore.saveClusterKey(prov.cluster_key);
     }
     telemetry.begin(prov.wifi_ssid, prov.wifi_pass, prov.server_url);
-  } else if (prov.role == PodRole::CLUSTER_NODE) {
-    mesh.beginClusterNode(prov.master_mac, prov.espnow_channel, prov.cluster_key);
+  } else if (prov.role == NodeRole::CLUSTER_NODE) {
+    mesh.beginClusterNode(prov.hub_mac, prov.espnow_channel, prov.cluster_key);
   } else {
     unprovStartMs = millis();
     mesh.beginUnprovisioned();
   }
 
-  Serial.printf("[boot] SpoolSync Pod role=%s id=%s mac=%s fw=%s tare_raw=%ld drift=%.4f\n",
-                podRoleToString(prov.role), prov.pod_id.c_str(), selfMacStr,
-                SPOOLSYNC_FW_VERSION, static_cast<long>(cal.tare_raw_adc), cal.grams_per_deg_c);
+  Serial.printf("[boot] SpoolCentral Node role=%s id=%s mac=%s fw=%s tare_raw=%ld drift=%.4f\n",
+                nodeRoleToString(prov.role), prov.node_id.c_str(), selfMacStr,
+                SPOOLCENTRAL_FW_VERSION, static_cast<long>(cal.tare_raw_adc), cal.grams_per_deg_c);
 }
 
 void loop() {
@@ -419,31 +419,31 @@ void loop() {
   // 2. Captive portal SoftAP mode (when commissioned via 5s hold or 45s UNPROVISIONED timeout)
   if (portal.isActive()) {
     portal.loop(nowMs);
-  } else if (prov.role == PodRole::UNPROVISIONED) {
-    // Drain any JOIN_CLUSTER / PROMOTE_MASTER replies on the current channel BEFORE hopping
+  } else if (prov.role == NodeRole::UNPROVISIONED) {
+    // Drain any JOIN_CLUSTER / PROMOTE_HUB replies on the current channel BEFORE hopping
     handleEspNowEvents(nowMs);
-    if (prov.role == PodRole::UNPROVISIONED) {
+    if (prov.role == NodeRole::UNPROVISIONED) {
       // Sweep Wi-Fi channels 1..11 every 250ms broadcasting discovery beacon + Curve25519 pubkey
-      mesh.tickBeaconSweep(nowMs, SPOOLSYNC_FW_VERSION);
+      mesh.tickBeaconSweep(nowMs, SPOOLCENTRAL_FW_VERSION);
       if ((nowMs - unprovStartMs) >= UNPROVISIONED_PORTAL_TIMEOUT) {
-        Serial.println(F("[pair] 45s timeout with no Master pod found -> launching SpoolSync-Setup AP"));
+        Serial.println(F("[pair] 45s timeout with no Hub node found -> launching SpoolCentral-Setup AP"));
         launchCaptivePortal(nowMs);
       }
     }
-  } else if (prov.role == PodRole::MASTER_POD) {
+  } else if (prov.role == NodeRole::HUB_NODE) {
     telemetry.maintainWifi(nowMs);
     if (telemetry.isConnected()) {
       const uint8_t curChan = telemetry.wifiChannel();
       if (!mesh.isActive() || mesh.currentChannel() != curChan) {
-        mesh.beginMasterRelay(prov.cluster_key);
+        mesh.beginHubRelay(prov.cluster_key);
       }
       handleEspNowEvents(nowMs);
 
-      // Poll backend for IDENTIFY and queued JOIN_CLUSTER / PROMOTE_MASTER commands
-      if ((nowMs - lastCmdPollMs) >= MASTER_CMD_POLL_INTERVAL_MS) {
+      // Poll backend for IDENTIFY and queued JOIN_CLUSTER / PROMOTE_HUB commands
+      if ((nowMs - lastCmdPollMs) >= HUB_CMD_POLL_INTERVAL_MS) {
         lastCmdPollMs = nowMs;
-        MasterCommandBatch batch;
-        if (telemetry.pollMasterCommands(prov.pod_id, curChan, batch)) {
+        HubCommandBatch batch;
+        if (telemetry.pollHubCommands(prov.node_id, curChan, batch)) {
           if (batch.identify_self_sec > 0) {
             triggerIdentify(batch.identify_self_sec, nowMs);
           }
@@ -456,7 +456,7 @@ void loop() {
         }
       }
     }
-  } else if (prov.role == PodRole::CLUSTER_NODE) {
+  } else if (prov.role == NodeRole::CLUSTER_NODE) {
     // Pure ESP-NOW mode (never connects to Wi-Fi); drain ACKs & IDENTIFY downlinks
     handleEspNowEvents(nowMs);
   }
@@ -496,7 +496,7 @@ void loop() {
   }
 
   // 7. Safe dual-layer NTAG215 storefront NDEF rewrite ONLY when settled >= 5s
-  if (prov.role != PodRole::UNPROVISIONED &&
+  if (prov.role != NodeRole::UNPROVISIONED &&
       !portal.isActive() &&
       peripherals.nfc().present &&
       !peripherals.nfc().ndef_synced &&
@@ -505,13 +505,13 @@ void loop() {
     peripherals.verifyAndWriteNdefUrl(activeTargetTagUrl);
   }
 
-  // 8. Periodic local LAN OTA check while idle (MASTER_POD on Wi-Fi)
-  if (prov.role == PodRole::MASTER_POD &&
+  // 8. Periodic local LAN OTA check while idle (HUB_NODE on Wi-Fi)
+  if (prov.role == NodeRole::HUB_NODE &&
       !portal.isActive() &&
-      stabilizer.state() == PodMotionState::IDLE_SETTLED &&
+      stabilizer.state() == NodeMotionState::IDLE_SETTLED &&
       (nowMs - lastOtaCheckMs) >= OTA_CHECK_INTERVAL_MS) {
     lastOtaCheckMs = nowMs;
-    telemetry.checkLocalOta(SPOOLSYNC_FW_VERSION);
+    telemetry.checkLocalOta(SPOOLCENTRAL_FW_VERSION);
   }
 
   // 9. Flicker-free OLED display refresh (with 10s IDENTIFY invert flash, Setup AP, and Ready-to-Pair views)
@@ -538,7 +538,7 @@ void loop() {
   vm.active_grams          = stabilizer.filteredGrams();
   vm.env                   = peripherals.env();
   vm.nfc                   = peripherals.nfc();
-  vm.wifi_connected        = (prov.role == PodRole::MASTER_POD) ? telemetry.isConnected() : mesh.isActive();
+  vm.wifi_connected        = (prov.role == NodeRole::HUB_NODE) ? telemetry.isConnected() : mesh.isActive();
   vm.swap_pending          = lastSwapPending;
   vm.unknown_uid           = lastUnknownUid;
   vm.desiccant_alert       = serverDesiccantAlert || localDesiccantAlert;

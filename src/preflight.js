@@ -1,7 +1,7 @@
 import express from 'express';
 import zlib from 'node:zlib';
 import { pool } from './db.js';
-import { POD_SPOOL_JOIN_SQL, decoratePod } from './pods.js';
+import { NODE_SPOOL_JOIN_SQL, decorateNode } from './nodes.js';
 import { detectLotBatchMismatches } from './analytics.js';
 
 export const router = express.Router();
@@ -211,7 +211,7 @@ function materialsMatch(requiredMat, podMat) {
 }
 
 /**
- * Evaluates extracted toolhead filament requirements against active SpoolSync pods.
+ * Evaluates extracted toolhead filament requirements against active SpoolCentral nodes.
  */
 export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
   const nowMs = Date.now();
@@ -271,9 +271,10 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
         required_material: req.material,
         color_hex: req.color_hex,
         status: 'FAIL',
+        node: null,
         pod: null,
-        reasons: [`No active pod loaded with ${req.material}`],
-        summary: `Tool ${req.tool}: ${Math.round(req.required_grams)}g ${req.material} needed -> No matching active pod loaded [FAIL]`
+        reasons: [`No active node loaded with ${req.material}`],
+        summary: `Tool ${req.tool}: ${Math.round(req.required_grams)}g ${req.material} needed -> No matching active node loaded [FAIL]`
       });
       continue;
     }
@@ -292,20 +293,20 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
 
     if (!matCheck.matched) {
       status = 'FAIL';
-      reasons.push(`Material mismatch: pod has ${chosenPod.material}, job requires ${req.material}`);
+      reasons.push(`Material mismatch: node has ${chosenPod.material}, job requires ${req.material}`);
     }
     if (chosenPod.status === 'swap_pending') {
       status = 'FAIL';
-      reasons.push('Pod has an unconfirmed spool swap pending');
+      reasons.push('Node has an unconfirmed spool swap pending');
     } else if (availBefore == null) {
       status = 'FAIL';
-      reasons.push('Pod has no settled weight reading');
+      reasons.push('Node has no settled weight reading');
     } else if (availBefore < req.required_grams) {
       status = 'FAIL';
       const deficit = +(req.required_grams - availBefore).toFixed(1);
       reasons.push(`Insufficient filament: ${availBefore.toFixed(1)}g net available (${deficit}g short)`);
     } else {
-      // Reserve demand from this pod for subsequent toolheads in the same check
+      // Reserve demand from this node for subsequent toolheads in the same check
       const after = +(availBefore - req.required_grams).toFixed(2);
       remainingByPod.set(chosenPod.pod_id, after);
       claimedPodIds.add(chosenPod.pod_id);
@@ -326,7 +327,7 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
 
     if (!isOnline && status === 'PASS') {
       status = 'WARN';
-      reasons.push('Pod telemetry is stale (>2m since last reading)');
+      reasons.push('Node telemetry is stale (>2m since last reading)');
     }
 
     const podLabel = chosenPod.bay_name || chosenPod.pod_id;
@@ -334,6 +335,23 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
     const netStr = availBefore != null ? `${Math.round(availBefore)}g net` : 'unknown weight';
     const tag = status === 'PASS' ? 'OK' : status;
     const detailSuffix = reasons.length ? ` (${reasons[0]})` : '';
+    const nodeSummary = {
+      node_id: chosenPod.pod_id,
+      pod_id: chosenPod.pod_id,
+      bay_name: chosenPod.bay_name,
+      spool_id: chosenPod.spool_id,
+      qr_code_id: chosenPod.qr_code_id,
+      brand: chosenPod.brand,
+      material: chosenPod.material,
+      color_name: chosenPod.color_name,
+      color_hex: chosenPod.color_hex,
+      lot_batch_number: chosenPod.lot_batch_number || null,
+      net_filament_grams: availBefore,
+      humidity_pct: rh,
+      effective_max_rh_threshold: maxRh,
+      env_status: chosenPod.env_status,
+      desiccant_alert: isDesiccantAlert
+    };
 
     results.push({
       tool: req.tool,
@@ -344,22 +362,8 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
       match_mode: matchReason,
       available_net_grams: availBefore,
       projected_remaining_grams: availBefore != null ? +(Math.max(0, availBefore - req.required_grams)).toFixed(2) : null,
-      pod: {
-        pod_id: chosenPod.pod_id,
-        bay_name: chosenPod.bay_name,
-        spool_id: chosenPod.spool_id,
-        qr_code_id: chosenPod.qr_code_id,
-        brand: chosenPod.brand,
-        material: chosenPod.material,
-        color_name: chosenPod.color_name,
-        color_hex: chosenPod.color_hex,
-        lot_batch_number: chosenPod.lot_batch_number || null,
-        net_filament_grams: availBefore,
-        humidity_pct: rh,
-        effective_max_rh_threshold: maxRh,
-        env_status: chosenPod.env_status,
-        desiccant_alert: isDesiccantAlert
-      },
+      node: nodeSummary,
+      pod: nodeSummary,
       reasons,
       summary: `Tool ${req.tool}: ${Math.round(req.required_grams)}g ${req.material} needed -> ${podLabel} has ${netStr}, ${rhStr}${detailSuffix} [${tag}]`
     });
@@ -403,7 +407,7 @@ export function evaluatePreflight(parsed, pods, toolPodMap = {}) {
         : overall === 'WARN'
           ? (lotMismatches.length
             ? `Lot/batch mismatch detected across matching filaments (${lotMismatches[0].message})`
-            : 'Print has enough filament, but one or more pods have humidity or low-margin warnings.')
+            : 'Print has enough filament, but one or more nodes have humidity or low-margin warnings.')
           : 'Cannot print as currently loaded: one or more toolheads are missing filament or below required weight.'
   };
 }
@@ -423,12 +427,13 @@ router.post('/api/preflight-check', rawUpload, wrap(async (req, res) => {
 
   if (Buffer.isBuffer(req.body) && req.body.length > 0) {
     fileInput = req.body;
-    if (req.headers['x-tool-pod-map']) {
-      try { toolPodMap = JSON.parse(String(req.headers['x-tool-pod-map'])); } catch { /* ignore */ }
+    const mapHdr = req.headers['x-tool-node-map'] || req.headers['x-tool-pod-map'];
+    if (mapHdr) {
+      try { toolPodMap = JSON.parse(String(mapHdr)); } catch { /* ignore */ }
     }
   } else if (req.body && typeof req.body === 'object') {
     filename = filename || String(req.body.filename || '').trim();
-    toolPodMap = req.body.tool_pod_map || {};
+    toolPodMap = req.body.tool_node_map || req.body.tool_pod_map || {};
     if (typeof req.body.content_base64 === 'string' && req.body.content_base64.length) {
       fileInput = Buffer.from(req.body.content_base64, 'base64');
     } else if (typeof req.body.content === 'string' && req.body.content.length) {
@@ -441,8 +446,8 @@ router.post('/api/preflight-check', rawUpload, wrap(async (req, res) => {
   }
 
   const parsed = parseSlicerMetadata(fileInput, filename);
-  const [podRows] = await pool.query(`${POD_SPOOL_JOIN_SQL} ORDER BY p.pod_id`);
-  const pods = podRows.map(decoratePod);
+  const [podRows] = await pool.query(`${NODE_SPOOL_JOIN_SQL} ORDER BY p.pod_id`);
+  const pods = podRows.map(decorateNode);
   const report = evaluatePreflight(parsed, pods, toolPodMap);
 
   res.json(report);

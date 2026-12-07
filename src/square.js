@@ -49,7 +49,7 @@ export async function syncSettledWeight(spool, consumedG, eventId = randomUUID()
     const threshold = Number(map.weight_threshold_g);
     if (consumedG >= threshold) {
       const unitsProduced = Math.max(1, Math.floor(consumedG / threshold) * (Number(map.quantity_produced) || 1));
-      const idempotencyKey = `spoolsync-event-${eventId}-map-${map.id}`;
+      const idempotencyKey = `spoolcentral-event-${eventId}-map-${map.id}`;
 
       try {
         await client.inventory.batchCreateChanges({

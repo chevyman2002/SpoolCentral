@@ -8,7 +8,7 @@ import {
   inferColorNameFromHex,
   normalizeColorHex,
   parseAutoProvisionMetadata
-} from '../src/pods.js';
+} from '../src/nodes.js';
 import { pool } from '../src/db.js';
 
 async function withApiServer(run) {
@@ -39,7 +39,7 @@ test('HKDF-SHA256 Bambu Lab MIFARE Classic 1K key derivation matches RFC 5869 ex
   // Reference derivation using Node's native OpenSSL HKDF-SHA256
   const nativeOkm = Buffer.from(crypto.hkdfSync('sha256', uid, salt, info, 96));
 
-  // Manual RFC 5869 Extract + Expand mirroring firmware/spoolsync_pod/src/bambu_rfid.cpp
+  // Manual RFC 5869 Extract + Expand mirroring firmware/spoolcentral_node/src/bambu_rfid.cpp
   const prk = crypto.createHmac('sha256', salt).update(uid).digest();
   let tPrev = Buffer.alloc(0);
   const chunks = [];
