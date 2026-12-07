@@ -83,10 +83,12 @@ test('validatePingTarget accepts valid IPs/hostnames and rejects injection or me
   assert.equal(validatePingTarget('').ok, false);
 });
 
-test('hasNonOtaDirtyFiles ignores runtime ota/ files but flags code changes', () => {
+test('hasNonOtaDirtyFiles ignores runtime ota/ files (raw and trimmed) but flags code changes', () => {
   assert.equal(hasNonOtaDirtyFiles(' M ota/firmware.bin\n M ota/manifest.json\n'), false);
+  assert.equal(hasNonOtaDirtyFiles('M ota/firmware.bin\n M ota/manifest.json'), false);
   assert.equal(hasNonOtaDirtyFiles(''), false);
   assert.equal(hasNonOtaDirtyFiles(' M ota/firmware.bin\n M src/server.js\n'), true);
+  assert.equal(hasNonOtaDirtyFiles('M src/server.js'), true);
 });
 
 test('securityHeadersMiddleware, optionalApiKeyMiddleware, and createRateLimiter work over HTTP', async () => {

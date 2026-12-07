@@ -51,7 +51,10 @@ export function hasNonOtaDirtyFiles(porcelainOut) {
     .split(/\r?\n/)
     .filter(line => line.trim().length > 0)
     .some(line => {
-      const filePart = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
+      // Handle both raw " M ota/..." and trimmed "M ota/..." porcelain lines
+      const m = line.match(/^\s*[A-Z?!]{1,2}\s+(.*)$/i);
+      const rawPath = m ? m[1] : line.slice(3);
+      const filePart = rawPath.trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
       return !RUNTIME_OTA_FILES.has(filePart);
     });
 }
@@ -732,8 +735,20 @@ router.get('/api/updater/status', wrap(async (req, res) => {
 }));
 
 router.post('/api/updater/check', wrap(async (req, res) => {
-  const [status, recent_update] = await Promise.all([checkForUpdates(), getRecentUpdateNotice()]);
-  res.json({ ...status, recent_update });
+  const status = await checkForUpdates();
+  const autoTriggered = { web: false, firmware: false };
+  if ((status.settings.auto_update_nodes || status.settings.auto_update_pods) && status.firmware.release_update_available) {
+    autoTriggered.firmware = true;
+    syncFirmwareFromRelease({ rollout: true, automatic: true })
+      .catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+  }
+  if (status.settings.auto_update_web && status.web.can_auto_apply) {
+    autoTriggered.web = true;
+    applyWebUpdate({ automatic: true })
+      .catch(e => console.error('[updater] Auto web update failed:', e.message));
+  }
+  const recent_update = await getRecentUpdateNotice();
+  res.json({ ...status, recent_update, auto_triggered: autoTriggered });
 }));
 
 router.post('/api/updater/dismiss-notice', wrap(async (req, res) => {
