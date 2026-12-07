@@ -578,6 +578,31 @@ export async function migrateUpdaterSettings() {
   await addColumn('pod_config', 'last_applied_update_json', 'TEXT NULL');
 }
 
+/**
+ * Additive migration for filament moisture exposure tracking, spool drying logs,
+ * and Home Assistant MQTT integration settings.
+ */
+export async function migrateDryingAndIntegrations() {
+  await addColumn('spools', 'last_dried_at', 'DATETIME NULL');
+  await addColumn('spools', 'drying_count', 'INT NOT NULL DEFAULT 0');
+  await addColumn('spools', 'moisture_exposure_hours', 'DECIMAL(8,2) NOT NULL DEFAULT 0.00');
+
+  await pool.query(`CREATE TABLE IF NOT EXISTS spool_drying_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    spool_id INT NOT NULL,
+    dried_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    temp_c DECIMAL(5,1) NULL,
+    duration_hours DECIMAL(5,2) NULL,
+    weight_before_g DECIMAL(7,2) NULL,
+    weight_after_g DECIMAL(7,2) NULL,
+    notes VARCHAR(255) NULL,
+    INDEX idx_sdl_spool (spool_id, dried_at),
+    CONSTRAINT fk_sdl_spool FOREIGN KEY (spool_id) REFERENCES spools(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
+
+  await addColumn('pod_config', 'mqtt_config_json', 'LONGTEXT NULL');
+}
+
 export async function migrate() {
   await pool.query(`CREATE TABLE IF NOT EXISTS filament_types (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -638,6 +663,7 @@ export async function migrate() {
   await migrateProductionFeatures();
   await migrateRfidAndManualTracking();
   await migrateUpdaterSettings();
+  await migrateDryingAndIntegrations();
   // Older builds named spools opened from stock like FIL-1001.1; give them standard SPOOL-#### codes.
   const [old] = await pool.query("SELECT id FROM spools WHERE qr_code_id REGEXP '^FIL-[0-9]+[.][0-9]+$' ORDER BY id");
   for (const { id } of old) {

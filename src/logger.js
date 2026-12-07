@@ -19,7 +19,9 @@ const QUIET_POLL_PATHS = new Set([
   '/api/tare-profiles',
   '/api/logs',
   '/api/logs/files',
-  '/api/updater/status'
+  '/api/updater/status',
+  '/api/mqtt/status',
+  '/api/catalog/status'
 ]);
 
 function localDateKey(d = new Date()) {

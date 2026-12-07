@@ -2527,7 +2527,10 @@ async function addForm(opt = {}) {
   window.printerNames = Object.fromEntries(printers.map(p => [p.id, p.name]));
   const last = JSON.parse(localStorage.getItem('sc_last') || '{}');
   openDlg(opt.code ? `New label ${opt.code}` : 'Add filament');
-  $('#m').innerHTML = `<label>Copy from existing filament</label><select id="cp"><option value="">New filament</option>${types.map(t =>
+  $('#m').innerHTML = `<label>🔍 Quick-Fill from Filament Catalog (SpoolmanDB)</label>
+    <input id="catSearch" placeholder="Type brand, material, or color (e.g. Prusament Orange, Inland PLA)...">
+    <div id="catResults" style="max-height:150px;overflow:auto;margin:-4px 0 8px"></div>
+    <label>Copy from existing filament</label><select id="cp"><option value="">New filament</option>${types.map(t =>
       `<option value="${t.id}">${esc(t.brand)} ${esc(t.material)} ${esc(t.color_name)} (${t.quantity} in stock)</option>`).join('')}</select>
     <label>Manufacturer</label><select id="br">${optList(BRANDS, last.brand || 'Overture')}</select><input id="br2" class="hide" placeholder="Manufacturer name">
     <label>Material</label><select id="ma">${optList(MATERIALS, 'PLA')}</select><input id="ma2" class="hide" placeholder="Material">
@@ -2556,6 +2559,38 @@ async function addForm(opt = {}) {
     <p class="mute" id="ln"></p><p class="mute" id="hint"></p><p class="err" id="fe"></p><button class="p" id="addSave">Save</button>`;
   bindOther('#br', '#br2'); bindOther('#ma', '#ma2');
   let hexSet = false; $('#hx').oninput = () => hexSet = true;
+  let catTimer = null;
+  $('#catSearch').oninput = () => {
+    clearTimeout(catTimer);
+    const q = $('#catSearch').value.trim();
+    if (q.length < 2) { $('#catResults').innerHTML = ''; return; }
+    catTimer = setTimeout(async () => {
+      try {
+        const res = await api(`/api/catalog/search?q=${encodeURIComponent(q)}&limit=8`);
+        const list = res.items || [];
+        if (!list.length) { $('#catResults').innerHTML = '<div class="mute" style="font-size:.78rem;padding:4px">No catalog matches found.</div>'; return; }
+        $('#catResults').innerHTML = list.map((it, idx) =>
+          `<button type="button" class="s btn-sm" data-cat-pick="${idx}" style="width:100%;text-align:left;margin-bottom:4px;display:flex;align-items:center;gap:8px;justify-content:space-between">
+            <span>${sw(it.color_hex, it.color_name)} <b>${esc(it.brand)}</b> ${esc(it.color_name)} ${esc(it.material)}</span>
+            <span class="mute" style="font-size:.75rem">${it.weight_g || 1000}g · Tare ${it.spool_weight_g || 200}g</span>
+          </button>`
+        ).join('');
+        document.querySelectorAll('[data-cat-pick]').forEach(btn => btn.onclick = () => {
+          const it = list[Number(btn.dataset.catPick)];
+          if (!it) return;
+          setPick('#br', '#br2', BRANDS, it.brand);
+          setPick('#ma', '#ma2', MATERIALS, it.material);
+          $('#co').value = it.color_name || '';
+          if (it.color_hex) { $('#hx').value = it.color_hex; hexSet = true; }
+          if (it.weight_g) $('#wt').value = it.weight_g;
+          if (it.spool_weight_g) { $('#tareProf').value = ''; $('#tare').value = Number(it.spool_weight_g).toFixed(1); }
+          $('#catSearch').value = `${it.brand} ${it.color_name} ${it.material}`;
+          $('#catResults').innerHTML = '';
+          hint();
+        });
+      } catch { /* ignore */ }
+    }, 180);
+  };
   $('#tareProf').onchange = () => {
     const opt = $('#tareProf').selectedOptions[0];
     if (opt?.dataset?.w) $('#tare').value = Number(opt.dataset.w).toFixed(1);
@@ -2726,8 +2761,14 @@ async function viewSpools() {
       const barCls = pct <= 7.5 ? 'crit' : pct <= 15 ? 'low' : '';
       const isShelved = s.status === 'shelved';
       const isEmpty = ['depleted', 'empty'].includes(s.status);
+      const mh = s.moisture_health || null;
+      const dryBadge = mh?.status === 'DRY_RECOMMENDED'
+        ? `<span class="pill st-attention" style="font-size:.68rem;margin-left:4px" title="${Number(s.moisture_exposure_hours || 0).toFixed(1)}h humid exposure — dry at ${mh.recommended_dry_temp_c}°C for ${mh.recommended_dry_hours}h">💧 Dry Recommended</span>`
+        : mh?.status === 'EXPOSED'
+          ? `<span class="pill st-idle" style="font-size:.68rem;margin-left:4px;border-color:var(--warn)" title="${Number(s.moisture_exposure_hours || 0).toFixed(1)}h humid exposure">💧 ${Number(s.moisture_exposure_hours || 0).toFixed(1)}h humid</span>`
+          : (s.last_dried_at ? `<span class="mute" style="font-size:.72rem;margin-left:4px">🔥 Dried ${ago(s.last_dried_at)}</span>` : '');
       return `<tr class="${barCls}"><td><input type="checkbox" data-code="${esc(s.qr_code_id)}" data-name="${esc(`${s.brand} ${s.material} ${s.color_name}`)}" data-copies="1" aria-label="Select"></td>
-        <td>${sw(s.color_hex, s.color_name)}</td><td>${esc(s.color_name)} ${esc(s.material)}<div class="mute">${esc(s.brand)}${s.supplier ? ` · ${esc(s.supplier)}` : ''}${s.lot_batch_number ? ` · Lot <code>${esc(s.lot_batch_number)}</code>` : ''}${Number(s.cost_per_gram || 0) > 0 ? ` · $${Number(s.cost_per_gram).toFixed(4)}/g` : ''}</div></td>
+        <td>${sw(s.color_hex, s.color_name)}</td><td>${esc(s.color_name)} ${esc(s.material)}${dryBadge}<div class="mute">${esc(s.brand)}${s.supplier ? ` · ${esc(s.supplier)}` : ''}${s.lot_batch_number ? ` · Lot <code>${esc(s.lot_batch_number)}</code>` : ''}${Number(s.cost_per_gram || 0) > 0 ? ` · $${Number(s.cost_per_gram).toFixed(4)}/g` : ''}</div></td>
         <td>${esc(s.qr_code_id)}${s.nfc_uid ? `<div class="mute">NFC: <code>${esc(s.nfc_uid)}</code></div>` : isShelved ? '<div class="mute">No tag clip</div>' : ''}</td>
         <td style="min-width:170px">
           <div class="row"><b>${Number(s.remaining_weight_g).toFixed(1)} g${s.remaining_meters != null ? ` <span class="mute" style="font-weight:400;font-size:.76rem">(~${Math.round(Number(s.remaining_meters))} m)</span>` : ''}</b><b class="pc">${Math.round(pct)}%</b></div>
@@ -2742,6 +2783,7 @@ async function viewSpools() {
         <td>${loc(s)}</td>
         <td style="white-space:nowrap">${isShelved ? `
           <button class="p btn-sm" data-assign-node="${s.id}">Assign to Node / Tag</button>
+          <button class="s btn-sm" data-dry-spool="${s.id}">🔥 Dry</button>
           <button class="s btn-sm" data-set-loc="${s.id}">📍 Location</button>
           <button class="s btn-sm" data-spool-details="${s.id}">📊 Usage</button>
           <button class="s btn-sm" data-log-use="${s.id}">Log Manual Usage</button>
@@ -2749,7 +2791,7 @@ async function viewSpools() {
           <button class="d btn-sm" data-mark-empty="${s.id}">Mark Empty</button>
           <button class="s btn-sm" data-es="${s.id}">Edit</button>
         ` : `
-          ${isEmpty ? '<span class="mute">Empty</span> ' : `<button class="s" data-ld="${s.id}">${s.loaded_printer ? 'Move / load' : 'Load'}</button> `}<button class="s" data-set-loc="${s.id}">📍 Loc</button> <button class="s" data-spool-details="${s.id}">📊 Usage</button> <button class="s" data-thermal-lbl="${s.id}">🏷️ Print Spool Label</button>
+          ${isEmpty ? '<span class="mute">Empty</span> ' : `<button class="s" data-ld="${s.id}">${s.loaded_printer ? 'Move / load' : 'Load'}</button> `}<button class="s" data-dry-spool="${s.id}">🔥 Dry</button> <button class="s" data-set-loc="${s.id}">📍 Loc</button> <button class="s" data-spool-details="${s.id}">📊 Usage</button> <button class="s" data-thermal-lbl="${s.id}">🏷️ Print Spool Label</button>
           <button class="s" data-es="${s.id}">Edit</button> <button class="s" data-w="${s.id}" data-remaining="${s.remaining_weight_g}" data-initial="${s.initial_weight_g}">Set weight</button> <button class="d" data-a="${s.id}">Archive</button>
         `}</td></tr>`;
     }).join('')}</table>` : `<p class="mute">${spoolFilter === 'shelved' ? 'No shelved partial spools match this filter.' : 'No spools match this filter.'}</p>`) + '</div>';
@@ -2798,6 +2840,7 @@ async function viewSpools() {
       viewSpools();
     } catch (e) { alert(e.message); viewSpools(); }
   });
+  document.querySelectorAll('[data-dry-spool]').forEach(b => b.onclick = () => openDryingModal(spools.find(s => String(s.id) === b.dataset.drySpool)));
   document.querySelectorAll('[data-assign-node]').forEach(b => b.onclick = () => openAssignShelvedModal(spools.find(s => String(s.id) === b.dataset.assignNode)));
   document.querySelectorAll('[data-log-use]').forEach(b => b.onclick = async () => {
     const sp = spools.find(s => String(s.id) === b.dataset.logUse);
@@ -3449,14 +3492,66 @@ async function viewSquare() {
   });
 }
 
+async function openDryingModal(sp) {
+  if (!sp) return;
+  openDlg(`🔥 Filament Drying Log — ${sp.brand} ${sp.color_name} ${sp.material}`);
+  $('#m').innerHTML = '<p class="mute">Loading drying history...</p>';
+  try {
+    const data = await api(`/api/spools/${sp.id}/drying-logs`);
+    const mh = data.moisture_health || {};
+    const logs = data.logs || [];
+    $('#m').innerHTML = `
+      <div class="card" style="margin-bottom:12px">
+        <div class="row">
+          <div><b>Moisture Exposure:</b> ${Number(sp.moisture_exposure_hours || 0).toFixed(1)} h <span class="mute">(safe budget: ${mh.max_safe_exposure_hours || 72} h for ${esc(sp.material)})</span></div>
+          <span class="pill ${mh.status === 'DRY_RECOMMENDED' ? 'st-attention' : 'st-idle'}">${esc(mh.status || 'DRY')}</span>
+        </div>
+        <div class="mute" style="margin-top:4px;font-size:.82rem">Recommended drying profile: <b>${mh.recommended_dry_temp_c || 55}°C</b> for <b>${mh.recommended_dry_hours || 4} hours</b> · Total drying cycles: ${Number(sp.drying_count || 0)}</div>
+      </div>
+      <div class="two">
+        <div><label>Drying Temp (°C)</label><input id="dryTempC" type="number" step="1" value="${mh.recommended_dry_temp_c || 55}"></div>
+        <div><label>Duration (hours)</label><input id="dryHours" type="number" step="0.5" value="${mh.recommended_dry_hours || 4}"></div>
+      </div>
+      <div class="two">
+        <div><label>Weight Before (g, optional)</label><input id="dryBefore" type="number" step="0.1" value="${Number(sp.remaining_weight_g || 0).toFixed(1)}"></div>
+        <div><label>Weight After (g, optional)</label><input id="dryAfter" type="number" step="0.1" placeholder="Leave blank to keep current"></div>
+      </div>
+      <label>Notes (optional)</label><input id="dryNotes" placeholder="e.g. PolyDryer / Food Dehydrator">
+      <p id="dryErr" class="err"></p>
+      <button type="button" class="p" id="drySaveBtn">🔥 Log Drying Session &amp; Reset Exposure</button>
+      <h3 style="margin-top:16px">Past Drying Sessions (${logs.length})</h3>
+      ${logs.length ? `<div style="max-height:180px;overflow:auto"><table><tr><th>Date</th><th>Temp</th><th>Duration</th><th>Notes</th></tr>${logs.map(l =>
+        `<tr><td class="mute">${ago(l.dried_at)}</td><td>${l.temp_c != null ? `${Number(l.temp_c).toFixed(0)}°C` : '—'}</td><td>${l.duration_hours != null ? `${Number(l.duration_hours).toFixed(1)}h` : '—'}</td><td class="mute">${esc(l.notes || '—')}</td></tr>`
+      ).join('')}</table></div>` : '<p class="mute">No drying sessions logged for this spool yet.</p>'}`;
+    $('#drySaveBtn').onclick = async () => {
+      try {
+        const afterRaw = $('#dryAfter').value.trim();
+        await api(`/api/spools/${sp.id}/dry`, 'POST', {
+          temp_c: Number($('#dryTempC').value) || null,
+          duration_hours: Number($('#dryHours').value) || null,
+          weight_before_g: $('#dryBefore').value.trim() ? Number($('#dryBefore').value) : null,
+          weight_after_g: afterRaw ? Number(afterRaw) : null,
+          notes: $('#dryNotes').value.trim() || null
+        });
+        dlg.close();
+        viewSpools();
+      } catch (e) { $('#dryErr').textContent = e.message; }
+    };
+  } catch (e) {
+    $('#m').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
 // ---------- Printer & Webhook Settings ----------
 async function viewSettings() {
-  const [ps, webhooks, logData, nodeCfg, updStatus] = await Promise.all([
+  const [ps, webhooks, logData, nodeCfg, updStatus, mqttSt, catSt] = await Promise.all([
     api('/api/printers'),
     api('/api/webhooks').catch(() => []),
     api('/api/logs?limit=100').catch(() => ({ entries: [], files: [], retention_days: 7, log_dir: 'logs' })),
     api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
-    api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} }))
+    api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} })),
+    api('/api/mqtt/status').catch(() => ({ enabled: false, connected: false, broker_url: '', username: '', has_password: false, prefix: 'spoolcentral', discovery_prefix: 'homeassistant' })),
+    api('/api/catalog/status').catch(() => ({ total_entries: 61, source: 'builtin', last_synced_at: null }))
   ]);
   const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 };
   const autoUpdNodes = Boolean(updSet.auto_update_nodes);
@@ -3586,6 +3681,43 @@ async function viewSettings() {
       </div>
       <div id="logEntriesBox" style="max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:7px;background:var(--bg)">${renderLogRows(logData.entries || [])}</div>
     </div>
+    <div class="row" style="margin-top:20px"><h2>🏠 Home Assistant MQTT Auto-Discovery &amp; Ecosystem Integrations</h2><span class="pill ${mqttSt.connected ? 'st-idle' : 'st-offline'}">${mqttSt.connected ? 'MQTT Connected' : mqttSt.enabled ? 'MQTT Disconnected' : 'MQTT Off'}</span></div>
+    <div class="cols" style="margin-bottom:16px">
+      <div class="card">
+        <h3 style="margin-top:0">Home Assistant MQTT Broker</h3>
+        <label>Broker URL (<code>mqtt://</code> or <code>mqtts://</code>)</label>
+        <input id="mqttUrl" value="${esc(mqttSt.broker_url || '')}" placeholder="mqtt://homeassistant.local:1883">
+        <div class="two">
+          <div><label>Username (optional)</label><input id="mqttUser" value="${esc(mqttSt.username || '')}" placeholder="mqtt_user"></div>
+          <div><label>Password ${mqttSt.has_password ? '(saved — leave blank to keep)' : '(optional)'}</label><input id="mqttPass" type="password" placeholder="${mqttSt.has_password ? '••••••••' : ''}"></div>
+        </div>
+        <div class="two">
+          <div><label>Topic Prefix</label><input id="mqttPrefix" value="${esc(mqttSt.prefix || 'spoolcentral')}"></div>
+          <div><label>HA Discovery Prefix</label><input id="mqttHaPrefix" value="${esc(mqttSt.discovery_prefix || 'homeassistant')}"></div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+          <label style="margin:0"><input type="checkbox" id="mqttEnabled"${mqttSt.enabled ? ' checked' : ''}> Enable MQTT Auto-Discovery</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="s btn-sm" id="mqttTestBtn">Test</button>
+            <button type="button" class="s btn-sm" id="mqttPubBtn">Publish Discovery</button>
+            <button type="button" class="p btn-sm" id="mqttSaveBtn">Save MQTT</button>
+          </div>
+        </div>
+        <div id="mqttMsg" class="mute" style="margin-top:6px;font-size:.8rem">${mqttSt.last_error ? `<span class="err">${esc(mqttSt.last_error)}</span>` : 'Nodes auto-appear in Home Assistant with net weight, %, humidity, temperature & alerts.'}</div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">📚 Filament Catalog (SpoolmanDB) &amp; 🔌 Spoolman API</h3>
+        <p class="mute" style="margin-top:0;font-size:.84rem">Catalog currently holds <b>${Number(catSt.total_entries || 0).toLocaleString()}</b> filament profiles (source: <code>${esc(catSt.source || 'builtin')}</code>${catSt.last_synced_at ? ` · synced ${ago(catSt.last_synced_at)}` : ''}). Search directly inside <b>Add Filament</b> for 1-click auto-fill.</p>
+        <div class="row" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          <button type="button" class="p btn-sm" id="catSyncBtn">🔄 Sync Community SpoolmanDB</button>
+          <span id="catSyncMsg" class="mute" style="font-size:.8rem"></span>
+        </div>
+        <div style="border-top:1px solid var(--line);padding-top:10px;font-size:.84rem">
+          <b>Spoolman Drop-In API (Read + Write):</b>
+          <div class="mute" style="margin-top:4px">Point <b>Moonraker / Mainsail / Fluidd / OctoPrint / OrcaSlicer</b> directly at <code>${esc(location.origin)}</code>. Live drybox load-cell weights automatically take precedence over slicer estimates!</div>
+        </div>
+      </div>
+    </div>
     <div class="row" style="margin-top:20px"><h2>Outbound Alert Webhooks</h2><span class="mute">Discord · Slack · Home Assistant · JSON</span></div>
     <div class="cols">
       <div class="card">
@@ -3623,6 +3755,52 @@ async function viewSettings() {
         </div>`).join('') : '<p class="mute">No webhooks configured yet. Add a Discord, Slack, or Home Assistant URL to receive automatic alerts.</p>'}
       </div>
     </div>`;
+  $('#mqttTestBtn').onclick = async () => {
+    $('#mqttMsg').className = 'mute'; $('#mqttMsg').textContent = 'Testing MQTT broker connection...';
+    try {
+      const r = await api('/api/mqtt/test', 'POST', {
+        broker_url: $('#mqttUrl').value.trim(),
+        username: $('#mqttUser').value.trim(),
+        password: $('#mqttPass').value || undefined
+      });
+      $('#mqttMsg').className = r.ok ? 'okmsg' : 'err';
+      $('#mqttMsg').textContent = r.ok ? '✅ MQTT broker handshake succeeded!' : `Failed: ${r.error || 'Unknown error'}`;
+    } catch (e) { $('#mqttMsg').className = 'err'; $('#mqttMsg').textContent = e.message; }
+  };
+  $('#mqttSaveBtn').onclick = async () => {
+    try {
+      const body = {
+        enabled: $('#mqttEnabled').checked,
+        broker_url: $('#mqttUrl').value.trim(),
+        username: $('#mqttUser').value.trim(),
+        prefix: $('#mqttPrefix').value.trim() || 'spoolcentral',
+        discovery_prefix: $('#mqttHaPrefix').value.trim() || 'homeassistant'
+      };
+      if ($('#mqttPass').value) body.password = $('#mqttPass').value;
+      await api('/api/mqtt/settings', 'POST', body);
+      viewSettings();
+    } catch (e) { $('#mqttMsg').className = 'err'; $('#mqttMsg').textContent = e.message; }
+  };
+  $('#mqttPubBtn').onclick = async () => {
+    try {
+      const r = await api('/api/mqtt/publish-discovery', 'POST', {});
+      $('#mqttMsg').className = 'okmsg';
+      $('#mqttMsg').textContent = `Published Home Assistant discovery for ${r.published_nodes ?? 0} node(s).`;
+    } catch (e) { $('#mqttMsg').className = 'err'; $('#mqttMsg').textContent = e.message; }
+  };
+  $('#catSyncBtn').onclick = async e => {
+    const btn = e.currentTarget; btn.disabled = true;
+    $('#catSyncMsg').className = 'mute'; $('#catSyncMsg').textContent = 'Downloading SpoolmanDB...';
+    try {
+      const r = await api('/api/catalog/refresh', 'POST', {});
+      $('#catSyncMsg').className = 'okmsg';
+      $('#catSyncMsg').textContent = `Synced ${Number(r.total_entries || 0).toLocaleString()} filaments!`;
+      setTimeout(viewSettings, 800);
+    } catch (err) {
+      $('#catSyncMsg').className = 'err'; $('#catSyncMsg').textContent = err.message;
+      btn.disabled = false;
+    }
+  };
   $('#saveUnitsBtn').onclick = async () => {
     const nextUnit = $('#setTempUnit').value === 'C' ? 'C' : 'F';
     const nextDb = Number($('#setDeadband').value);
