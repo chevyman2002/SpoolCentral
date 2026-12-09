@@ -279,15 +279,6 @@ async function viewDash() {
     </div>
   </div>` : '';
 
-  const desiccantNodes = lastDashNodes.filter(p => p.desiccant_alert || p.env_status === 'RECHARGE_DESICCANT' || p.status === 'RECHARGE_DESICCANT');
-  const desiccantBanner = desiccantNodes.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.13)">
-    <div>
-      <b>💧 Recharge Silica Needed:</b> ${esc(desiccantNodes.map(p => `${p.bay_name} (${p.humidity_pct != null ? Number(p.humidity_pct).toFixed(1) + '%' : '--'} RH > ${Number(p.effective_max_rh_threshold ?? p.max_rh_threshold ?? 20).toFixed(0)}%)`).join(', '))}
-      <div class="mute">Sustained humidity above threshold for over 30 minutes. Replace or recharge silica gel beads, then mark refreshed.</div>
-    </div>
-    <button class="p btn-sm" data-refresh-desiccant="${esc(desiccantNodes[0].node_id)}">Mark Desiccant Refreshed</button>
-  </div>` : '';
-
   const readDismissedList = key => {
     try { const arr = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(arr) ? arr : []; }
     catch { return []; }
@@ -295,6 +286,24 @@ async function viewDash() {
   const writeDismissedList = (key, arr) => {
     try { localStorage.setItem(key, JSON.stringify([...new Set(arr)])); } catch {}
   };
+
+  const rawDesiccantNodes = lastDashNodes.filter(p => p.desiccant_alert || p.env_status === 'RECHARGE_DESICCANT' || p.status === 'RECHARGE_DESICCANT');
+  const activeDesiccantIds = new Set(rawDesiccantNodes.map(p => p.node_id));
+  const dismissedDesiccant = readDismissedList('sc_dismissed_desiccant_nodes').filter(id => activeDesiccantIds.has(id));
+  writeDismissedList('sc_dismissed_desiccant_nodes', dismissedDesiccant);
+  const dismissedDesiccantSet = new Set(dismissedDesiccant);
+  const desiccantNodes = rawDesiccantNodes.filter(p => !dismissedDesiccantSet.has(p.node_id));
+
+  const desiccantBanner = desiccantNodes.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.13)">
+    <div>
+      <b>💧 Recharge Silica Needed:</b> ${esc(desiccantNodes.map(p => `${p.bay_name} (${p.humidity_pct != null ? Number(p.humidity_pct).toFixed(1) + '%' : '--'} RH > ${Number(p.effective_max_rh_threshold ?? p.max_rh_threshold ?? 20).toFixed(0)}%)`).join(', '))}
+      <div class="mute">Sustained humidity above threshold for over 30 minutes. Replace or recharge silica gel beads, then mark refreshed.</div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="p btn-sm" data-refresh-desiccant="${esc(desiccantNodes[0].node_id)}">Mark Desiccant Refreshed</button>
+      <button type="button" class="s btn-sm" id="dashDismissDesiccant" title="Dismiss banner (you can still mark refreshed on the node card)">✕ Dismiss</button>
+    </div>
+  </div>` : '';
 
   const rawMissingTagNodes = rfidEnabled ? lastDashNodes.filter(p => p.missing_tag && !p.spool_id && !p.current_nfc_uid) : [];
   const activeMissingIds = new Set(rawMissingTagNodes.map(p => p.node_id));
@@ -309,7 +318,7 @@ async function viewDash() {
         <b>🏷️ Missing / Unreadable RFID Tag Detected (${missingTagNodes.length})</b>
         <div class="mute">A spool is loaded without a readable NFC tag. You can dismiss this banner and identify it later from the node card below.</div>
       </div>
-      <button type="button" class="s btn-sm" id="dashDismissAllMissing" title="Dismiss banner (you can still identify the spool from the node card)">✕ Dismiss</button>
+      ${missingTagNodes.length > 1 ? `<button type="button" class="s btn-sm" id="dashDismissAllMissing" title="Dismiss banner for all listed nodes">✕ Dismiss All</button>` : ''}
     </div>
     ${missingTagNodes.map(p => {
       const prnInfo = p.linked_printer_name
@@ -333,22 +342,35 @@ async function viewDash() {
     if (!ts) return true;
     return (Date.now() - new Date(ts).getTime()) >= ((Number(p.offline_threshold_sec) || 60) * 1000);
   };
-  const offlineNodes = lastDashNodes.filter(isNodeOffline);
+  const offlineKey = p => `${p.node_id}:${p.last_heartbeat_at || p.last_seen_at || p.last_seen || 'never'}`;
+  const rawOfflineNodes = lastDashNodes.filter(isNodeOffline);
+  const activeOfflineKeys = new Set(rawOfflineNodes.map(offlineKey));
+  const dismissedOffline = readDismissedList('sc_dismissed_offline_nodes').filter(k => activeOfflineKeys.has(k));
+  writeDismissedList('sc_dismissed_offline_nodes', dismissedOffline);
+  const dismissedOfflineSet = new Set(dismissedOffline);
+  const offlineNodes = rawOfflineNodes.filter(p => !dismissedOfflineSet.has(offlineKey(p)));
+
   const offlineBanner = offlineNodes.length ? `<div class="alert-banner" style="border-color:var(--bad);background:rgba(179,64,42,0.16);flex-direction:column;align-items:stretch;gap:8px">
-    <div class="row" style="flex-wrap:wrap">
-      <b>📡 Node Offline — Check Power or Wi-Fi (${offlineNodes.length})</b>
-      <span class="mute">No telemetry received for &ge; 60 s (nodes check in every 15 s).</span>
+    <div class="row" style="flex-wrap:wrap;justify-content:space-between;gap:8px">
+      <div>
+        <b>📡 Node Offline — Check Power or Wi-Fi (${offlineNodes.length})</b>
+        <div class="mute">No telemetry received for &ge; 60 s (nodes check in every 15 s).</div>
+      </div>
+      ${offlineNodes.length > 1 ? `<button type="button" class="s btn-sm" id="dashDismissAllOffline" title="Dismiss banner for all offline nodes">✕ Dismiss All</button>` : ''}
     </div>
     ${offlineNodes.map(p => {
       const prnInfo = p.linked_printer_name
         ? `${p.linked_printer_name}${p.linked_slot_label ? ` · ${p.linked_slot_label}` : (p.linked_slot_number ? ` · Slot ${p.linked_slot_number}` : '')}`
         : (p.printer_label || 'Unlinked node');
       const hb = p.last_heartbeat_at || p.last_seen_at || p.last_seen;
-      return `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+      return `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line);gap:8px">
         <div>
           <b>${esc(p.bay_name)}</b> <span class="mute">(${esc(prnInfo)}) · last heard from <b>${hb ? ago(hb) : 'never'}</b></span>
         </div>
-        <span class="pill st-error">Offline</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="pill st-error">Offline</span>
+          <button type="button" class="s btn-sm" data-dismiss-offline="${esc(offlineKey(p))}" title="Dismiss offline banner until next reconnect/outage">✕ Dismiss</button>
+        </div>
       </div>`;
     }).join('')}
   </div>` : '';
@@ -605,20 +627,23 @@ async function viewDash() {
             <button class="p btn-sm" data-quick-assign="${esc(nid)}" data-nfc="${esc(node.current_nfc_uid)}">Link Spool</button>
           </div>
         </div>
-      ` : node.missing_tag && rfidEnabled ? `
+      ` : node.missing_tag && rfidEnabled && !dismissedMissingSet.has(nid) ? `
         <div class="job" style="margin:4px 0;background:rgba(196,115,26,0.12);border:1px solid var(--warn);padding:8px">
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <div>
               <b>🏷️ Missing RFID Tag</b>
               <div class="mute">Spool detected (${grossG != null ? grossG.toFixed(1) : 0} g gross) with no NFC tag</div>
             </div>
-            <button type="button" class="p btn-sm" data-manual-spool="${esc(nid)}">Identify Spool</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="p btn-sm" data-manual-spool="${esc(nid)}">Identify Spool</button>
+              <button type="button" class="s btn-sm" data-dismiss-missing="${esc(nid)}" title="Dismiss alert (you can still assign a spool anytime)">✕</button>
+            </div>
           </div>
         </div>
       ` : `
         <div class="mute" style="padding:10px 8px;text-align:center;border:1px dashed var(--line);border-radius:6px;margin:4px 0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap">
-          <span>${grossG != null && grossG >= 50 ? `Spool on Scale: ${grossG.toFixed(1)} g${!rfidEnabled ? ' (RFID Off)' : ''}` : `Drybox Empty · Scale: ${grossG != null ? grossG.toFixed(1) : 0} g`}</span>
-          ${grossG != null && grossG >= 50 ? `<button type="button" class="s btn-sm" data-manual-spool="${esc(nid)}">Assign Spool</button>` : ''}
+          <span>${grossG != null && grossG >= 50 ? `Spool on Scale: ${grossG.toFixed(1)} g${!rfidEnabled ? ' (RFID Off)' : (node.missing_tag ? ' · No RFID tag' : '')}` : `Drybox Empty · Scale: ${grossG != null ? grossG.toFixed(1) : 0} g`}</span>
+          ${grossG != null && grossG >= 50 ? `<button type="button" class="s btn-sm" data-manual-spool="${esc(nid)}">Identify Spool</button>` : ''}
         </div>
       `}
       <div class="alert-ctrl">
@@ -899,6 +924,21 @@ async function viewDash() {
   $('#dashDismissUnassigned')?.addEventListener('click', () => {
     writeDismissedList('sc_dismissed_unassigned_tags', [...dismissedUnassigned, ...unassigned.map(p => `${p.node_id}:${p.current_nfc_uid}`)]);
     viewDash();
+  });
+  $('#dashDismissDesiccant')?.addEventListener('click', () => {
+    writeDismissedList('sc_dismissed_desiccant_nodes', [...dismissedDesiccant, ...desiccantNodes.map(p => p.node_id)]);
+    viewDash();
+  });
+  $('#dashDismissAllOffline')?.addEventListener('click', () => {
+    writeDismissedList('sc_dismissed_offline_nodes', [...dismissedOffline, ...offlineNodes.map(offlineKey)]);
+    viewDash();
+  });
+  document.querySelectorAll('[data-dismiss-offline]').forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.dataset.dismissOffline;
+      if (key) writeDismissedList('sc_dismissed_offline_nodes', [...dismissedOffline, key]);
+      viewDash();
+    };
   });
   $('#dashDismissUpdNotice')?.addEventListener('click', async e => {
     e.currentTarget.disabled = true;
