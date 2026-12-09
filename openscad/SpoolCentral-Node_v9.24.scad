@@ -1,14 +1,16 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.23 - ALL-PLA, MANIFOLD)
-// Built on v9.22 rounded manifold chassis + center-straddle cradle + SpoolCentral branding
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.24 - ALL-PLA, MANIFOLD)
+// Built on v9.23 rounded manifold chassis + center-straddle cradle + vertical front-wall HX711 + open-ended FRONT PWR
+// v9.24 printability & wiring updates:
+//   - Inverted readable text labels to crisp 1.0 mm raised/protruding relief (label_extrude_h = 1.0) for high legibility
+//     (mechanically flat mating/build-plate faces: Z=0 underside, lid top, load-cell BASE/CRADLE, SLIDE LOCK, and ROLLER/AXLE remain flush)
+//   - Replaced enclosed wire channels with open right-angle L-shaped wire tuck runners sized for 2x 18 AWG or 4x 20 AWG
+//     so harnesses slip directly behind the retaining flange without removing JST connectors
 // v9.23 front-bay electronics updates:
 //   - Relocated HX711 vertically onto front inner wall (right of OLED) in support-free C-channel
 //   - Replaced old small FRONT PWR vertical slot with an open-ended floor snap-mount for 1.78" x 0.74" (45.6 x 19.2 mm)
 //     power perfboard (top-down snap fit with BOTH width ends 100% open for overhanging side JST connector + 14.2 mm right clearance)
 //   - Moved AHT20 slightly back into the protected right-front pocket (clear of cradle drop-in, wire channel, and ESP32 heat)
 //   - Updated "pwr_test" swatch to test-fit both rear PWR BUS (1.12" x 0.33") and new open-ended FRONT PWR (1.78" x 0.74")
-// v9.22 branding updates:
-//   - Added recessed (0.5 mm debossed) "SpoolCentral" front nameplate + subtle accent rule (replaces front "BODY - PLA")
-//   - Moved "BODY - PLA" discreetly to exterior underside; added flush recessed "SpoolCentral" emblem on lid exterior top
 // part = "all" (all 14 labeled PLA parts separated cleanly for single .3mf export)
 // Also supports: "box" | "lid" | "cradle" | "tray" | "plate1" | "plate2" | "assembled" | "pwr_test"
 part = "all";
@@ -96,7 +98,9 @@ module rounded_box(w, l, h, r) {
     }
 }
 
-module embossed_label(txt, size = 3.4, height = 0.45) {
+label_extrude_h = 1.0; // Crisp 1.0 mm raised protrusion for readable embossed labels
+
+module embossed_label(txt, size = 3.4, height = label_extrude_h) {
     linear_extrude(height = height)
         text(txt, size = size, halign = "center", valign = "center");
 }
@@ -106,36 +110,52 @@ module debossed_label(txt, size = 3.4, depth = 0.5) {
         text(txt, size = size, halign = "center", valign = "center");
 }
 
-module floor_wire_channel_y(x_outer, y_start, y_end, z_base) {
-    ch_w = 4.4;
-    ch_h = 3.2;
-    lip_w = 1.0;
-    lip_h = 0.9;
-    ch_l = y_end - y_start;
+// Open-top right-angle L-shaped wire tuck trough on right inner wall (X = x_outer, Z = z_shelf)
+// Positioned at Z = 32 mm (above 28.5 mm cradle top, outside 70 mm spool flange) for zero scale contact
+// Interior pocket: 5.2 mm (X) x 8.5 mm (Z) = 44.2 mm^2 (fits 2x 18 AWG or 4x 20 AWG effortlessly)
+// 100% open top lets wired harnesses with JST connectors drop straight behind the L-lip without disconnecting
+module floor_wire_channel_y(x_outer, y_start, y_end, z_shelf) {
+    pocket_w = 5.2;
+    wall_t   = 1.4;
+    total_w  = pocket_w + wall_t; // 6.6 mm (X = 84.2..90.8, 2.2 mm outside widest 70 mm spool flange)
+    lip_h    = 8.5;
+    ch_l     = y_end - y_start;
 
-    translate([x_outer - ch_w, y_start, z_base - eps]) {
-        cube([1.1, ch_l, ch_h + eps]);
-        translate([ch_w - 1.1, 0, 0]) cube([1.1, ch_l, ch_h + eps]);
-        translate([1.1 - eps, 0, ch_h + eps - lip_h]) cube([lip_w + eps, ch_l, lip_h]);
-        translate([ch_w - 1.1 - lip_w, 0, ch_h + eps - lip_h]) cube([lip_w + eps, ch_l, lip_h]);
+    translate([x_outer - total_w, y_start, z_shelf]) {
+        // Support-free 45-deg bottom chamfer shelf supporting the L-trough
+        hull() {
+            translate([total_w - 0.1, 0, -total_w])
+                cube([eps + 0.1, ch_l, 0.2]);
+            cube([total_w + eps, ch_l, 1.4]);
+        }
+        // Vertical retaining flange of the L (100% open top for drop-in wire routing)
+        translate([0, 0, 1.4 - eps])
+            cube([wall_t, ch_l, lip_h + eps]);
     }
 }
 
+// Open-side right-angle L-shaped vertical wall wire tuck runner on left inner wall (X = x_pos)
+// Interior pocket: 4.4 mm (X) x 6.6 mm (Y) = 29.0 mm^2 (fits 2x 18 AWG, 4x 20 AWG, or 9-wire PN5180 harness)
+// Completely open on +Y side so wires slide straight behind the L-flange without removing connectors
 module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
-    ch_w = 4.2;
-    ch_d = 4.2;
-    lip_d = 1.0;
-    ch_h = z_top - z_bot;
+    pocket_d = 4.4;
+    pocket_w = 6.6;
+    leg_t    = 1.4;
+    total_d  = pocket_d + leg_t;  // 5.8 mm protrusion (X = 3.2..9.0)
+    total_w  = pocket_w + leg_t;  // 8.0 mm Y span
+    ch_h     = z_top - z_bot;
 
-    translate([x_pos - eps, y_center - ch_w/2, z_bot]) {
+    translate([x_pos - eps, y_center - total_w/2, z_bot]) {
+        // Support-free 45-deg bottom chamfer ramp
         hull() {
-            translate([0, 0, -ch_d]) cube([eps + 0.1, ch_w, 0.2]);
-            cube([ch_d + eps, ch_w, 0.2]);
+            translate([0, 0, -total_d]) cube([eps + 0.1, total_w, 0.2]);
+            cube([total_d + eps, total_w, 0.2]);
         }
-        cube([ch_d + eps, 1.1, ch_h]);
-        translate([0, ch_w - 1.1, 0]) cube([ch_d + eps, 1.1, ch_h]);
-        translate([ch_d + eps - lip_d, 1.1 - eps, 0]) cube([lip_d, 1.0 + eps, ch_h]);
-        translate([ch_d + eps - lip_d, ch_w - 2.1, 0]) cube([lip_d, 1.0 + eps, ch_h]);
+        // Horizontal standoff leg of the L (back side, -Y)
+        cube([total_d + eps, leg_t, ch_h]);
+        // Parallel retaining flange of the L (open on +Y side for tool-free wire tuck)
+        translate([pocket_d + eps, 0, 0])
+            cube([leg_t, total_w, ch_h]);
     }
 }
 
@@ -319,10 +339,10 @@ module drybox_body() {
                 translate([72.0, 36.0, floor_t])
                     pcb_snap_mount(aht_w, aht_l, aht_t, standoff_h = circuit_clear_h, hook_lip = 0.70);
 
-                // Floor wire channel tucked flush against right inner wall (X = 86.4..90.8, clear of 76mm cradle!)
-                // Upper RFID wire runner removed so PN532 / PN5180 slides cleanly into the vertical C-channel from above
-                floor_wire_channel_y(box_w - wall, 40.0, 230.0, floor_t);
-                wall_wire_channel_z(wall, spool_center_y, 25.0, spool_center_z - rfid_h/2 - (2.0 + chan_total) - 1.0);
+                // Open-top right-angle L wire trough on right inner wall (Z = 32 mm, clear of cradle & 70 mm spool flange)
+                // Open-side right-angle L vertical runner on left inner wall (Z = 29 mm..RFID, clear of cradle & spool)
+                floor_wire_channel_y(box_w - wall, 38.0, 225.0, 32.0);
+                wall_wire_channel_z(wall, spool_center_y, 29.0, spool_center_z - rfid_h/2 - (2.0 + chan_total) - 1.0);
 
                 // Slide-lock load cell track
                 for (side = [-1, 1]) {
@@ -371,6 +391,30 @@ module drybox_body() {
                     translate([vert_slot_depth + eps, rfid_w - 1.8, -eps])
                         cube([vert_lip_t, 3.8, rfid_h + eps]);
                 }
+
+                // Raised 1.0 mm protruding labels (anchored with eps into walls/floor for watertight manifold)
+                // Exterior rear wall (+Y outward)
+                translate([cx - 18, box_l - eps, 25.5]) rotate([90, 0, 180]) embossed_label("PWR IN", size = 3.2, height = label_extrude_h + eps);
+                translate([cx + 18, box_l - eps, 25.5]) rotate([90, 0, 180]) embossed_label("PWR OUT", size = 3.2, height = label_extrude_h + eps);
+                // Exterior front wall (-Y outward)
+                translate([cx, eps, 147]) rotate([90, 0, 0]) embossed_label("PTFE", size = 3.6, height = label_extrude_h + eps);
+                // Raised "SpoolCentral" front nameplate + accent rule (-Y outward, 1.0 mm relief)
+                translate([cx, eps, 199.0])
+                    rotate([90, 0, 0])
+                        linear_extrude(height = label_extrude_h + eps)
+                            text("SpoolCentral", size = 6.2, font = "Liberation Sans:style=Bold", halign = "center", valign = "center");
+                translate([cx - 28.0, -label_extrude_h, 192.0])
+                    cube([56.0, label_extrude_h + eps, 0.9]);
+                // Interior floor labels (+Z upward)
+                translate([16.3, 38.0, floor_t - eps]) embossed_label("ESP32", size = 3.0, height = label_extrude_h + eps);
+                translate([31.0 + front_pwr_w/2, 6.8, floor_t - eps]) embossed_label("FRONT PWR", size = 2.8, height = label_extrude_h + eps);
+                translate([72.0 + aht_w/2, 56.2, floor_t - eps]) embossed_label("AHT20", size = 3.0, height = label_extrude_h + eps);
+                translate([cx, 205.0, floor_t - eps]) embossed_label("PWR BUS", size = 3.2, height = label_extrude_h + eps);
+                // Interior front wall (+Y inward) & left wall (+X inward)
+                translate([58.0 + hx_w/2, wall - eps, 24.0 + hx_l + 6.0])
+                    rotate([90, 0, 180]) embossed_label("HX711", size = 3.2, height = label_extrude_h + eps);
+                translate([wall - eps, spool_center_y, spool_center_z + rfid_h/2 + 8.0])
+                    rotate([90, 0, 90]) embossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4, height = label_extrude_h + eps);
             }
 
             translate([cx - oled_win_w/2 - 12, -0.5, 32]) cube([oled_win_w, wall + 1.0, oled_win_h]);
@@ -378,32 +422,14 @@ module drybox_body() {
             // Low rear JST-SM ports (Z = 14.0 mm, 55.8 mm behind locked cradle)
             translate([cx - 18, box_l - wall, 14]) jst_sm_keyed_cutout();
             translate([cx + 18, box_l - wall, 14]) jst_sm_keyed_cutout();
-            translate([cx - 18, box_l - 0.5, 25.5]) rotate([90, 0, 180]) debossed_label("PWR IN", size = 3.2);
-            translate([cx + 18, box_l - 0.5, 25.5]) rotate([90, 0, 180]) debossed_label("PWR OUT", size = 3.2);
 
             translate([cx, -0.5, 162]) rotate([-90, 0, 0]) cylinder(d = 9.4, h = wall + 6.0);
             translate([cx, -0.1, 162]) rotate([-90, 0, 0]) cylinder(d1 = 10.3, d2 = 9.4, h = 1.6);
-            translate([cx, 0.5, 147]) rotate([90, 0, 0]) debossed_label("PTFE", size = 3.6);
 
-            translate([16.3, 38.0, floor_t - 0.5]) debossed_label("ESP32", size = 3.0);
-            translate([31.0 + front_pwr_w/2, 6.8, floor_t - 0.5]) debossed_label("FRONT PWR", size = 2.8);
-            translate([72.0 + aht_w/2, 56.2, floor_t - 0.5]) debossed_label("AHT20", size = 3.0);
-            translate([58.0 + hx_w/2, wall - 0.5, 24.0 + hx_l + 6.0])
-                rotate([90, 0, 180]) debossed_label("HX711", size = 3.2);
+            // SLIDE LOCK stays flush-debossed so scale_base glides flat along the track floor
             translate([cx, 39.5, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
-            translate([cx, 205.0, floor_t - 0.5]) debossed_label("PWR BUS", size = 3.2);
-            translate([wall + 0.5, spool_center_y, spool_center_z + rfid_h/2 + 8.0])
-                rotate([90, 0, 90]) debossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4);
 
-            // Tasteful recessed "SpoolCentral" front nameplate + thin accent rule below lid lip
-            translate([cx, 0.5, 199.0])
-                rotate([90, 0, 0])
-                    linear_extrude(height = 0.6)
-                        text("SpoolCentral", size = 6.2, font = "Liberation Sans:style=Bold", halign = "center", valign = "center");
-            translate([cx - 28.0, -0.1, 192.0])
-                cube([56.0, 0.6, 0.9]);
-
-            // Discreet part identifier moved to underside
+            // Discreet part identifier on Z = 0 build-plate face stays flush-debossed for bed adhesion
             translate([cx, 22.0, -0.1])
                 mirror([0, 1, 0])
                     linear_extrude(height = 0.5)
@@ -515,10 +541,7 @@ module drybox_lid() {
                         rounded_box(lid_w - 2*(gasket_inset + gasket_w), lid_l - 2*(gasket_inset + gasket_w), gasket_depth + 1.5, gasket_r_in);
                 }
 
-            translate([lid_w/2, lid_l/2 - 7.0, lid_top_t + plug_h - 0.5])
-                debossed_label("3MM FOAM GASKET RIM", size = 4.0);
-
-            // Subtle flush-debossed "SpoolCentral" brand mark on lid exterior top (Z = 0 build-plate face)
+            // Subtle flush-debossed "SpoolCentral" brand mark on lid exterior top (Z = 0 build-plate face stays flat)
             translate([lid_w/2, lid_l/2 + 3.0, -0.1])
                 mirror([0, 1, 0])
                     linear_extrude(height = 0.5)
@@ -526,8 +549,10 @@ module drybox_lid() {
             translate([lid_w/2 - 33.0, lid_l/2 + 10.5, -0.1])
                 cube([66.0, 0.9, 0.5]);
         }
-        translate([lid_w/2, lid_l/2 + 8.0, lid_top_t + plug_h - 0.05])
-            embossed_label("LID - PLA", size = 5.4, height = 0.5);
+        translate([lid_w/2, lid_l/2 - 7.0, lid_top_t + plug_h - eps])
+            embossed_label("3MM FOAM GASKET RIM", size = 4.0, height = label_extrude_h + eps);
+        translate([lid_w/2, lid_l/2 + 8.0, lid_top_t + plug_h - eps])
+            embossed_label("LID - PLA", size = 5.4, height = label_extrude_h + eps);
     }
 }
 
@@ -703,9 +728,9 @@ module silica_tray() {
                 translate([x, -0.5, z]) cube([5.0, tl + 1.0, 1.6]);
         }
         translate([tw/2 - 7.0, 0, th - 3.0]) cube([14.0, tl, 3.0]);
-        translate([tw/2, tl/2, th - 0.05])
+        translate([tw/2, tl/2, th - eps])
             rotate([0, 0, 90])
-                embossed_label("TRAY - PLA", size = 2.8, height = 0.5);
+                embossed_label("TRAY - PLA", size = 2.8, height = label_extrude_h + eps);
     }
 }
 
@@ -720,8 +745,8 @@ module ptfe_collet_clip() {
             translate([-2.1, 0, -0.5]) cube([4.2, 8.0, 2.6]);
         }
         translate([-7.2, -11.4, 0]) cube([14.4, 6.6, 1.6]);
-        translate([0, -8.3, 1.55])
-            embossed_label("CLIP - PLA", size = 1.65, height = 0.45);
+        translate([0, -8.3, 1.6 - eps])
+            embossed_label("CLIP - PLA", size = 1.65, height = label_extrude_h + eps);
     }
 }
 
@@ -742,8 +767,8 @@ else if (part == "pwr_test") {
         cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
         translate([5, 5, 2.0])
             pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
-        translate([(pwr_pcb_w + 10)/2, 2.2, 2.0 - 0.05])
-            embossed_label("PWR BUS", size = 2.2, height = 0.5);
+        translate([(pwr_pcb_w + 10)/2, 2.2, 2.0 - eps])
+            embossed_label("PWR BUS", size = 2.2, height = label_extrude_h + eps);
     }
 
     fp_pad_w = front_pwr_w + 10.0;
@@ -753,8 +778,8 @@ else if (part == "pwr_test") {
             cube([fp_pad_w, fp_pad_l, 2.0]);
             translate([5.0, 6.0, 2.0])
                 pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
-            translate([fp_pad_w / 2, 2.4, 2.0 - 0.05])
-                embossed_label("FRONT PWR 1.78x0.74", size = 2.2, height = 0.5);
+            translate([fp_pad_w / 2, 2.4, 2.0 - eps])
+                embossed_label("FRONT PWR 1.78x0.74", size = 2.2, height = label_extrude_h + eps);
         }
 }
 else if (part == "assembled") {
