@@ -1,5 +1,12 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.25 - ALL-PLA, MANIFOLD)
-// Built on v9.24 rounded manifold chassis + 1.0 mm raised labels + open L-shaped wire tuck runners
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.26 - ALL-PLA, MANIFOLD)
+// Built on v9.25 rounded manifold chassis + tighter JST-SM + 1.22x0.370" PWR BUS + 90-deg rotated NFC
+// v9.26 caliper-measured fitment polish:
+//   - Flipped left-wall NFC L-shaped wire runner so its open side faces FRONT (-Y) instead of rear (+Y)
+//   - Slimmed both side wire runners by 1.0 mm (right trough 4.2 mm pocket, left runner 3.4 mm deep x 5.6 mm wide)
+//   - Enlarged OLED viewing window to 1.05" x 0.572" (26.70 x 14.60 mm, centered at Z = 30.8..45.4 mm)
+//   - Deepened HX711 vertical C-channel slot to 4.60 mm (clears back solder joints + edge SMD capacitor without widening slot)
+//   - Converted "SLIDE LOCK" to 1.0 mm raised text cleanly behind the rear track stop (Y = 104.0 mm, zero track interference)
+//   - Resized FRONT PWR mount to exact 1.68" x 0.74" (43.00 x 19.20 mm) with left end-stop + snap-hook (right end open for overhanging JST)
 // v9.25 fitment refinements:
 //   - Tightened JST-SM inner ear-lock cutout width by 0.035" (12.70 -> 11.81 mm) to eliminate side-to-side slop
 //   - Updated rear PWR BUS mount to 1.22" x 0.370" (31.00 x 9.40 mm)
@@ -75,14 +82,15 @@ rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
 aht_w = 10.77; aht_l = 15.29; aht_t = 1.8;
 // Rear power distribution perfboard (1.22" W = 31.00 mm, 0.370" D = 9.40 mm)
 pwr_pcb_w = 31.00; pwr_pcb_l = 9.40; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
-// Front power distribution perfboard (1.78" W = 45.21 mm, 0.74" D = 18.80 mm + ~0.40 mm fit clearance)
-// Uses open-ended floor snap mount so a JST connector overhanging either width-wise end drops straight in
-front_pwr_w = 45.60; // 1.78" + 0.39 mm fit clearance
+// Front power distribution perfboard (1.68" W = 42.67 mm + 0.33 mm fit clearance, 0.74" D = 18.80 mm + 0.40 mm)
+// Left end has stop + snap-hook so board cannot slide out; right end stays open for overhanging side JST connector
+front_pwr_w = 43.00; // 1.68" + 0.33 mm fit clearance
 front_pwr_l = 19.20; // 0.74" + 0.40 mm fit clearance
 oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
-oled_win_w = 23.2; oled_win_h = 12.2;
+oled_win_w = 26.70; oled_win_h = 14.60; // 1.05" (26.67 mm) W x 0.572" (14.53 mm) H screen opening
 
 vert_slot_depth = circuit_clear_h;
+hx_slot_depth   = 4.60; // Deeper slot for HX711 back solder joints + edge SMD capacitor (without widening width)
 vert_lip_t      = 1.7;
 
 // Verified JST-SM keyed male connector cutout (1.4 mm inner bulkhead + open outer female pocket)
@@ -117,14 +125,14 @@ module debossed_label(txt, size = 3.4, depth = 0.5) {
 }
 
 // Open-top right-angle L-shaped wire tuck trough on right inner wall (X = x_outer, Z = z_shelf)
-// Positioned at Z = 32 mm (above 28.5 mm cradle top, outside 70 mm spool flange) for zero scale contact
-// Interior pocket: 5.2 mm (X) x 8.5 mm (Z) = 44.2 mm^2 (fits 2x 18 AWG or 4x 20 AWG effortlessly)
+// Positioned at Z = 32 mm (above 28.5 mm cradle top, 3.2 mm outside widest 70 mm spool flange) for zero scale contact
+// Slimmed interior pocket: 4.2 mm (X) x 8.0 mm (Z) = 33.6 mm^2 (fits 2 wires wide x 2 stacked)
 // 100% open top lets wired harnesses with JST connectors drop straight behind the L-lip without disconnecting
 module floor_wire_channel_y(x_outer, y_start, y_end, z_shelf) {
-    pocket_w = 5.2;
+    pocket_w = 4.2;
     wall_t   = 1.4;
-    total_w  = pocket_w + wall_t; // 6.6 mm (X = 84.2..90.8, 2.2 mm outside widest 70 mm spool flange)
-    lip_h    = 8.5;
+    total_w  = pocket_w + wall_t; // 5.6 mm (X = 85.2..90.8, 3.2 mm outside widest 70 mm spool flange)
+    lip_h    = 8.0;
     ch_l     = y_end - y_start;
 
     translate([x_outer - total_w, y_start, z_shelf]) {
@@ -141,14 +149,14 @@ module floor_wire_channel_y(x_outer, y_start, y_end, z_shelf) {
 }
 
 // Open-side right-angle L-shaped vertical wall wire tuck runner on left inner wall (X = x_pos)
-// Interior pocket: 4.4 mm (X) x 6.6 mm (Y) = 29.0 mm^2 (fits 2x 18 AWG, 4x 20 AWG, or 9-wire PN5180 harness)
-// Completely open on +Y side so wires slide straight behind the L-flange without removing connectors
+// Slimmed interior pocket: 3.4 mm (X) x 5.6 mm (Y) = 19.0 mm^2 (2 wires side-by-side + 2 stacked)
+// Completely open on FRONT (-Y) side so wires slide straight behind the L-flange from the front without removing connectors
 module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
-    pocket_d = 4.4;
-    pocket_w = 6.6;
+    pocket_d = 3.4;
+    pocket_w = 5.6;
     leg_t    = 1.4;
-    total_d  = pocket_d + leg_t;  // 5.8 mm protrusion (X = 3.2..9.0)
-    total_w  = pocket_w + leg_t;  // 8.0 mm Y span
+    total_d  = pocket_d + leg_t;  // 4.8 mm protrusion (X = 3.2..8.0, 4.0 mm outside 70 mm spool flange)
+    total_w  = pocket_w + leg_t;  // 7.0 mm Y span
     ch_h     = z_top - z_bot;
 
     translate([x_pos - eps, y_center - total_w/2, z_bot]) {
@@ -157,9 +165,10 @@ module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
             translate([0, 0, -total_d]) cube([eps + 0.1, total_w, 0.2]);
             cube([total_d + eps, total_w, 0.2]);
         }
-        // Horizontal standoff leg of the L (back side, -Y)
-        cube([total_d + eps, leg_t, ch_h]);
-        // Parallel retaining flange of the L (open on +Y side for tool-free wire tuck)
+        // Horizontal standoff leg of the L at REAR (+Y), leaving FRONT (-Y) 100% open
+        translate([0, total_w - leg_t, 0])
+            cube([total_d + eps, leg_t, ch_h]);
+        // Parallel retaining flange of the L (open on -Y front side for tool-free wire tuck)
         translate([pocket_d + eps, 0, 0])
             cube([leg_t, total_w, ch_h]);
     }
@@ -200,8 +209,8 @@ module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65
     }
 }
 
-// Top-down snap-in floor mount with BOTH width-wise ends (X = 0 and X = w) 100% open
-// Allows perfboards with overhanging side JST connectors to snap straight down without sliding
+// Top-down snap-in floor mount with LEFT end-stop + snap-hook (prevents board sliding out)
+// and RIGHT end (X = w) 100% open for overhanging side JST connector
 module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
     clip_w = 5.0; arm_t = 1.3;
     blob_headroom = 0.35;
@@ -209,14 +218,24 @@ module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_
     post_w = 3.2;
     post_l = 2.4;
     post_inset_y = 0.5;
-    post_inset_x = 2.0;
+    post_inset_x = 1.5;
 
-    // 4 corner standoffs keeping full solder-joint clearance underneath
+    // 4 corner standoffs tucked directly underneath the exact 1.68" x 0.74" board
     for (fx = [post_inset_x, w - post_inset_x - post_w]) {
         for (fy = [post_inset_y, l - post_inset_y - post_l]) {
             translate([fx, fy, -eps])
                 cube([post_w, post_l, standoff_h + eps]);
         }
+    }
+
+    // Left-end retaining stop & flexible snap-hook (X = -arm_t) so the board cannot slide out
+    translate([-arm_t, l/2 - clip_w/2, -eps])
+        cube([arm_t, clip_w, total_h + 1.2 + eps]);
+    hull() {
+        translate([0, l/2 - clip_w/2, total_h])
+            cube([hook_lip, clip_w, 0.65]);
+        translate([-arm_t, l/2 - clip_w/2, total_h + 0.65])
+            cube([arm_t, clip_w, 0.65]);
     }
 
     // 4 flexible snap-hook arms along front (Y = -arm_t) and rear (Y = l) long edges
@@ -237,18 +256,18 @@ module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_
     }
 }
 
-module front_wall_c_channel(pcb_w, pcb_h) {
-    chan_total = vert_slot_depth + vert_lip_t;
+module front_wall_c_channel(pcb_w, pcb_h, slot_depth = vert_slot_depth, lip_overlap = 1.8) {
+    chan_total = slot_depth + vert_lip_t;
     hull() {
         translate([-2.0, 0, -(2.0 + chan_total)]) cube([pcb_w + 4.0, eps + 0.1, 0.2]);
         translate([-2.0, 0, -2.0]) cube([pcb_w + 4.0, chan_total + eps, 2.0]);
     }
     translate([-2.0, 0, -eps]) cube([2.0, chan_total + eps, pcb_h + eps]);
     translate([pcb_w, 0, -eps]) cube([2.0, chan_total + eps, pcb_h + eps]);
-    translate([-2.0, vert_slot_depth + eps, -eps])
-        cube([3.8, vert_lip_t, pcb_h + eps]);
-    translate([pcb_w - 1.8, vert_slot_depth + eps, -eps])
-        cube([3.8, vert_lip_t, pcb_h + eps]);
+    translate([-2.0, slot_depth + eps, -eps])
+        cube([2.0 + lip_overlap, vert_lip_t, pcb_h + eps]);
+    translate([pcb_w - lip_overlap, slot_depth + eps, -eps])
+        cube([2.0 + lip_overlap, vert_lip_t, pcb_h + eps]);
 }
 
 module jst_sm_keyed_cutout() {
@@ -331,14 +350,14 @@ module drybox_body() {
                         cube([3.8, vert_lip_t, oled_pcb_h + eps]);
                 }
 
-                // Support-free HX711 vertical C-channel mount (front wall right of OLED, shielded under silica tray)
+                // Support-free HX711 vertical C-channel mount (4.60 mm deep slot clears solder joints + edge SMD cap)
                 translate([58.0, wall - eps, 24.0])
-                    front_wall_c_channel(hx_w, hx_l);
+                    front_wall_c_channel(hx_w, hx_l, slot_depth = hx_slot_depth, lip_overlap = 1.6);
 
                 // Front-bay floor PCB mounts (completely out of the way of spool reloading & cradle drop-in)
                 translate([7.0, 10.0, floor_t])
                     pcb_snap_mount(esp_w, esp_l, esp_t, standoff_h = esp_standoff_h, hook_lip = esp_hook_lip);
-                // Open-ended FRONT PWR perfboard mount (1.78" x 0.74"): both X ends open, 14.2 mm right clearance for overhanging JST
+                // FRONT PWR perfboard mount (1.68" x 0.74"): left end clipped, right end open with 16.8 mm clearance for overhanging JST
                 translate([31.0, 11.5, floor_t])
                     pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
                 // AHT20 tucked into right-front pocket (clear of track, wire channel, cradle drop-in, and ESP32 heat)
@@ -420,6 +439,8 @@ module drybox_body() {
                 translate([16.3, 38.0, floor_t - eps]) embossed_label("ESP32", size = 3.0, height = label_extrude_h + eps);
                 translate([31.0 + front_pwr_w/2, 6.8, floor_t - eps]) embossed_label("FRONT PWR", size = 2.8, height = label_extrude_h + eps);
                 translate([72.0 + aht_w/2, 56.2, floor_t - eps]) embossed_label("AHT20", size = 3.0, height = label_extrude_h + eps);
+                // Raised "SLIDE LOCK" cleanly behind the rear track stop (zero interference with scale_base sliding)
+                translate([cx, 104.0, floor_t - eps]) embossed_label("SLIDE LOCK", size = 3.0, height = label_extrude_h + eps);
                 translate([cx, 205.0, floor_t - eps]) embossed_label("PWR BUS", size = 3.2, height = label_extrude_h + eps);
                 // Interior front wall (+Y inward) & left wall (+X inward)
                 translate([58.0 + hx_w/2, wall - eps, 24.0 + hx_l + 6.0])
@@ -428,7 +449,8 @@ module drybox_body() {
                     rotate([90, 0, 90]) embossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4, height = label_extrude_h + eps);
             }
 
-            translate([cx - oled_win_w/2 - 12, -0.5, 32]) cube([oled_win_w, wall + 1.0, oled_win_h]);
+            // Enlarged 1.05" x 0.572" (26.70 x 14.60 mm) OLED viewing window centered on OLED PCB
+            translate([cx - oled_win_w/2 - 12, -0.5, 30.8]) cube([oled_win_w, wall + 1.0, oled_win_h]);
 
             // Low rear JST-SM ports (Z = 14.0 mm, 55.8 mm behind locked cradle)
             translate([cx - 18, box_l - wall, 14]) jst_sm_keyed_cutout();
@@ -436,9 +458,6 @@ module drybox_body() {
 
             translate([cx, -0.5, 162]) rotate([-90, 0, 0]) cylinder(d = 9.4, h = wall + 6.0);
             translate([cx, -0.1, 162]) rotate([-90, 0, 0]) cylinder(d1 = 10.3, d2 = 9.4, h = 1.6);
-
-            // SLIDE LOCK stays flush-debossed so scale_base glides flat along the track floor
-            translate([cx, 39.5, floor_t - 0.5]) debossed_label("SLIDE LOCK", size = 3.0);
 
             // Discreet part identifier on Z = 0 build-plate face stays flush-debossed for bed adhesion
             translate([cx, 22.0, -0.1])
@@ -790,7 +809,7 @@ else if (part == "pwr_test") {
             translate([5.0, 6.0, 2.0])
                 pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
             translate([fp_pad_w / 2, 2.4, 2.0 - eps])
-                embossed_label("FRONT PWR 1.78x0.74", size = 2.2, height = label_extrude_h + eps);
+                embossed_label("FRONT PWR 1.68x0.74", size = 2.2, height = label_extrude_h + eps);
         }
 }
 else if (part == "assembled") {
