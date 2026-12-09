@@ -1,5 +1,10 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.26 - ALL-PLA, MANIFOLD)
-// Built on v9.25 rounded manifold chassis + tighter JST-SM + 1.22x0.370" PWR BUS + 90-deg rotated NFC
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.27 - ALL-PLA, MANIFOLD)
+// Built on v9.26 rounded manifold chassis + front-open NFC runner + 1.05x0.572" OLED + deeper HX711 + 1.68" FRONT PWR
+// v9.27 floor PCB snap-mount updates:
+//   - Removed all 4 under-board standoff spacers from floor snap mounts (pcb_snap_mount & pcb_open_ends_snap_mount)
+//     so protruding bottom pins/solder joints rest directly on the flat floor without colliding with spacers
+//   - Lowered floor clip clearance (circuit_clear_h) from 3.68 mm to 2.30 mm (0.09" ESP32 pin + solder protrusion)
+//     across ESP32, AHT20, FRONT PWR, and rear PWR BUS while keeping vertical OLED/NFC/HX711 wall slots unchanged
 // v9.26 caliper-measured fitment polish:
 //   - Flipped left-wall NFC L-shaped wire runner so its open side faces FRONT (-Y) instead of rear (+Y)
 //   - Slimmed both side wire runners by 1.0 mm (right trough 4.2 mm pocket, left runner 3.4 mm deep x 5.6 mm wide)
@@ -68,8 +73,9 @@ lid_r_outer = box_r + lid_wall + tol; // 8.65 mm
 lid_r_inner = box_r + tol;            // 6.25 mm
 latch_y_positions = [54.0, 186.0];
 
-// Solder-joint clearance: 0.145" = 3.68 mm
-circuit_clear_h = 3.68;
+// Floor snap-mount pin/solder-joint clearance: 0.090" = 2.30 mm (matches ESP32 bottom pin + solder protrusion)
+// Boards rest directly on their pins on the flat floor (no under-board spacers to collide with edge pins)
+circuit_clear_h = 2.30;
 
 // Calibrated electronics & connector fitment dimensions (mm)
 esp_w = 18.60; esp_l = 23.10; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.65;
@@ -89,7 +95,7 @@ front_pwr_l = 19.20; // 0.74" + 0.40 mm fit clearance
 oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
 oled_win_w = 26.70; oled_win_h = 14.60; // 1.05" (26.67 mm) W x 0.572" (14.53 mm) H screen opening
 
-vert_slot_depth = circuit_clear_h;
+vert_slot_depth = 3.68; // Vertical wall C-channel slot depth for OLED & NFC/RFID PCBs + solder joints
 hx_slot_depth   = 4.60; // Deeper slot for HX711 back solder joints + edge SMD capacitor (without widening width)
 vert_lip_t      = 1.7;
 
@@ -174,21 +180,11 @@ module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
     }
 }
 
+// Spacer-free floor snap mount: protruding bottom pins/solder joints rest on flat floor (no spacer collisions)
 module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
     clip_w = 3.8; arm_t = 1.3;
-    blob_headroom = 0.35;
+    blob_headroom = 0.25;
     total_h = standoff_h + pcb_t + blob_headroom;
-    post_w = 2.2;
-    post_l = 3.2;
-    post_inset = 0.5;
-
-    for (side = [0, 1]) {
-        px = (side == 0) ? post_inset : w - post_inset - post_w;
-        for (frac = [0.25, 0.75]) {
-            translate([px, l * frac - post_l / 2, -eps])
-                cube([post_w, post_l, standoff_h + eps]);
-        }
-    }
 
     for (x = [0, w - 3.0]) {
         translate([x, -1.3, -eps]) cube([3.0, 1.3, total_h + 0.5 + eps]);
@@ -209,24 +205,12 @@ module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65
     }
 }
 
-// Top-down snap-in floor mount with LEFT end-stop + snap-hook (prevents board sliding out)
+// Spacer-free top-down snap-in floor mount with LEFT end-stop + snap-hook (prevents board sliding out)
 // and RIGHT end (X = w) 100% open for overhanging side JST connector
 module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
     clip_w = 5.0; arm_t = 1.3;
-    blob_headroom = 0.35;
+    blob_headroom = 0.25;
     total_h = standoff_h + pcb_t + blob_headroom;
-    post_w = 3.2;
-    post_l = 2.4;
-    post_inset_y = 0.5;
-    post_inset_x = 1.5;
-
-    // 4 corner standoffs tucked directly underneath the exact 1.68" x 0.74" board
-    for (fx = [post_inset_x, w - post_inset_x - post_w]) {
-        for (fy = [post_inset_y, l - post_inset_y - post_l]) {
-            translate([fx, fy, -eps])
-                cube([post_w, post_l, standoff_h + eps]);
-        }
-    }
 
     // Left-end retaining stop & flexible snap-hook (X = -arm_t) so the board cannot slide out
     translate([-arm_t, l/2 - clip_w/2, -eps])
