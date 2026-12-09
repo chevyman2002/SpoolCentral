@@ -288,21 +288,41 @@ async function viewDash() {
     <button class="p btn-sm" data-refresh-desiccant="${esc(desiccantNodes[0].node_id)}">Mark Desiccant Refreshed</button>
   </div>` : '';
 
-  const missingTagNodes = rfidEnabled ? lastDashNodes.filter(p => p.missing_tag && !p.spool_id && !p.current_nfc_uid) : [];
+  const readDismissedList = key => {
+    try { const arr = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(arr) ? arr : []; }
+    catch { return []; }
+  };
+  const writeDismissedList = (key, arr) => {
+    try { localStorage.setItem(key, JSON.stringify([...new Set(arr)])); } catch {}
+  };
+
+  const rawMissingTagNodes = rfidEnabled ? lastDashNodes.filter(p => p.missing_tag && !p.spool_id && !p.current_nfc_uid) : [];
+  const activeMissingIds = new Set(rawMissingTagNodes.map(p => p.node_id));
+  const dismissedMissing = readDismissedList('sc_dismissed_missing_tags').filter(id => activeMissingIds.has(id));
+  writeDismissedList('sc_dismissed_missing_tags', dismissedMissing);
+  const dismissedMissingSet = new Set(dismissedMissing);
+  const missingTagNodes = rawMissingTagNodes.filter(p => !dismissedMissingSet.has(p.node_id));
+
   const missingTagBanner = missingTagNodes.length ? `<div class="alert-banner" style="border-color:var(--warn);background:rgba(196,115,26,0.14);flex-direction:column;align-items:stretch;gap:8px">
-    <div class="row" style="flex-wrap:wrap">
-      <b>🏷️ Missing RFID Tag Detected (${missingTagNodes.length})</b>
-      <span class="mute">A spool is loaded without a readable NFC tag. Identify it manually or disable RFID alerts in Settings.</span>
+    <div class="row" style="flex-wrap:wrap;justify-content:space-between;gap:8px">
+      <div>
+        <b>🏷️ Missing / Unreadable RFID Tag Detected (${missingTagNodes.length})</b>
+        <div class="mute">A spool is loaded without a readable NFC tag. You can dismiss this banner and identify it later from the node card below.</div>
+      </div>
+      <button type="button" class="s btn-sm" id="dashDismissAllMissing" title="Dismiss banner (you can still identify the spool from the node card)">✕ Dismiss</button>
     </div>
     ${missingTagNodes.map(p => {
       const prnInfo = p.linked_printer_name
         ? `${p.linked_printer_name}${p.linked_slot_label ? ` · ${p.linked_slot_label}` : (p.linked_slot_number ? ` · Slot ${p.linked_slot_number}` : '')}`
         : (p.printer_label || 'Unlinked node');
-      return `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+      return `<div class="row" style="flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line);gap:8px">
         <div>
           <b>${esc(p.bay_name)}</b> <span class="mute">on <b>${esc(prnInfo)}</b> · ${p.gross_weight_g != null ? Number(p.gross_weight_g).toFixed(1) + ' g gross' : 'spool detected'}</span>
         </div>
-        <button type="button" class="p btn-sm" data-manual-spool="${esc(p.node_id)}">Identify Spool Manually</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="p btn-sm" data-manual-spool="${esc(p.node_id)}">Identify Spool Manually</button>
+          <button type="button" class="s btn-sm" data-dismiss-missing="${esc(p.node_id)}" title="Dismiss banner for this node">✕ Dismiss</button>
+        </div>
       </div>`;
     }).join('')}
   </div>` : '';
@@ -434,13 +454,22 @@ async function viewDash() {
     </div>` : ''}
   </div>` : '';
 
-  const unassigned = lastDashNodes.filter(p => p.current_nfc_uid && !p.spool_id);
+  const rawUnassigned = lastDashNodes.filter(p => p.current_nfc_uid && !p.spool_id);
+  const activeUnassignedKeys = new Set(rawUnassigned.map(p => `${p.node_id}:${p.current_nfc_uid}`));
+  const dismissedUnassigned = readDismissedList('sc_dismissed_unassigned_tags').filter(k => activeUnassignedKeys.has(k));
+  writeDismissedList('sc_dismissed_unassigned_tags', dismissedUnassigned);
+  const dismissedUnassignedSet = new Set(dismissedUnassigned);
+  const unassigned = rawUnassigned.filter(p => !dismissedUnassignedSet.has(`${p.node_id}:${p.current_nfc_uid}`));
+
   const banner = recentUpdateBanner + updateBanner + offlineBanner + discoveredBanner + swapBanner + missingTagBanner + desiccantBanner + (unassigned.length ? `<div class="alert-banner">
     <div>
       <b>⚠️ Unassigned NFC Tag Detected:</b> ${esc(unassigned.map(p => `${p.bay_name} (${p.current_nfc_uid})`).join(', '))}
-      <div class="mute">NTAG215 tag placed on drybox scale. Link to an existing or new spool to enable live tracking.</div>
+      <div class="mute">Unlinked NFC tag placed on drybox scale. Link it now or dismiss this banner and link later from the node card.</div>
     </div>
-    <button class="p btn-sm" data-quick-assign="${esc(unassigned[0].node_id)}" data-nfc="${esc(unassigned[0].current_nfc_uid)}">Link to Spool</button>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="p btn-sm" data-quick-assign="${esc(unassigned[0].node_id)}" data-nfc="${esc(unassigned[0].current_nfc_uid)}">Link to Spool</button>
+      <button type="button" class="s btn-sm" id="dashDismissUnassigned" title="Dismiss banner (you can still link the tag from the node card)">✕ Dismiss</button>
+    </div>
   </div>` : '');
 
   // Zone grouping & filter bar
@@ -854,6 +883,21 @@ async function viewDash() {
   $('#dashDismissAvailUpd')?.addEventListener('click', e => {
     const sig = e.currentTarget.dataset.availSig || '';
     if (sig) localStorage.setItem('sc_dismissed_avail_update', sig);
+    viewDash();
+  });
+  $('#dashDismissAllMissing')?.addEventListener('click', () => {
+    writeDismissedList('sc_dismissed_missing_tags', [...dismissedMissing, ...missingTagNodes.map(p => p.node_id)]);
+    viewDash();
+  });
+  document.querySelectorAll('[data-dismiss-missing]').forEach(btn => {
+    btn.onclick = () => {
+      const nid = btn.dataset.dismissMissing;
+      if (nid) writeDismissedList('sc_dismissed_missing_tags', [...dismissedMissing, nid]);
+      viewDash();
+    };
+  });
+  $('#dashDismissUnassigned')?.addEventListener('click', () => {
+    writeDismissedList('sc_dismissed_unassigned_tags', [...dismissedUnassigned, ...unassigned.map(p => `${p.node_id}:${p.current_nfc_uid}`)]);
     viewDash();
   });
   $('#dashDismissUpdNotice')?.addEventListener('click', async e => {

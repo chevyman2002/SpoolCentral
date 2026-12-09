@@ -1,5 +1,9 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.27 - ALL-PLA, MANIFOLD)
-// Built on v9.26 rounded manifold chassis + front-open NFC runner + 1.05x0.572" OLED + deeper HX711 + 1.68" FRONT PWR
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.28 - ALL-PLA, MANIFOLD)
+// Built on v9.27 rounded manifold chassis + spacer-free 0.09" floor snap mounts
+// v9.28 wire-retention update:
+//   - Added 3 support-free partial retaining dowels (spaced top/mid/bottom along the open front mouth of wall_wire_channel_z)
+//     protruding 1.4 mm from the inner wall (leaving a 2.0 mm squeeze gap to the retaining flange) so wires squeeze in/out
+//     easily without popping out of the side
 // v9.27 floor PCB snap-mount updates:
 //   - Removed all 4 under-board standoff spacers from floor snap mounts (pcb_snap_mount & pcb_open_ends_snap_mount)
 //     so protruding bottom pins/solder joints rest directly on the flat floor without colliding with spacers
@@ -171,12 +175,25 @@ module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
             translate([0, 0, -total_d]) cube([eps + 0.1, total_w, 0.2]);
             cube([total_d + eps, total_w, 0.2]);
         }
-        // Horizontal standoff leg of the L at REAR (+Y), leaving FRONT (-Y) 100% open
+        // Horizontal standoff leg of the L at REAR (+Y), leaving FRONT (-Y) open for tool-free wire tuck
         translate([0, total_w - leg_t, 0])
             cube([total_d + eps, leg_t, ch_h]);
-        // Parallel retaining flange of the L (open on -Y front side for tool-free wire tuck)
+        // Parallel retaining flange of the L
         translate([pocket_d + eps, 0, 0])
             cube([leg_t, total_w, ch_h]);
+        // 3 support-free partial retaining dowels along open front (-Y) mouth (1.4 mm protrusion -> 2.0 mm squeeze gap)
+        dowel_d   = 2.4;
+        dowel_pro = 1.4;
+        for (frac = [0.18, 0.50, 0.82]) {
+            dz = ch_h * frac;
+            hull() {
+                translate([0, 0.2, dz - dowel_d/2 - dowel_pro])
+                    cube([eps + 0.1, dowel_d - 0.4, 0.2]);
+                translate([0, dowel_d/2, dz])
+                    rotate([0, 90, 0])
+                        cylinder(d = dowel_d, h = eps + dowel_pro);
+            }
+        }
     }
 }
 
