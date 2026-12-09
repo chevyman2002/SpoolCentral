@@ -41,7 +41,7 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 > **Build Documentation:** See the complete **[Hardware Bill of Materials (`docs/HARDWARE_BOM.md`)](docs/HARDWARE_BOM.md)** (parts list, 5V daisy-chain PSU sizing, and DIY/kit cost breakdown), the **[Wiring Diagrams & Assembly Guide (`docs/WIRING_AND_ASSEMBLY.md`)](docs/WIRING_AND_ASSEMBLY.md)** (Mermaid schematics, print settings, and calibration walkthrough), and the **[Solderless Carrier PCB v1.0 Package (`hardware/carrier-pcb/README.md`)](hardware/carrier-pcb/README.md)**.
 
 ### Modular Hardware Ecosystem
-- **Flagship Smart Drybox Node (`openscad/SpoolCentral-Node_v9.28.scad`):** 100% support-free airtight filament drybox (`<= 249 mm` print bed) with integrated 4-roller load-cell cradle, removable desiccant cartridge, PC4-M10 Bowden coupler, and parametric side-wall PN5180 / PN532 RFID pocket.
+- **Flagship Smart Drybox Node (`openscad/SpoolCentral-Node_v9.29.scad`):** 100% support-free airtight filament drybox (`<= 249 mm` print bed) with integrated 4-roller load-cell cradle, removable desiccant cartridge, PC4-M10 Bowden coupler, and parametric side-wall PN5180 / PN532 RFID pocket.
 - **Universal Drop-In Scale Puck (`openscad/SpoolCentral-ScalePuck_v1.0.scad`):** Ultra-compact drop-in load-cell & telemetry base (`~90–140 g` filament) that retrofits **4L cereal dryboxes**, **IKEA Samla tubs**, **Polymaker PolyDryer boxes**, and **open filament shelf racks** using the exact same ESP32-C3 firmware and calibration wizard.
 - **SpoolCentral Carrier PCB v1.0 (`hardware/carrier-pcb/`):** Solderless `54 × 38 mm` 2-layer JLCPCB-ready carrier board (`4 × M2.5` @ `48 × 32 mm` pitch — drops into both the Flagship Drybox and Scale Puck!). Includes KiCad 8 schematic (`SpoolCentral-Carrier-v1.0.kicad_sch`), JLCPCB SMT BOM (`bom_jlcpcb.csv`), `SMBJ5.0A` TVS + `470 µF / 16V` bulk filtering, `>= 4 A` 5V daisy-chain bus, dual 8-pin ESP32-C3 SuperMini sockets, and keyed `JST-XH` headers (`J1`–`J8`) for zero-soldering kit assembly (`~$2.80–$3.50/board` in qty 50).
 
@@ -99,7 +99,7 @@ docker compose -f docker-compose.sqlite.yml up -d
 
 ## Flashing an ESP32-C3 Node
 
-> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.28.scad` & `SpoolCentral-ScalePuck_v1.0.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
+> For full wiring schematics, 3D printing instructions (`SpoolCentral-Node_v9.29.scad` & `SpoolCentral-ScalePuck_v1.0.scad`), and 2-point scale calibration steps, see **[docs/WIRING_AND_ASSEMBLY.md](docs/WIRING_AND_ASSEMBLY.md)** and **[docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md)**.
 
 ### Option A: 1-Click Browser USB Flasher (Recommended — No IDE Required)
 1. Stage the latest ESP32-C3 release in **Settings → Automatic Software & ESP32 OTA Updates** (or upload a `.bin`).
@@ -162,7 +162,7 @@ SpoolCentral/
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
 ├── hardware/carrier-pcb/        # Solderless JLCPCB Carrier PCB v1.0 (KiCad 8 schematic, bom_jlcpcb.csv, README)
-├── openscad/                    # Parametric CAD: Flagship Drybox (SpoolCentral-Node_v9.28.scad) & Scale Puck (SpoolCentral-ScalePuck_v1.0.scad)
+├── openscad/                    # Parametric CAD: Flagship Drybox (SpoolCentral-Node_v9.29.scad) & Scale Puck (SpoolCentral-ScalePuck_v1.0.scad)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```

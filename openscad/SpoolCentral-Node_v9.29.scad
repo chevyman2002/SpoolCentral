@@ -1,5 +1,8 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.28 - ALL-PLA, MANIFOLD)
-// Built on v9.27 rounded manifold chassis + spacer-free 0.09" floor snap mounts
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.29 - ALL-PLA, MANIFOLD)
+// Built on v9.28 rounded manifold chassis + 3 NFC wire-runner dowels + spacer-free 0.09" floor snap mounts
+// v9.29 FRONT PWR retention update:
+//   - Added right-end PCB-edge stop bar (flush with PCB top so overhanging top JST clears freely)
+//     plus 2 right-corner snap-hooks (13.6 mm center clearance notch) so the FRONT PWR board cannot slide out either end
 // v9.28 wire-retention update:
 //   - Added 3 support-free partial retaining dowels (spaced top/mid/bottom along the open front mouth of wall_wire_channel_z)
 //     protruding 1.4 mm from the inner wall (leaving a 2.0 mm squeeze gap to the retaining flange) so wires squeeze in/out
@@ -222,14 +225,18 @@ module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65
     }
 }
 
-// Spacer-free top-down snap-in floor mount with LEFT end-stop + snap-hook (prevents board sliding out)
-// and RIGHT end (X = w) 100% open for overhanging side JST connector
+// Spacer-free top-down snap-in floor mount for FRONT PWR:
+// - Left end (X = -arm_t): centered flexible snap-hook
+// - Right end (X = w): full-width low PCB-edge stop bar (flush with PCB top so overhanging JST clears over it)
+//   plus 2 corner snap-hooks (13.6 mm open center notch) so the board cannot slide out either end
 module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
     clip_w = 5.0; arm_t = 1.3;
+    corner_clip_w = 2.8;
     blob_headroom = 0.25;
-    total_h = standoff_h + pcb_t + blob_headroom;
+    pcb_top_h = standoff_h + pcb_t;
+    total_h = pcb_top_h + blob_headroom;
 
-    // Left-end retaining stop & flexible snap-hook (X = -arm_t) so the board cannot slide out
+    // Left-end retaining stop & flexible snap-hook (X = -arm_t)
     translate([-arm_t, l/2 - clip_w/2, -eps])
         cube([arm_t, clip_w, total_h + 1.2 + eps]);
     hull() {
@@ -237,6 +244,21 @@ module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_
             cube([hook_lip, clip_w, 0.65]);
         translate([-arm_t, l/2 - clip_w/2, total_h + 0.65])
             cube([arm_t, clip_w, 0.65]);
+    }
+
+    // Right-end low PCB-edge stop bar (stops sliding while clearing top-mounted overhanging JST connector)
+    translate([w, 0, -eps])
+        cube([arm_t, l, pcb_top_h + eps]);
+    // 2 right-corner snap-hooks leaving a 13.6 mm center clearance notch above the PCB
+    for (cy_corner = [0, l - corner_clip_w]) {
+        translate([w, cy_corner, -eps])
+            cube([arm_t, corner_clip_w, total_h + 1.2 + eps]);
+        hull() {
+            translate([w - hook_lip, cy_corner, total_h])
+                cube([hook_lip, corner_clip_w, 0.65]);
+            translate([w, cy_corner, total_h + 0.65])
+                cube([arm_t, corner_clip_w, 0.65]);
+        }
     }
 
     // 4 flexible snap-hook arms along front (Y = -arm_t) and rear (Y = l) long edges
