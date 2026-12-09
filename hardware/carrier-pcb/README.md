@@ -3,7 +3,7 @@
 **Board Dimensions:** `54.0 × 38.0 mm` | **Stackup:** 2-Layer `1.6 mm` FR-4 | **Mounting:** `4 × M2.5` (`48.0 × 32.0 mm` pitch)
 **Target Firmware:** [`esp32-C3-SuperMini/SpoolCentral-Node.ino`](../../esp32-C3-SuperMini/SpoolCentral-Node.ino) (`v8.8` — Unified Hub/Node, Auto-Detect PN5180 / PN532)
 **Compatible Enclosures:**
-- **Flagship Smart Drybox Node** ([`openscad/SpoolCentral-Node_v9.24.scad`](../../openscad/SpoolCentral-Node_v9.24.scad))
+- **Flagship Smart Drybox Node** ([`openscad/SpoolCentral-Node_v9.25.scad`](../../openscad/SpoolCentral-Node_v9.25.scad))
 - **Universal Drop-In Scale Puck** ([`openscad/SpoolCentral-ScalePuck_v1.0.scad`](../../openscad/SpoolCentral-ScalePuck_v1.0.scad))
 
 The **SpoolCentral Carrier PCB v1.0** replaces the two hand-wired perfboards (`PWR BUS` + `FRONT PWR`) and all loose jumper splices with a single compact, plug-and-play carrier board. Kit buyers and print-farm operators simply drop an **ESP32-C3 SuperMini** into the dual 8-pin female sockets and plug in pre-crimped JST harnesses — **zero soldering required** for end-user assembly.
@@ -15,7 +15,7 @@ The **SpoolCentral Carrier PCB v1.0** replaces the two hand-wired perfboards (`P
 | Parameter | Specification | Notes |
 |---|---|---|
 | **PCB Outline** | `54.0 × 38.0 mm` (2.0 mm corner radii) | Compact rectangular footprint |
-| **Mounting Pattern** | `4 × M2.5` (`2.7 mm` holes) at `48.0 × 32.0 mm` pitch | `3.0 mm` edge inset; drop-in match for Flagship Node `v9.24` and Scale Puck `v1.0` |
+| **Mounting Pattern** | `4 × M2.5` (`2.7 mm` holes) at `48.0 × 32.0 mm` pitch | `3.0 mm` edge inset; drop-in match for Flagship Node `v9.25` and Scale Puck `v1.0` |
 | **Layer Stackup** | 2-Layer FR-4, `1.6 mm` thickness, Lead-Free HASL or ENIG | Matte black solder mask + crisp white silkscreen recommended |
 | **Copper Weight** | `1 oz` standard (wide `2.5 mm` stitched `5V`/`GND` bus pours rated `>= 4 A`) or `2 oz` option | Supports **8+ daisy-chained nodes** on a single `5V 5A` PSU |
 | **Power Protection** | `D1` `SMBJ5.0A` TVS diode + `C1` `470 µF / 16V` electrolytic + `C2/C3` `100 nF` ceramics | Suppresses surge transients, Wi-Fi TX brownouts, and HX711 load-cell jitter |

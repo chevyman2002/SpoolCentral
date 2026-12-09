@@ -1,5 +1,10 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.24 - ALL-PLA, MANIFOLD)
-// Built on v9.23 rounded manifold chassis + center-straddle cradle + vertical front-wall HX711 + open-ended FRONT PWR
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.25 - ALL-PLA, MANIFOLD)
+// Built on v9.24 rounded manifold chassis + 1.0 mm raised labels + open L-shaped wire tuck runners
+// v9.25 fitment refinements:
+//   - Tightened JST-SM inner ear-lock cutout width by 0.035" (12.70 -> 11.81 mm) to eliminate side-to-side slop
+//   - Updated rear PWR BUS mount to 1.22" x 0.370" (31.00 x 9.40 mm)
+//   - Rotated RFID/NFC vertical C-channel 90 deg (PN532: 41.14 W x 43.53 H; PN5180: 38.40 W x 40.40 H)
+//     and split the bottom ledge with a 16.0 mm center pass-through notch so 4-pin headers exit straight down to the wire runner
 // v9.24 printability & wiring updates:
 //   - Inverted readable text labels to crisp 1.0 mm raised/protruding relief (label_extrude_h = 1.0) for high legibility
 //     (mechanically flat mating/build-plate faces: Z=0 underside, lid top, load-cell BASE/CRADLE, SLIDE LOCK, and ROLLER/AXLE remain flush)
@@ -14,7 +19,7 @@
 // part = "all" (all 14 labeled PLA parts separated cleanly for single .3mf export)
 // Also supports: "box" | "lid" | "cradle" | "tray" | "plate1" | "plate2" | "assembled" | "pwr_test"
 part = "all";
-rfid_type = "pn532"; // "pn532" (43.2 x 40.8 mm) | "pn5180" (40.0 x 38.0 mm)
+rfid_type = "pn532"; // "pn532" (41.14 W x 43.53 H mm, rotated 90 deg) | "pn5180" (38.40 W x 40.40 H mm)
 
 $fn = 28;
 tol = 0.25;
@@ -62,13 +67,14 @@ circuit_clear_h = 3.68;
 // Calibrated electronics & connector fitment dimensions (mm)
 esp_w = 18.60; esp_l = 23.10; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.65;
 hx_w  = 21.10; hx_l  = 34.60; hx_t  = 1.8; hx_standoff_h  = circuit_clear_h; hx_hook_lip  = 0.65;
-pn_w  = 43.53; pn_h  = 41.14; pn_t  = 1.8;
-pn5180_w = 40.40; pn5180_h = 38.40;
+// NFC/RFID rotated 90 deg so 4-pin header points straight down into the vertical wire runner
+pn_w  = 41.14; pn_h  = 43.53; pn_t  = 1.8;
+pn5180_w = 38.40; pn5180_h = 40.40;
 rfid_w = (rfid_type == "pn5180") ? pn5180_w : pn_w;
 rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
 aht_w = 10.77; aht_l = 15.29; aht_t = 1.8;
-// Rear power distribution perfboard (1.12" W = 28.45 mm, 0.33" D = 8.38 mm + 0.35 mm clearance)
-pwr_pcb_w = 28.80; pwr_pcb_l = 8.75; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
+// Rear power distribution perfboard (1.22" W = 31.00 mm, 0.370" D = 9.40 mm)
+pwr_pcb_w = 31.00; pwr_pcb_l = 9.40; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
 // Front power distribution perfboard (1.78" W = 45.21 mm, 0.74" D = 18.80 mm + ~0.40 mm fit clearance)
 // Uses open-ended floor snap mount so a JST connector overhanging either width-wise end drops straight in
 front_pwr_w = 45.60; // 1.78" + 0.39 mm fit clearance
@@ -81,7 +87,7 @@ vert_lip_t      = 1.7;
 
 // Verified JST-SM keyed male connector cutout (1.4 mm inner bulkhead + open outer female pocket)
 jst_bulkhead_t = 1.40;
-jst_male_w     = 12.70; // 0.500" exact ear-lock width
+jst_male_w     = 11.81; // 0.465" (tightened by 0.035" / 0.89 mm from 12.70 mm to eliminate side-to-side slop)
 jst_body_h     = 5.30;  // 0.200" + 0.22 mm clearance
 jst_latch_w    = 3.80;
 jst_latch_h    = 1.02;  // 0.040" notch height
@@ -378,11 +384,16 @@ module drybox_body() {
                 translate([cx - pwr_pcb_w/2, 212.0, floor_t])
                     pcb_snap_mount(pwr_pcb_w, pwr_pcb_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
 
-                // Support-free RFID vertical C-channel cradle (open top, centered on spool hub Z = 120.5)
+                // Support-free RFID vertical C-channel cradle (open top, rotated 90 deg, centered on spool hub Z = 120.5)
+                // Split bottom ledge leaves a 16.0 mm center pass-through notch so 4-pin header exits straight down into wire runner
+                rfid_pin_notch_w = 16.0;
+                rfid_ledge_w     = (rfid_w + 4.0 - rfid_pin_notch_w) / 2;
                 translate([wall - eps, spool_center_y - rfid_w/2, spool_center_z - rfid_h/2]) {
-                    hull() {
-                        translate([0, -2.0, -(2.0 + chan_total)]) cube([eps + 0.1, rfid_w + 4.0, 0.2]);
-                        translate([0, -2.0, -2.0]) cube([chan_total + eps, rfid_w + 4.0, 2.0]);
+                    for (ly = [-2.0, rfid_w + 2.0 - rfid_ledge_w]) {
+                        hull() {
+                            translate([0, ly, -(2.0 + chan_total)]) cube([eps + 0.1, rfid_ledge_w, 0.2]);
+                            translate([0, ly, -2.0]) cube([chan_total + eps, rfid_ledge_w, 2.0]);
+                        }
                     }
                     translate([0, -2.0, -eps]) cube([chan_total + eps, 2.0, rfid_h + eps]);
                     translate([0, rfid_w, -eps]) cube([chan_total + eps, 2.0, rfid_h + eps]);
