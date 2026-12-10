@@ -1,5 +1,12 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.29 - ALL-PLA, MANIFOLD)
-// Built on v9.28 rounded manifold chassis + 3 NFC wire-runner dowels + spacer-free 0.09" floor snap mounts
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.30 - ALL-PLA, MANIFOLD)
+// Built on v9.29 rounded manifold chassis + right-end FRONT PWR stop + 3 NFC runner dowels
+// v9.30 fitment & routing polish:
+//   - Raised OLED viewing window +2.0 mm (Z = 32.8..47.6 mm, 26.70 x 14.80 mm) to match 0.335" PCB-to-screen offset
+//   - Redesigned floor snap clips with 2.6x more flexible 0.95 mm spring arms, smooth 45-deg lead-in ramps, and deeper
+//     0.90-0.95 mm locking hooks; opened ESP32 pocket to 18.90 x 23.30 mm and snugged FRONT PWR to 42.95 x 19.05 mm
+//   - Added ESP32 snap mount to "pwr_test" coupon alongside PWR BUS & FRONT PWR for 5-minute test-fitting
+//   - Added open-top horizontal L-trough wire runner along the LEFT inner wall (Y = 38..130.5 mm, Z = 32 mm)
+//     leading directly from the front electronics bay into the vertical NFC wire runner
 // v9.29 FRONT PWR retention update:
 //   - Added right-end PCB-edge stop bar (flush with PCB top so overhanging top JST clears freely)
 //     plus 2 right-corner snap-hooks (13.6 mm center clearance notch) so the FRONT PWR board cannot slide out either end
@@ -85,8 +92,8 @@ latch_y_positions = [54.0, 186.0];
 circuit_clear_h = 2.30;
 
 // Calibrated electronics & connector fitment dimensions (mm)
-esp_w = 18.60; esp_l = 23.10; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.65;
-hx_w  = 21.10; hx_l  = 34.60; hx_t  = 1.8; hx_standoff_h  = circuit_clear_h; hx_hook_lip  = 0.65;
+esp_w = 18.90; esp_l = 23.30; esp_t = 1.4; esp_standoff_h = circuit_clear_h; esp_hook_lip = 0.90;
+hx_w  = 21.10; hx_l  = 34.60; hx_t  = 1.8; hx_standoff_h  = circuit_clear_h; hx_hook_lip  = 0.90;
 // NFC/RFID rotated 90 deg so 4-pin header points straight down into the vertical wire runner
 pn_w  = 41.14; pn_h  = 43.53; pn_t  = 1.8;
 pn5180_w = 38.40; pn5180_h = 40.40;
@@ -94,13 +101,13 @@ rfid_w = (rfid_type == "pn5180") ? pn5180_w : pn_w;
 rfid_h = (rfid_type == "pn5180") ? pn5180_h : pn_h;
 aht_w = 10.77; aht_l = 15.29; aht_t = 1.8;
 // Rear power distribution perfboard (1.22" W = 31.00 mm, 0.370" D = 9.40 mm)
-pwr_pcb_w = 31.00; pwr_pcb_l = 9.40; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.65;
-// Front power distribution perfboard (1.68" W = 42.67 mm + 0.33 mm fit clearance, 0.74" D = 18.80 mm + 0.40 mm)
-// Left end has stop + snap-hook so board cannot slide out; right end stays open for overhanging side JST connector
-front_pwr_w = 43.00; // 1.68" + 0.33 mm fit clearance
-front_pwr_l = 19.20; // 0.74" + 0.40 mm fit clearance
+pwr_pcb_w = 31.00; pwr_pcb_l = 9.40; pwr_pcb_t = 1.6; pwr_pcb_standoff_h = circuit_clear_h; pwr_pcb_hook_lip = 0.90;
+// Front power distribution perfboard (1.68" W = 42.67 mm + 0.28 mm, 0.74" D = 18.80 mm + 0.25 mm snug snap fit)
+front_pwr_w = 42.95; // 1.68" + 0.28 mm snug fit
+front_pwr_l = 19.05; // 0.74" + 0.25 mm snug fit
+front_pwr_hook_lip = 0.95;
 oled_pcb_w = 28.1; oled_pcb_h = 28.6; oled_pcb_t = 1.8;
-oled_win_w = 26.70; oled_win_h = 14.60; // 1.05" (26.67 mm) W x 0.572" (14.53 mm) H screen opening
+oled_win_w = 26.70; oled_win_h = 14.80; // 1.05" (26.67 mm) W x 0.583" (14.80 mm) H screen opening
 
 vert_slot_depth = 3.68; // Vertical wall C-channel slot depth for OLED & NFC/RFID PCBs + solder joints
 hx_slot_depth   = 4.60; // Deeper slot for HX711 back solder joints + edge SMD capacitor (without widening width)
@@ -161,6 +168,28 @@ module floor_wire_channel_y(x_outer, y_start, y_end, z_shelf) {
     }
 }
 
+// Open-top right-angle L-shaped wire tuck trough on LEFT inner wall (X = x_inner, Z = z_shelf)
+// Routes wires cleanly from front electronics bay (Y = 38) directly into the front-open vertical NFC wire runner (Y = 130.5)
+module left_wall_wire_channel_y(x_inner, y_start, y_end, z_shelf) {
+    pocket_w = 4.2;
+    wall_t   = 1.4;
+    total_w  = pocket_w + wall_t; // 5.6 mm (X = 3.2..8.8, 3.2 mm outside widest 70 mm spool flange)
+    lip_h    = 8.0;
+    ch_l     = y_end - y_start;
+
+    translate([x_inner - eps, y_start, z_shelf]) {
+        // Support-free 45-deg bottom chamfer shelf supporting the L-trough
+        hull() {
+            translate([0, 0, -total_w])
+                cube([eps + 0.1, ch_l, 0.2]);
+            cube([total_w + eps, ch_l, 1.4]);
+        }
+        // Vertical retaining flange of the L (100% open top for drop-in wire routing)
+        translate([pocket_w + eps, 0, 1.4 - eps])
+            cube([wall_t, ch_l, lip_h + eps]);
+    }
+}
+
 // Open-side right-angle L-shaped vertical wall wire tuck runner on left inner wall (X = x_pos)
 // Slimmed interior pocket: 3.4 mm (X) x 5.6 mm (Y) = 19.0 mm^2 (2 wires side-by-side + 2 stacked)
 // Completely open on FRONT (-Y) side so wires slide straight behind the L-flange from the front without removing connectors
@@ -200,64 +229,67 @@ module wall_wire_channel_z(x_pos, y_center, z_bot, z_top) {
     }
 }
 
-// Spacer-free floor snap mount: protruding bottom pins/solder joints rest on flat floor (no spacer collisions)
-module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
-    clip_w = 3.8; arm_t = 1.3;
+// Spacer-free floor snap mount with flexible 0.95 mm spring arms & 45-deg lead-in ramps
+// Protruding bottom pins/solder joints rest directly on flat floor (no spacer collisions)
+module pcb_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.90) {
+    clip_w = 4.2; arm_t = 0.95;
     blob_headroom = 0.25;
     total_h = standoff_h + pcb_t + blob_headroom;
+    ramp_h = 1.10;
 
     for (x = [0, w - 3.0]) {
-        translate([x, -1.3, -eps]) cube([3.0, 1.3, total_h + 0.5 + eps]);
-        translate([x, l, -eps])    cube([3.0, 1.3, total_h + 0.5 + eps]);
+        translate([x, -1.2, -eps]) cube([3.0, 1.2, total_h + 0.4 + eps]);
+        translate([x, l, -eps])    cube([3.0, 1.2, total_h + 0.4 + eps]);
     }
 
     for (side = [0, 1]) {
         x_arm = (side == 0) ? -arm_t : w;
         x_lip = (side == 0) ? 0 : w - hook_lip;
         translate([x_arm, l/2 - clip_w/2, -eps])
-            cube([arm_t, clip_w, total_h + 1.2 + eps]);
+            cube([arm_t, clip_w, total_h + ramp_h + 0.4 + eps]);
         hull() {
             translate([x_lip, l/2 - clip_w/2, total_h])
-                cube([hook_lip, clip_w, 0.65]);
-            translate([x_arm, l/2 - clip_w/2, total_h + 0.65])
-                cube([arm_t, clip_w, 0.65]);
+                cube([hook_lip, clip_w, 0.45]);
+            translate([x_arm, l/2 - clip_w/2, total_h + ramp_h])
+                cube([arm_t, clip_w, 0.40]);
         }
     }
 }
 
-// Spacer-free top-down snap-in floor mount for FRONT PWR:
+// Spacer-free top-down snap-in floor mount for FRONT PWR with flexible 0.95 mm spring arms:
 // - Left end (X = -arm_t): centered flexible snap-hook
 // - Right end (X = w): full-width low PCB-edge stop bar (flush with PCB top so overhanging JST clears over it)
-//   plus 2 corner snap-hooks (13.6 mm open center notch) so the board cannot slide out either end
-module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.65) {
-    clip_w = 5.0; arm_t = 1.3;
+//   plus 2 corner snap-hooks (13.4 mm open center notch) so the board cannot slide out either end
+module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_lip = 0.95) {
+    clip_w = 5.0; arm_t = 0.95;
     corner_clip_w = 2.8;
     blob_headroom = 0.25;
     pcb_top_h = standoff_h + pcb_t;
     total_h = pcb_top_h + blob_headroom;
+    ramp_h = 1.10;
 
     // Left-end retaining stop & flexible snap-hook (X = -arm_t)
     translate([-arm_t, l/2 - clip_w/2, -eps])
-        cube([arm_t, clip_w, total_h + 1.2 + eps]);
+        cube([arm_t, clip_w, total_h + ramp_h + 0.4 + eps]);
     hull() {
         translate([0, l/2 - clip_w/2, total_h])
-            cube([hook_lip, clip_w, 0.65]);
-        translate([-arm_t, l/2 - clip_w/2, total_h + 0.65])
-            cube([arm_t, clip_w, 0.65]);
+            cube([hook_lip, clip_w, 0.45]);
+        translate([-arm_t, l/2 - clip_w/2, total_h + ramp_h])
+            cube([arm_t, clip_w, 0.40]);
     }
 
     // Right-end low PCB-edge stop bar (stops sliding while clearing top-mounted overhanging JST connector)
     translate([w, 0, -eps])
         cube([arm_t, l, pcb_top_h + eps]);
-    // 2 right-corner snap-hooks leaving a 13.6 mm center clearance notch above the PCB
+    // 2 right-corner snap-hooks leaving a 13.4 mm center clearance notch above the PCB
     for (cy_corner = [0, l - corner_clip_w]) {
         translate([w, cy_corner, -eps])
-            cube([arm_t, corner_clip_w, total_h + 1.2 + eps]);
+            cube([arm_t, corner_clip_w, total_h + ramp_h + 0.4 + eps]);
         hull() {
             translate([w - hook_lip, cy_corner, total_h])
-                cube([hook_lip, corner_clip_w, 0.65]);
-            translate([w, cy_corner, total_h + 0.65])
-                cube([arm_t, corner_clip_w, 0.65]);
+                cube([hook_lip, corner_clip_w, 0.45]);
+            translate([w, cy_corner, total_h + ramp_h])
+                cube([arm_t, corner_clip_w, 0.40]);
         }
     }
 
@@ -268,12 +300,12 @@ module pcb_open_ends_snap_mount(w, l, pcb_t, standoff_h = circuit_clear_h, hook_
             y_arm = (side == 0) ? -arm_t : l;
             y_lip = (side == 0) ? 0 : l - hook_lip;
             translate([cx_clip, y_arm, -eps])
-                cube([clip_w, arm_t, total_h + 1.2 + eps]);
+                cube([clip_w, arm_t, total_h + ramp_h + 0.4 + eps]);
             hull() {
                 translate([cx_clip, y_lip, total_h])
-                    cube([clip_w, hook_lip, 0.65]);
-                translate([cx_clip, y_arm, total_h + 0.65])
-                    cube([clip_w, arm_t, 0.65]);
+                    cube([clip_w, hook_lip, 0.45]);
+                translate([cx_clip, y_arm, total_h + ramp_h])
+                    cube([clip_w, arm_t, 0.40]);
             }
         }
     }
@@ -380,16 +412,17 @@ module drybox_body() {
                 // Front-bay floor PCB mounts (completely out of the way of spool reloading & cradle drop-in)
                 translate([7.0, 10.0, floor_t])
                     pcb_snap_mount(esp_w, esp_l, esp_t, standoff_h = esp_standoff_h, hook_lip = esp_hook_lip);
-                // FRONT PWR perfboard mount (1.68" x 0.74"): left end clipped, right end open with 16.8 mm clearance for overhanging JST
+                // FRONT PWR perfboard mount (1.68" x 0.74"): left end clipped, right end low stop + corner clips
                 translate([31.0, 11.5, floor_t])
-                    pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+                    pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = front_pwr_hook_lip);
                 // AHT20 tucked into right-front pocket (clear of track, wire channel, cradle drop-in, and ESP32 heat)
                 translate([72.0, 36.0, floor_t])
-                    pcb_snap_mount(aht_w, aht_l, aht_t, standoff_h = circuit_clear_h, hook_lip = 0.70);
+                    pcb_snap_mount(aht_w, aht_l, aht_t, standoff_h = circuit_clear_h, hook_lip = 0.85);
 
-                // Open-top right-angle L wire trough on right inner wall (Z = 32 mm, clear of cradle & 70 mm spool flange)
-                // Open-side right-angle L vertical runner on left inner wall (Z = 29 mm..RFID, clear of cradle & spool)
+                // Open-top right-angle L wire troughs on right wall (Y = 38..225) & left front-to-NFC wall (Y = 38..130.5)
+                // Open-side right-angle L vertical runner on left inner wall (Z = 29 mm..RFID, with 3 retaining dowels)
                 floor_wire_channel_y(box_w - wall, 38.0, 225.0, 32.0);
+                left_wall_wire_channel_y(wall, 38.0, spool_center_y - 4.5, 32.0);
                 wall_wire_channel_z(wall, spool_center_y, 29.0, spool_center_z - rfid_h/2 - (2.0 + chan_total) - 1.0);
 
                 // Slide-lock load cell track
@@ -472,8 +505,8 @@ module drybox_body() {
                     rotate([90, 0, 90]) embossed_label(rfid_type == "pn5180" ? "PN5180 NFC" : "PN532 NFC", size = 3.4, height = label_extrude_h + eps);
             }
 
-            // Enlarged 1.05" x 0.572" (26.70 x 14.60 mm) OLED viewing window centered on OLED PCB
-            translate([cx - oled_win_w/2 - 12, -0.5, 30.8]) cube([oled_win_w, wall + 1.0, oled_win_h]);
+            // Enlarged 1.05" x 0.583" (26.70 x 14.80 mm) OLED viewing window raised to Z = 32.8..47.6 mm (+0.335" PCB-to-screen offset)
+            translate([cx - oled_win_w/2 - 12, -0.5, 32.8]) cube([oled_win_w, wall + 1.0, oled_win_h]);
 
             // Low rear JST-SM ports (Z = 14.0 mm, 55.8 mm behind locked cradle)
             translate([cx - 18, box_l - wall, 14]) jst_sm_keyed_cutout();
@@ -815,7 +848,7 @@ else if (part == "base") scale_base();
 else if (part == "tray") silica_tray();
 else if (part == "clip") ptfe_collet_clip();
 else if (part == "pwr_test") {
-    // Quick 5-minute side-by-side test fit coupons for both perfboard mounts (rear PWR BUS + open-ended FRONT PWR)
+    // Quick 5-minute side-by-side test fit coupons for PWR BUS, FRONT PWR, and ESP32 snap mounts
     union() {
         cube([pwr_pcb_w + 10, pwr_pcb_l + 10, 2.0]);
         translate([5, 5, 2.0])
@@ -830,9 +863,20 @@ else if (part == "pwr_test") {
         union() {
             cube([fp_pad_w, fp_pad_l, 2.0]);
             translate([5.0, 6.0, 2.0])
-                pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = pwr_pcb_hook_lip);
+                pcb_open_ends_snap_mount(front_pwr_w, front_pwr_l, pwr_pcb_t, standoff_h = pwr_pcb_standoff_h, hook_lip = front_pwr_hook_lip);
             translate([fp_pad_w / 2, 2.4, 2.0 - eps])
                 embossed_label("FRONT PWR 1.68x0.74", size = 2.2, height = label_extrude_h + eps);
+        }
+
+    esp_pad_w = esp_w + 10.0;
+    esp_pad_l = esp_l + 12.0;
+    translate([pwr_pcb_w + 16 + fp_pad_w + 8, 0, 0])
+        union() {
+            cube([esp_pad_w, esp_pad_l, 2.0]);
+            translate([5.0, 6.0, 2.0])
+                pcb_snap_mount(esp_w, esp_l, esp_t, standoff_h = esp_standoff_h, hook_lip = esp_hook_lip);
+            translate([esp_pad_w / 2, 2.4, 2.0 - eps])
+                embossed_label("ESP32", size = 2.2, height = label_extrude_h + eps);
         }
 }
 else if (part == "assembled") {
