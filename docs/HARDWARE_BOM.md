@@ -1,12 +1,12 @@
 # SpoolCentral Smart Drybox Node — Hardware Bill of Materials (BOM)
 
 **Target Enclosures:**
-- **Flagship Smart Drybox Node:** [`openscad/SpoolCentral-Node_v9.29.scad`](../openscad/SpoolCentral-Node_v9.29.scad) *(complete airtight drybox with integrated roller cradle, desiccant cartridge & side-wall RFID)*
+- **Flagship Smart Drybox Node:** [`openscad/SpoolCentral-Node_v9.30.scad`](../openscad/SpoolCentral-Node_v9.30.scad) *(complete airtight drybox with integrated roller cradle, desiccant cartridge & side-wall RFID)*
 - **Universal Drop-In Scale Puck:** [`openscad/SpoolCentral-ScalePuck_v1.0.scad`](../openscad/SpoolCentral-ScalePuck_v1.0.scad) *(low-profile drop-in scale & telemetry puck for 4L cereal dryboxes, IKEA Samla, PolyDryer, and open shelf racks)*
 **Optional Solderless Carrier PCB:** [`hardware/carrier-pcb/README.md`](../hardware/carrier-pcb/README.md) (`SpoolCentral Carrier PCB v1.0` — `54 × 38 mm`, JLCPCB-ready KiCad 8 schematic & [`bom_jlcpcb.csv`](../hardware/carrier-pcb/bom_jlcpcb.csv))
 **Target Firmware:** [`esp32-C3-SuperMini/SpoolCentral-Node.ino`](../esp32-C3-SuperMini/SpoolCentral-Node.ino) (`v8.8` — Unified Hub/Node, Auto-Detect PN5180/PN532)
 
-This BOM covers everything needed to build either a full **Flagship Smart Drybox Node** (`v9.29`) or a compact **Universal Drop-In Scale Puck** (`v1.0`), using either the **Solderless SpoolCentral Carrier PCB v1.0** (recommended for kits/fleets) or hand-wired **DIY perfboards**.
+This BOM covers everything needed to build either a full **Flagship Smart Drybox Node** (`v9.30`) or a compact **Universal Drop-In Scale Puck** (`v1.0`), using either the **Solderless SpoolCentral Carrier PCB v1.0** (recommended for kits/fleets) or hand-wired **DIY perfboards**.
 
 > Looking for pinouts, wiring diagrams, Carrier PCB connectors, print settings, and calibration steps? See **[WIRING_AND_ASSEMBLY.md](WIRING_AND_ASSEMBLY.md)**.
 
@@ -21,7 +21,7 @@ This BOM covers everything needed to build either a full **Flagship Smart Drybox
 | 1 | **SSD1306 0.96" I2C OLED Display** | `128 × 64 px`, 4-pin I2C (`0x3C`), `~28.1 × 28.6 mm` PCB | Drops top-down into front vertical C-channel (`23.2 × 12.2 mm` viewing window). |
 | 1 | **AHT20 Temp / Humidity Sensor** | I2C (`0x38`), `~10.8 × 15.3 mm` breakout PCB | Snaps into front-right `AHT20` floor mount. |
 | 1 | **RFID Reader Module** *(pick one — auto-detected at boot)* | See comparison table below | Firmware v8.8 automatically probes SPI **PN5180** and I2C **PN532** at startup with zero code changes. |
-| 0–1 | **6 × 6 mm Tactile Push-Button** *(Optional)* | 2-pin momentary switch | Not required in `v9.29` (front `RST` mount was replaced by `FRONT PWR`; use Web UI **Remote Tare**). Plugs directly into `J8` on the Carrier PCB v1.0 (`GPIO 10` -> `GND`) if desired. |
+| 0–1 | **6 × 6 mm Tactile Push-Button** *(Optional)* | 2-pin momentary switch | Not required in `v9.30` (front `RST` mount was replaced by `FRONT PWR`; use Web UI **Remote Tare**). Plugs directly into `J8` on the Carrier PCB v1.0 (`GPIO 10` -> `GND`) if desired. |
 
 ### RFID Reader Selection (Pick One per Node)
 
@@ -43,7 +43,7 @@ Choose **Option A (Solderless Carrier PCB v1.0)** for plug-and-play kit / print-
 
 ### Option A: SpoolCentral Carrier PCB v1.0 (Solderless JLCPCB Edition — Recommended)
 
-The custom **SpoolCentral Carrier PCB v1.0** ([`hardware/carrier-pcb/`](../hardware/carrier-pcb/README.md)) eliminates all manual soldering for end-user assembly and drops directly onto the `4 × M2.5` (`48 × 32 mm` pitch) bosses in both the Flagship Drybox Node `v9.29` and the Universal Drop-In Scale Puck `v1.0`.
+The custom **SpoolCentral Carrier PCB v1.0** ([`hardware/carrier-pcb/`](../hardware/carrier-pcb/README.md)) eliminates all manual soldering for end-user assembly and drops directly onto the `4 × M2.5` (`48 × 32 mm` pitch) bosses in both the Flagship Drybox Node `v9.30` and the Universal Drop-In Scale Puck `v1.0`.
 
 | Qty | Component | Specification / LCSC Ref | Purpose |
 |---:|---|---|---|
@@ -79,7 +79,7 @@ SpoolCentral Nodes can also be hand-wired with two small perfboards: `5V` power 
 | ~680 mm | **3 mm Closed-Cell Foam Gasket Strip** | `3 mm` wide × `2–3 mm` thick adhesive-backed EVA or neoprene foam | Presses into the lid's `2.85 mm` wide × `1.80 mm` deep perimeter gasket groove (`99.3 × 248.3 mm` lid) for an airtight seal. |
 | 60–100 g | **Indicating Silica Gel Desiccant Beads** | `2–4 mm` bead diameter (orange-to-green recommended; cobalt-free) | Fills the top drop-in `TRAY - PLA` cartridge (`1.6 mm` vent slots retain `>= 2 mm` beads). Rechargeable in a dehydrator/oven. |
 | 1 / spool | **25 mm NTAG215 Adhesive NFC Stickers** | Round `25 mm` NTAG215 (504 bytes, immutable 7-byte UID) | Applied to each spool sidewall at hub height (`Z = 120.5 mm`). Not needed for spools that already carry OpenSpool, Bambu Lab, or Prusa OpenPrintTag RFID tags. |
-| 450–550 g | **3D Printer Filament (Flagship Drybox Enclosure)** | **PLA** or **PETG** (all 14 parts, zero supports) | Prints the complete `SpoolCentral-Node_v9.29.scad` enclosure (`BODY`, `LID`, `BASE`, `CRADLE`, `4× ROLLER`, `4× AXLE`, `TRAY`, `CLIP`). |
+| 450–550 g | **3D Printer Filament (Flagship Drybox Enclosure)** | **PLA** or **PETG** (all 14 parts, zero supports) | Prints the complete `SpoolCentral-Node_v9.30.scad` enclosure (`BODY`, `LID`, `BASE`, `CRADLE`, `4× ROLLER`, `4× AXLE`, `TRAY`, `CLIP`). |
 
 ### 3.1 Universal Drop-In Scale Puck BOM Delta (`openscad/SpoolCentral-ScalePuck_v1.0.scad`)
 
@@ -136,7 +136,7 @@ Prices reflect typical single-unit vs. bulk (10+ node / print-farm kit) sourcing
 
 When kitting or assembling nodes for production print farms:
 
-1. **Test-fit boards first:** Print `part = "pwr_test"` (~5 minutes) from `openscad/SpoolCentral-Node_v9.29.scad` whenever changing DIY perfboard suppliers, or verify the `4 × M2.5` (`48 × 32 mm`) Carrier PCB v1.0 standoffs and complete the [Carrier PCB Electrical Validation Checklist](../hardware/carrier-pcb/README.md#6-electrical-validation--bring-up-checklist).
+1. **Test-fit boards first:** Print `part = "pwr_test"` (~5 minutes) from `openscad/SpoolCentral-Node_v9.30.scad` whenever changing DIY perfboard suppliers, or verify the `4 × M2.5` (`48 × 32 mm`) Carrier PCB v1.0 standoffs and complete the [Carrier PCB Electrical Validation Checklist](../hardware/carrier-pcb/README.md#6-electrical-validation--bring-up-checklist).
 2. **Pre-verify RFID config:**
    - **PN5180 kits:** Confirm both `5V` and `3.3V` leads are crimped into the RFID harness and test-read both an NTAG215 sticker (ISO14443A) and a Prusa OpenPrintTag (ISO15693).
    - **PN532 kits:** Confirm DIP switches are locked to `SEL0 = ON (1)`, `SEL1 = OFF (0)` (I2C mode) and optionally tack-glue switches with a tiny drop of hot glue so they cannot shift in shipping.

@@ -1,7 +1,7 @@
 # SpoolCentral Smart Drybox Node — Wiring Diagrams & Assembly Guide
 
 **Enclosure CAD:**
-- **Flagship Smart Drybox Node:** [`openscad/SpoolCentral-Node_v9.29.scad`](../openscad/SpoolCentral-Node_v9.29.scad)
+- **Flagship Smart Drybox Node:** [`openscad/SpoolCentral-Node_v9.30.scad`](../openscad/SpoolCentral-Node_v9.30.scad)
 - **Universal Drop-In Scale Puck:** [`openscad/SpoolCentral-ScalePuck_v1.0.scad`](../openscad/SpoolCentral-ScalePuck_v1.0.scad) *(fits 4L cereal dryboxes, IKEA Samla, PolyDryer, and shelf racks)*
 **Solderless Carrier PCB:** [`hardware/carrier-pcb/README.md`](../hardware/carrier-pcb/README.md) (`SpoolCentral Carrier PCB v1.0` — `54 × 38 mm`, KiCad 8 schematic & JLCPCB BOM)
 **Node Firmware:** [`esp32-C3-SuperMini/SpoolCentral-Node.ino`](../esp32-C3-SuperMini/SpoolCentral-Node.ino) (`v8.8`)
@@ -148,17 +148,17 @@ If you ordered the **SpoolCentral Carrier PCB v1.0** ([`hardware/carrier-pcb/REA
 | **`J7`** | 4-Pin `JST-XH` | **PN532 I2C NFC** *(Opt B)* | `1: +3.3V`, `2: GND`, `3: SDA (GPIO 6)`, `4: SCL (GPIO 7)` *(mutually exclusive with `J6`; auto-detected at boot)* |
 | **`J8`** | 2-Pin `JST-XH` | **External Tare / Setup Button** | `1: GPIO 10 (INPUT_PULLUP)`, `2: GND` |
 
-Mount the `54 × 38 mm` PCB onto the `4 × M2.5` standoffs (`48 × 32 mm` pitch) inside either the Flagship Drybox Node `v9.29` or the Universal Drop-In Scale Puck `v1.0` using 4× `M2.5 × 5–6 mm` screws.
+Mount the `54 × 38 mm` PCB onto the `4 × M2.5` standoffs (`48 × 32 mm` pitch) inside either the Flagship Drybox Node `v9.30` or the Universal Drop-In Scale Puck `v1.0` using 4× `M2.5 × 5–6 mm` screws.
 
 ---
 
-## 4. Step-by-Step 3D Printing (`SpoolCentral-Node_v9.29.scad` & `SpoolCentral-ScalePuck_v1.0.scad`)
+## 4. Step-by-Step 3D Printing (`SpoolCentral-Node_v9.30.scad` & `SpoolCentral-ScalePuck_v1.0.scad`)
 
-Both enclosures are **100% support-free** and print cleanly in **PLA** or **PETG** at `0.20 mm` layer height (`3` perimeters, `15–20%` gyroid/grid infill). The Flagship Drybox (`openscad/SpoolCentral-Node_v9.29.scad`) fits standard 250 × 210 mm and 256 × 256 mm beds (`LID` outer dimensions = `99.3 × 248.3 mm <= 249 mm`).
+Both enclosures are **100% support-free** and print cleanly in **PLA** or **PETG** at `0.20 mm` layer height (`3` perimeters, `15–20%` gyroid/grid infill). The Flagship Drybox (`openscad/SpoolCentral-Node_v9.30.scad`) fits standard 250 × 210 mm and 256 × 256 mm beds (`LID` outer dimensions = `99.3 × 248.3 mm <= 249 mm`).
 
-### 4.1 Flagship Drybox OpenSCAD Parameters (`SpoolCentral-Node_v9.29.scad`)
+### 4.1 Flagship Drybox OpenSCAD Parameters (`SpoolCentral-Node_v9.30.scad`)
 
-Open `openscad/SpoolCentral-Node_v9.29.scad` in OpenSCAD (Customizer or top of file):
+Open `openscad/SpoolCentral-Node_v9.30.scad` in OpenSCAD (Customizer or top of file):
 
 1. **Choose your RFID reader pocket:**
    - `rfid_type = "pn5180";` *(Recommended — `40.0 × 38.0 mm` PCB, supports Prusa OpenPrintTag + NTAG215 + Bambu)*
