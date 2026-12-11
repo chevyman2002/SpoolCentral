@@ -162,7 +162,7 @@ SpoolCentral/
 ├── esp32-C3-SuperMini/          # Unified Arduino firmware (SpoolCentral-Node.ino)
 ├── firmware/spoolcentral_node/  # PlatformIO modular firmware source
 ├── hardware/carrier-pcb/        # Solderless JLCPCB Carrier PCB v1.0 (KiCad 8 schematic, bom_jlcpcb.csv, README)
-├── openscad/                    # Parametric CAD: Flagship Drybox (SpoolCentral-Node_v9.30.scad) & Scale Puck (SpoolCentral-ScalePuck_v1.0.scad)
+├── openscad/                    # Parametric CAD: Flagship Drybox (v9.30), Scale Puck (v1.0) & Reusable NTAG215 Hub Clip (v1.0)
 ├── ota/                         # Local LAN OTA manifest & firmware staging folder
 └── setup/                       # Reference SQL schema & migration scripts
 ```
