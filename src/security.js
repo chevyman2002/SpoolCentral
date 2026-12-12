@@ -15,13 +15,28 @@ export function securityHeadersMiddleware(req, res, next) {
   // Keep camera=(self) allowed so mobile QR code scanning continues working!
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), usb=(), camera=(self)');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  // Enforce HSTS whenever served behind HTTPS (TLS 1.2+/1.3 reverse proxy or Cloudflare Tunnel)
+  const fwdProto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (req.secure || fwdProto === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  // Never cache API responses in browsers or shared proxies (PCI-DSS / OWASP)
+  const reqPath = (req.originalUrl || req.url || '').split('?')[0];
+  if (reqPath.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
   next();
 }
 
 // ============================================================================
 // Sensitive Log Redaction
 // ============================================================================
-const SENSITIVE_KEY_RE = /(password|passwd|wifi_password|secret|token|api[_-]?key|authorization|access[_-]?token|bearer|db_pass)/i;
+const SENSITIVE_KEY_RE = /(password|passwd|wifi_password|secret|token|api[_-]?key|authorization|access[_-]?token|bearer|db_pass|totp|otp|backup[_-]?code|recovery[_-]?code|cookie)/i;
 
 /**
  * Masks credential/secret values inside JSON or key=value payload strings

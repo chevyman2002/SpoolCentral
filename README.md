@@ -32,6 +32,7 @@ SpoolCentral pairs standalone **ESP32-C3 SuperMini smart drybox nodes** (5 kg lo
 - **Shelf & Storage Locations:** Assign partial shelved spools to named locations (e.g., `Rack A - Shelf 2`, `Dry Tote 1`) with scannable location QR codes and status/location filters.
 - **G-Code / BGCode Pre-Flight Validator ("Can I Print This?"):** Drag-and-drop PrusaSlicer or OrcaSlicer `.gcode` / `.bgcode` files to validate required per-tool filament weight and drybox humidity before starting a print.
 - **Desiccant Saturation & Node Offline Monitoring:** Alerts when humidity stays above threshold (`20%` default, `15%` auto-cap for hygroscopic materials like Nylon/TPU/PC/PVA) for >30 min, tracks 24 h RH% trend, and flags nodes offline after 60 s without telemetry.
+- **Hardened Login, TOTP Authenticator MFA & Backup Codes:** Opt-in local authentication (PCI-DSS v4.0 / OWASP ASVS aligned) with `scrypt` password hashing, ≥12-char complexity enforcement, 6-strike 15-minute lockout, 15-minute idle session timeout, RFC 6238 TOTP QR enrollment with replay protection, 10 single-use hashed recovery backup codes, AES-256-GCM at-rest secret encryption, strict CSP/HSTS/`no-store` headers, and a live security audit log.
 - **Analytics, Reorder Watchlist & Backups:** Consumption ledger, 30-day burn-rate reorder watchlist with estimated runway, CSV exports, thermal printable QR labels, outbound webhooks (Discord, Slack, Home Assistant, Generic JSON), Square POS weight-threshold sync, daily 7-day rotating request logs, and 1-click full JSON database backups.
 
 ---
