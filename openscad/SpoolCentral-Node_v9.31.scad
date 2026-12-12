@@ -1,5 +1,11 @@
-// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.30 - ALL-PLA, MANIFOLD)
-// Built on v9.29 rounded manifold chassis + right-end FRONT PWR stop + 3 NFC runner dowels
+// SPOOLCENTRAL NODE - VERIFIED 249MM BED EDITION (v9.31 - ALL-PLA, MANIFOLD)
+// Built on v9.30 rounded manifold chassis + raised OLED + flexible 0.95 mm spring clips + left NFC wire runner
+// v9.31 universal rear-exit PTFE & Sidecar Buffer compatibility:
+//   - Relocated PC4-M10 PTFE exit universally to REAR-MID (Y = box_l, Z = 120.5 mm = exact spool hub centerline)
+//     with exterior 4.8 mm support-free boss (zero inward intrusion behind 202 mm spool, 247.8 mm <= 249 mm bed)
+//     and flared internal entry funnel: eliminates upward lift on load cell AND 180-deg front hairpin bends
+//   - Added two zero-hole exterior vertical dovetail slide rails on the right outer wall (Y = 82 & 160 mm, Z = 22..182 mm)
+//     for snap-on SpoolCentral-SidecarBuffer_v1.0.scad attachment (100% airtight, clear of lid latches & skirt)
 // v9.30 fitment & routing polish:
 //   - Raised OLED viewing window +2.0 mm (Z = 32.8..47.6 mm, 26.70 x 14.80 mm) to match 0.335" PCB-to-screen offset
 //   - Redesigned floor snap clips with 2.6x more flexible 0.95 mm spring arms, smooth 45-deg lead-in ramps, and deeper
@@ -334,6 +340,28 @@ module jst_sm_keyed_cutout() {
         cube([jst_outer_w, wall - jst_bulkhead_t + 0.5, jst_outer_h]);
 }
 
+// Zero-hole exterior vertical dovetail rail on right wall (X = box_w) for SpoolCentral Sidecar Buffer
+module sidecar_dovetail_rail(y_center, z_bot = 22.0, z_top = 182.0) {
+    rail_d     = 2.4;  // Outward protrusion (keeps total width 96.4 mm < 99.3 mm lid)
+    neck_w     = 6.0;  // Narrow root at box wall
+    head_w     = 9.0;  // Wider dovetail head (45-deg overhangs along Y)
+    rail_h     = z_top - z_bot;
+
+    translate([box_w - eps, y_center, z_bot]) {
+        // 45-deg support-free bottom ramp
+        hull() {
+            translate([0, -neck_w/2, -rail_d]) cube([eps + 0.1, neck_w, 0.2]);
+            translate([0, -neck_w/2, 0]) cube([eps + 0.1, neck_w, 0.2]);
+            translate([rail_d + eps - 0.2, -head_w/2, 0]) cube([0.2, head_w, 0.2]);
+        }
+        // Main vertical dovetail prism
+        hull() {
+            translate([0, -neck_w/2, 0]) cube([eps + 0.2, neck_w, rail_h]);
+            translate([rail_d + eps - 0.2, -head_w/2, 0]) cube([0.2, head_w, rail_h]);
+        }
+    }
+}
+
 module box_latch_catch(side_x) {
     ridge_w = 24.0;
     dir = (side_x == 0) ? -1 : 1;
@@ -387,9 +415,19 @@ module drybox_body() {
                     }
                 }
 
-                // Front-top PTFE coupler boss
-                translate([cx, wall - eps, 162])
-                    rotate([-90, 0, 0]) cylinder(d1 = 22.0, d2 = 18.0, h = 4.8 + eps);
+                // Zero-hole exterior vertical dovetail rails on right wall for optional Sidecar Dry-Buffer
+                for (sy_rail = [82.0, 160.0]) {
+                    sidecar_dovetail_rail(sy_rail, 22.0, 182.0);
+                }
+
+                // Rear-mid exterior PC4-M10 PTFE coupler boss at Z = spool_center_z (120.5 mm)
+                // Exterior projection keeps 3.8 mm clear behind 202 mm spool & prevents upward load-cell lift
+                translate([cx, box_l - eps, spool_center_z]) {
+                    hull() {
+                        rotate([-90, 0, 0]) cylinder(d1 = 22.0, d2 = 18.0, h = 4.8 + eps);
+                        translate([-7.0, 0, -14.5]) cube([14.0, eps + 0.1, 0.2]);
+                    }
+                }
 
                 // Support-free OLED vertical C-channel mount
                 translate([cx - oled_pcb_w/2 - 12, wall - eps, 24]) {
@@ -482,8 +520,7 @@ module drybox_body() {
                 // Exterior rear wall (+Y outward)
                 translate([cx - 18, box_l - eps, 25.5]) rotate([90, 0, 180]) embossed_label("PWR IN", size = 3.2, height = label_extrude_h + eps);
                 translate([cx + 18, box_l - eps, 25.5]) rotate([90, 0, 180]) embossed_label("PWR OUT", size = 3.2, height = label_extrude_h + eps);
-                // Exterior front wall (-Y outward)
-                translate([cx, eps, 147]) rotate([90, 0, 0]) embossed_label("PTFE", size = 3.6, height = label_extrude_h + eps);
+                translate([cx, box_l - eps, spool_center_z + 15.0]) rotate([90, 0, 180]) embossed_label("PTFE", size = 3.6, height = label_extrude_h + eps);
                 // Raised "SpoolCentral" front nameplate + accent rule (-Y outward, 1.0 mm relief)
                 translate([cx, eps, 199.0])
                     rotate([90, 0, 0])
@@ -512,8 +549,15 @@ module drybox_body() {
             translate([cx - 18, box_l - wall, 14]) jst_sm_keyed_cutout();
             translate([cx + 18, box_l - wall, 14]) jst_sm_keyed_cutout();
 
-            translate([cx, -0.5, 162]) rotate([-90, 0, 0]) cylinder(d = 9.4, h = wall + 6.0);
-            translate([cx, -0.1, 162]) rotate([-90, 0, 0]) cylinder(d1 = 10.3, d2 = 9.4, h = 1.6);
+            // Rear-mid PC4-M10 pass-through PTFE bore + flared internal entry funnel (Z = 120.5 mm)
+            translate([cx, box_l - wall - 0.5, spool_center_z])
+                rotate([-90, 0, 0]) cylinder(d = 9.4, h = wall + 5.8);
+            // Outer M10 thread lead-in chamfer
+            translate([cx, box_l + 4.8 - 1.5, spool_center_z])
+                rotate([-90, 0, 0]) cylinder(d1 = 9.4, d2 = 10.4, h = 1.6);
+            // Flared internal entry funnel so filament glides smoothly into pass-through PTFE with zero scrape
+            translate([cx, box_l - wall - 0.1, spool_center_z])
+                rotate([-90, 0, 0]) cylinder(d1 = 13.0, d2 = 9.4, h = 1.9);
 
             // Discreet part identifier on Z = 0 build-plate face stays flush-debossed for bed adhesion
             translate([cx, 22.0, -0.1])
