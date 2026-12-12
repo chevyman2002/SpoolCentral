@@ -23,6 +23,7 @@ import { router as mqttRouter, initMqttFromConfig } from './mqtt.js';
 import { router as dryingRouter, computeMoistureHealth } from './drying.js';
 import { router as quotesRouter } from './quotes.js';
 import { router as jobCorrelationRouter } from './job-correlation.js';
+import { router as authRouter, authSessionMiddleware } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -54,6 +55,8 @@ app.use(express.text({
 }));
 app.use(jsonErrorHandler);
 app.use(express.static(path.join(__dirname, '../public')));
+app.use(authSessionMiddleware);
+app.use(authRouter);
 app.use(inventory);
 app.use(fleetRouter);
 app.use(nodesRouter);

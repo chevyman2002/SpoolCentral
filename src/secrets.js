@@ -8,7 +8,9 @@ export const SECRET_ENV_KEYS = [
   'GITHUB_TOKEN',
   'MQTT_PASSWORD',
   'NODE_API_KEY',
-  'SPOOLCENTRAL_API_KEY'
+  'SPOOLCENTRAL_API_KEY',
+  'AUTH_ENCRYPTION_KEY',
+  'SESSION_SECRET'
 ];
 
 const decryptCache = new Map();

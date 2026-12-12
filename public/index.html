@@ -108,7 +108,34 @@
     <button data-t="square">Square</button><button data-t="settings">Settings</button>
   </nav>
   <button class="p" id="scanBtn">Scan spool</button>
+  <button class="s btn-sm hide" id="authLogoutBtn" title="Sign out of SpoolCentral">🔒 Sign Out</button>
 </header>
+<div id="authGate" class="hide" style="position:fixed;inset:0;z-index:9999;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:18px">
+  <div class="card" style="width:100%;max-width:400px;padding:24px;box-shadow:0 12px 32px rgba(0,0,0,0.45)">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+      <span style="font-size:1.5rem">🔐</span>
+      <h2 style="margin:0">SpoolCentral Sign In</h2>
+    </div>
+    <p class="mute" id="authGateSub" style="margin-top:0;font-size:.86rem">Enter your credentials to access your filament inventory and drybox fleet.</p>
+    <form id="authLoginForm">
+      <label>Username</label>
+      <input id="authUserInp" autocomplete="username" required>
+      <label>Password</label>
+      <input id="authPassInp" type="password" autocomplete="current-password" required>
+      <p id="authErr" class="err"></p>
+      <button type="submit" class="p" style="width:100%">Sign In</button>
+    </form>
+    <form id="authMfaForm" class="hide">
+      <label>6-Digit Authenticator Code or Backup Recovery Code</label>
+      <input id="authMfaInp" autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX" required>
+      <p id="authMfaErr" class="err"></p>
+      <div class="row" style="gap:8px">
+        <button type="button" class="s" id="authMfaBackBtn">Back</button>
+        <button type="submit" class="p" style="flex:1">Verify &amp; Sign In</button>
+      </div>
+    </form>
+  </div>
+</div>
 <main>
   <section id="dash"></section><section id="spools" class="hide"></section><section id="batches" class="hide"></section><section id="analytics" class="hide"></section>
   <section id="square" class="hide"></section><section id="settings" class="hide"></section>
@@ -119,11 +146,43 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const api = async (url, method = 'GET', body) => {
-  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const r = await fetch(url, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && (j.auth_required || j.mfa_required) && !url.startsWith('/api/auth/')) {
+    showAuthGate(Boolean(j.mfa_required));
+  }
   if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
   return j;
 };
+let authState = { auth_enabled: false, authenticated: true, mfa_pending: false, user: null, idle_timeout_min: 15 };
+function showAuthGate(mfaStep = false) {
+  const gate = $('#authGate');
+  if (!gate) return;
+  gate.classList.remove('hide');
+  gate.style.display = 'flex';
+  $('#authLoginForm').classList.toggle('hide', mfaStep);
+  $('#authMfaForm').classList.toggle('hide', !mfaStep);
+  $('#authGateSub').textContent = mfaStep
+    ? 'Two-factor authentication is enabled. Enter the 6-digit code from your authenticator app or a single-use backup code.'
+    : 'Enter your credentials to access your filament inventory and drybox fleet.';
+  $('#authErr').textContent = '';
+  $('#authMfaErr').textContent = '';
+  setTimeout(() => (mfaStep ? $('#authMfaInp') : $('#authUserInp'))?.focus(), 30);
+}
+function hideAuthGate() {
+  const gate = $('#authGate');
+  if (gate) { gate.classList.add('hide'); gate.style.display = 'none'; }
+}
+function syncAuthHeader() {
+  const btn = $('#authLogoutBtn');
+  if (!btn) return;
+  if (authState.auth_enabled && authState.authenticated && authState.user) {
+    btn.classList.remove('hide');
+    btn.textContent = `🔒 ${authState.user.username} · Sign Out`;
+  } else {
+    btn.classList.add('hide');
+  }
+}
 const COLORS = { black:'#1a1a1a', white:'#f2f2f2', red:'#d32f2f', blue:'#1e66d0', green:'#2e9e4f', yellow:'#f2c600', orange:'#f28a1a', pink:'#f06fa8', purple:'#7b3fb5', grey:'#8a8f94', gray:'#8a8f94', silver:'#b8bcc0', gold:'#c9a227', brown:'#7a4a2b', teal:'#14958f', cyan:'#1fb5d6', clear:'#dfeef0', natural:'#e8dcc0', transparent:'#dfeef0' };
 const hexFor = (hex, name) => hex || COLORS[Object.keys(COLORS).find(k => (name || '').toLowerCase().includes(k))] || '#9aa0a4';
 const sw = (h, n) => `<span class="sw" style="display:inline-block;background:${hexFor(h, n)}"></span>`;
@@ -3786,15 +3845,19 @@ async function openDryingModal(sp) {
 
 // ---------- Printer & Webhook Settings ----------
 async function viewSettings() {
-  const [ps, webhooks, logData, nodeCfg, updStatus, mqttSt, catSt] = await Promise.all([
+  const [ps, webhooks, logData, nodeCfg, updStatus, mqttSt, catSt, authSt, auditLogs] = await Promise.all([
     api('/api/printers'),
     api('/api/webhooks').catch(() => []),
     api('/api/logs?limit=100').catch(() => ({ entries: [], files: [], retention_days: 7, log_dir: 'logs' })),
     api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
     api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} })),
     api('/api/mqtt/status').catch(() => ({ enabled: false, connected: false, broker_url: '', username: '', has_password: false, prefix: 'spoolcentral', discovery_prefix: 'homeassistant' })),
-    api('/api/catalog/status').catch(() => ({ total_entries: 0, source: 'unavailable', last_synced_at: null }))
+    api('/api/catalog/status').catch(() => ({ total_entries: 0, source: 'unavailable', last_synced_at: null })),
+    api('/api/auth/status').catch(() => ({ auth_enabled: false, authenticated: true, mfa_pending: false, user: null, idle_timeout_min: 15 })),
+    api('/api/auth/audit-logs').catch(() => [])
   ]);
+  authState = authSt;
+  syncAuthHeader();
   const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 };
   const autoUpdNodes = Boolean(updSet.auto_update_nodes);
   if (nodeCfg?.temp_unit === 'C' || nodeCfg?.temp_unit === 'F') tempUnit = nodeCfg.temp_unit;
@@ -3816,7 +3879,96 @@ async function viewSettings() {
     }).join('')
     : '<p class="mute" style="padding:10px;margin:0">No API/device requests logged for this date yet. Telemetry POSTs from ESP32 nodes appear here automatically.</p>';
 
-  $('#settings').innerHTML = `<div class="row"><h2>Display &amp; Measurement Units</h2><span class="mute">Synced automatically to web UI &amp; ESP32 node OLEDs</span></div>
+  const renderAuthSecurityCard = () => {
+    const enabled = Boolean(authSt?.auth_enabled);
+    const u = authSt?.user || null;
+    if (!enabled) {
+      return `
+        <div class="row" style="margin-top:20px"><h2>🔐 Account Login, TOTP MFA &amp; Hardening</h2><span class="pill st-offline">Open LAN Mode (No Login)</span></div>
+        <div class="card" style="margin-bottom:16px">
+          <p class="mute" style="margin-top:0">Enable local authentication before exposing SpoolCentral over the internet (always put HTTPS via Caddy, Nginx Proxy Manager, or Cloudflare Tunnel in front). Passwords enforce PCI-DSS v4.0 complexity (&ge;12 chars, upper/lower/number/symbol), 6-strike 15-minute lockout, ${Number(authSt?.idle_timeout_min || 15)}-min idle timeout, and optional TOTP Authenticator MFA + 10 single-use backup codes.</p>
+          <div class="two">
+            <div><label>Admin Username</label><input id="secSetupUser" placeholder="e.g. admin"></div>
+            <div><label>Strong Password (&ge;12 chars, Aa1!)</label><input id="secSetupPass" type="password" autocomplete="new-password" placeholder="Min 12 chars + upper, lower, digit, symbol"></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+            <button type="button" class="p btn-sm" id="secSetupBtn">🔐 Create Admin Account &amp; Enable Login</button>
+            <span id="secMsg" class="mute"></span>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="row" style="margin-top:20px;flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0">🔐 Account Login, TOTP MFA &amp; Security Audit</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="pill st-idle">Signed in: ${esc(u?.username || 'admin')}</span>
+          <span class="pill ${u?.totp_enabled ? 'st-idle' : 'st-attention'}">${u?.totp_enabled ? `TOTP MFA Active (${Number(u?.backup_codes_remaining || 0)} backup codes left)` : 'TOTP MFA Off'}</span>
+        </div>
+      </div>
+      <div class="cols" style="margin-top:8px;margin-bottom:16px">
+        <div class="card">
+          <h3 style="margin-top:0">Two-Factor Authentication (TOTP)</h3>
+          ${!u?.totp_enabled ? `
+            <p class="mute">Pair Google Authenticator, Authy, 1Password, or Bitwarden via QR code. Enabling TOTP also generates <b>10 single-use recovery backup codes</b>.</p>
+            <button type="button" class="p btn-sm" id="secTotpStartBtn">📱 Set Up Authenticator App (TOTP)</button>
+            <div id="secTotpEnrollBox" class="hide" style="margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">
+              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+                <img id="secTotpQr" alt="TOTP QR Code" style="width:180px;height:180px;border-radius:6px;background:#fff;padding:6px">
+                <div style="flex:1;min-width:180px">
+                  <div class="mute" style="font-size:.82rem">1. Scan this QR code in your authenticator app (or enter key manually):</div>
+                  <div style="margin:6px 0"><code id="secTotpSecret" style="font-size:.9rem;word-break:break-all"></code></div>
+                  <label>2. Enter 6-Digit Code to Confirm</label>
+                  <div style="display:flex;gap:6px">
+                    <input id="secTotpConfirmCode" placeholder="123456" style="margin:0;width:130px">
+                    <button type="button" class="p btn-sm" id="secTotpConfirmBtn">Verify &amp; Enable</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ` : `
+            <p class="mute">TOTP MFA is active (replay-protected RFC 6238). Unused backup recovery codes: <b>${Number(u?.backup_codes_remaining || 0)}</b>.</p>
+            <div class="two">
+              <div><label>Current Password</label><input id="secMfaPw" type="password" placeholder="Required to manage MFA"></div>
+              <div><label>6-Digit TOTP Code</label><input id="secMfaCode" placeholder="123456"></div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+              <button type="button" class="s btn-sm" id="secRegenCodesBtn">🔄 Regenerate 10 Backup Codes</button>
+              <button type="button" class="d btn-sm" id="secDisableTotpBtn">Disable TOTP MFA</button>
+            </div>
+          `}
+          <div id="secBackupBox" class="hide" style="margin-top:12px;padding:12px;border:1px solid var(--warn);border-radius:8px;background:rgba(196,115,26,0.12)">
+            <b>⚠️ Save Your Single-Use Backup Recovery Codes Now</b>
+            <div class="mute" style="font-size:.82rem;margin:4px 0 8px">These codes are shown <b>only once</b>. Store them in a password manager or printed safe copy in case you lose your authenticator device.</div>
+            <pre id="secBackupList" style="margin:0 0 8px;padding:8px;background:var(--bg);border-radius:6px;font-size:.9rem;columns:2"></pre>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="p btn-sm" id="secCopyCodesBtn">📋 Copy Codes</button>
+              <button type="button" class="s btn-sm" id="secDownloadCodesBtn">⬇️ Download .txt</button>
+            </div>
+          </div>
+          <p id="secMsg" class="mute" style="margin-top:8px"></p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">Password &amp; Sessions</h3>
+          <div class="two">
+            <div><label>Current Password</label><input id="secCurPw" type="password"></div>
+            <div><label>New Password (&ge;12 chars, Aa1!)</label><input id="secNewPw" type="password" autocomplete="new-password"></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+            <button type="button" class="p btn-sm" id="secChangePwBtn">Change Password</button>
+            <button type="button" class="s btn-sm" id="secLogoutAllBtn">Sign Out All Devices</button>
+          </div>
+          <p id="secPwMsg" class="mute" style="margin-top:6px"></p>
+          <h4 style="margin:12px 0 6px">Recent Security Audit Events</h4>
+          <div style="max-height:170px;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:.78rem">
+            ${(Array.isArray(auditLogs) && auditLogs.length) ? auditLogs.slice(0, 20).map(a =>
+              `<div style="padding:5px 8px;border-bottom:1px solid var(--line)"><b>${esc(a.event_type)}</b> · <span class="mute">${esc(a.username || '—')} · ${esc(a.ip_address || '')} · ${ago(a.created_at)}</span>${a.details ? `<div class="mute">${esc(a.details)}</div>` : ''}</div>`
+            ).join('') : '<p class="mute" style="padding:8px;margin:0">No security audit events recorded yet.</p>'}
+          </div>
+        </div>
+      </div>`;
+  };
+
+  $('#settings').innerHTML = renderAuthSecurityCard() + `<div class="row"><h2>Display &amp; Measurement Units</h2><span class="mute">Synced automatically to web UI &amp; ESP32 node OLEDs</span></div>
     <div class="card" style="margin-bottom:16px">
       <div class="two">
         <div>
@@ -4136,6 +4288,76 @@ async function viewSettings() {
   document.querySelectorAll('[data-wh-del]').forEach(b => b.onclick = async () => {
     if (confirm('Delete this webhook?')) { await api(`/api/webhooks/${b.dataset.whDel}`, 'DELETE'); viewSettings(); }
   });
+
+  // Security / Auth / TOTP MFA handlers
+  const showBackupCodesOnce = codes => {
+    if (!Array.isArray(codes) || !codes.length) return;
+    const text = codes.join('\n');
+    $('#secBackupList').textContent = text;
+    $('#secBackupBox').classList.remove('hide');
+    $('#secCopyCodesBtn').onclick = () => navigator.clipboard?.writeText(text).then(() => { $('#secMsg').textContent = 'Backup codes copied to clipboard.'; });
+    $('#secDownloadCodesBtn').onclick = () => {
+      const blob = new Blob([`SpoolCentral MFA Backup Recovery Codes\nGenerated: ${new Date().toISOString()}\nEach code can be used ONCE:\n\n${text}\n`], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'spoolcentral-mfa-backup-codes.txt';
+      a.click();
+    };
+  };
+  $('#secSetupBtn')?.addEventListener('click', async () => {
+    $('#secMsg').className = 'mute'; $('#secMsg').textContent = 'Creating admin account...';
+    try {
+      await api('/api/auth/setup', 'POST', { username: $('#secSetupUser').value.trim(), password: $('#secSetupPass').value });
+      viewSettings();
+    } catch (e) { $('#secMsg').className = 'err'; $('#secMsg').textContent = e.message; }
+  });
+  $('#secTotpStartBtn')?.addEventListener('click', async () => {
+    $('#secMsg').className = 'mute'; $('#secMsg').textContent = 'Generating authenticator secret...';
+    try {
+      const r = await api('/api/auth/totp/enroll', 'POST', {});
+      $('#secTotpQr').src = r.qr_data_url;
+      $('#secTotpSecret').textContent = r.secret_base32;
+      $('#secTotpEnrollBox').classList.remove('hide');
+      $('#secMsg').textContent = '';
+    } catch (e) { $('#secMsg').className = 'err'; $('#secMsg').textContent = e.message; }
+  });
+  $('#secTotpConfirmBtn')?.addEventListener('click', async () => {
+    $('#secMsg').className = 'mute'; $('#secMsg').textContent = 'Verifying code...';
+    try {
+      const r = await api('/api/auth/totp/confirm', 'POST', { code: $('#secTotpConfirmCode').value.trim() });
+      $('#secTotpEnrollBox').classList.add('hide');
+      $('#secMsg').className = 'okmsg'; $('#secMsg').textContent = 'TOTP MFA enabled! Save your backup codes below.';
+      showBackupCodesOnce(r.backup_codes);
+    } catch (e) { $('#secMsg').className = 'err'; $('#secMsg').textContent = e.message; }
+  });
+  $('#secRegenCodesBtn')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/auth/totp/backup-codes/regenerate', 'POST', { password: $('#secMfaPw').value, code: $('#secMfaCode').value.trim() });
+      $('#secMsg').className = 'okmsg'; $('#secMsg').textContent = 'Generated 10 fresh backup codes. Previous unused codes are now invalidated.';
+      showBackupCodesOnce(r.backup_codes);
+    } catch (e) { $('#secMsg').className = 'err'; $('#secMsg').textContent = e.message; }
+  });
+  $('#secDisableTotpBtn')?.addEventListener('click', async () => {
+    if (!confirm('Disable TOTP MFA on your account?')) return;
+    try {
+      await api('/api/auth/totp/disable', 'POST', { password: $('#secMfaPw').value, code: $('#secMfaCode').value.trim() });
+      viewSettings();
+    } catch (e) { $('#secMsg').className = 'err'; $('#secMsg').textContent = e.message; }
+  });
+  $('#secChangePwBtn')?.addEventListener('click', async () => {
+    try {
+      await api('/api/auth/password', 'POST', { current_password: $('#secCurPw').value, new_password: $('#secNewPw').value });
+      $('#secCurPw').value = ''; $('#secNewPw').value = '';
+      $('#secPwMsg').className = 'okmsg'; $('#secPwMsg').textContent = 'Password updated and other sessions signed out.';
+    } catch (e) { $('#secPwMsg').className = 'err'; $('#secPwMsg').textContent = e.message; }
+  });
+  $('#secLogoutAllBtn')?.addEventListener('click', async () => {
+    if (!confirm('Sign out all devices (including this browser)?')) return;
+    await api('/api/auth/logout-all', 'POST', {});
+    authState.authenticated = false;
+    syncAuthHeader();
+    showAuthGate(false);
+  });
 }
 
 function editPrinter(p, onSaved = viewSettings) {
@@ -4213,16 +4435,62 @@ function editPrinter(p, onSaved = viewSettings) {
   dlg.showModal();
 }
 
-// Handle QR label deep-links like /?spool=SPOOL-1001
-const deepSpoolQr = new URLSearchParams(window.location.search).get('spool');
-if (deepSpoolQr) {
-  show('spools');
-  api(`/api/spools/by-qr/${encodeURIComponent(deepSpoolQr)}`)
-    .then(sp => editFilament(sp, `/api/spools/${sp.id}`, `Spool ${sp.qr_code_id}`))
-    .catch(() => {});
-} else {
-  viewDash();
+// Auth gate login / MFA handlers & bootstrap
+$('#authLoginForm').onsubmit = async e => {
+  e.preventDefault();
+  $('#authErr').textContent = '';
+  try {
+    const r = await api('/api/auth/login', 'POST', { username: $('#authUserInp').value.trim(), password: $('#authPassInp').value });
+    $('#authPassInp').value = '';
+    if (r.mfa_required) {
+      showAuthGate(true);
+    } else {
+      hideAuthGate();
+      await bootstrapApp();
+    }
+  } catch (err) { $('#authErr').textContent = err.message; }
+};
+$('#authMfaForm').onsubmit = async e => {
+  e.preventDefault();
+  $('#authMfaErr').textContent = '';
+  try {
+    await api('/api/auth/mfa/verify', 'POST', { code: $('#authMfaInp').value.trim() });
+    $('#authMfaInp').value = '';
+    hideAuthGate();
+    await bootstrapApp();
+  } catch (err) { $('#authMfaErr').textContent = err.message; }
+};
+$('#authMfaBackBtn').onclick = () => showAuthGate(false);
+$('#authLogoutBtn').onclick = async () => {
+  await api('/api/auth/logout', 'POST', {}).catch(() => {});
+  authState.authenticated = false;
+  syncAuthHeader();
+  showAuthGate(false);
+};
+
+async function bootstrapApp() {
+  try {
+    authState = await api('/api/auth/status');
+  } catch {
+    authState = { auth_enabled: false, authenticated: true, mfa_pending: false, user: null, idle_timeout_min: 15 };
+  }
+  syncAuthHeader();
+  if (authState.auth_enabled && !authState.authenticated) {
+    showAuthGate(Boolean(authState.mfa_pending));
+    return;
+  }
+  hideAuthGate();
+  const deepSpoolQr = new URLSearchParams(window.location.search).get('spool');
+  if (deepSpoolQr) {
+    show('spools');
+    api(`/api/spools/by-qr/${encodeURIComponent(deepSpoolQr)}`)
+      .then(sp => editFilament(sp, `/api/spools/${sp.id}`, `Spool ${sp.qr_code_id}`))
+      .catch(() => {});
+  } else {
+    viewDash();
+  }
 }
+bootstrapApp();
 </script>
 </body>
 </html>
