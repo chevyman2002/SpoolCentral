@@ -1,6 +1,14 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { SquareClient, SquareEnvironment } from 'square';
 import { pool } from './db.js';
 import { computeCostPerGram } from './analytics.js';
+import { validatePingTarget } from './security.js';
+import { decryptAtRest } from './auth.js';
+import { parseSlicerMetadata } from './preflight.js';
+import { GCODE_STORAGE_DIR, buildRequiredSlotsFromParsed } from './recipes.js';
 
 export const router = express.Router();
 
@@ -113,6 +121,26 @@ export async function migrateJobCorrelation() {
     INDEX idx_cpj_scrap (is_scrap, ended_at),
     CONSTRAINT fk_cpj_printer FOREIGN KEY (printer_id) REFERENCES printers(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
+
+  const addColIfMissing = async (table, col, ddl) => {
+    const [r] = await pool.query(
+      'SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+      [table, col]
+    );
+    if (!r.length) await pool.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+  };
+
+  await addColIfMissing('printers', 'api_type', "VARCHAR(24) NOT NULL DEFAULT 'prusalink'");
+  await addColIfMissing('printers', 'api_key_enc', 'TEXT NULL');
+
+  await addColIfMissing('correlated_print_jobs', 'remote_file_path', 'VARCHAR(512) NULL');
+  await addColIfMissing('correlated_print_jobs', 'good_units', 'INT NOT NULL DEFAULT 0');
+  await addColIfMissing('correlated_print_jobs', 'failed_units', 'INT NOT NULL DEFAULT 0');
+  await addColIfMissing('correlated_print_jobs', 'full_sheet_failed', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await addColIfMissing('correlated_print_jobs', 'wasted_grams', 'DECIMAL(8,2) NOT NULL DEFAULT 0.00');
+  await addColIfMissing('correlated_print_jobs', 'square_variation_id', 'VARCHAR(64) NULL');
+  await addColIfMissing('correlated_print_jobs', 'square_synced_qty', 'INT NOT NULL DEFAULT 0');
+  await addColIfMissing('correlated_print_jobs', 'square_synced_at', 'TIMESTAMP NULL');
 }
 
 function normalizeStatusToken(raw) {
@@ -293,6 +321,14 @@ function formatJobRow(row) {
     variance_g: num(row.variance_g),
     is_scrap: Number(row.is_scrap ? 1 : 0),
     scrap_cost: +(num(row.scrap_cost) ?? 0).toFixed(4),
+    wasted_grams: +(num(row.wasted_grams) ?? (row.is_scrap ? (num(row.measured_grams_used) ?? 0) : 0)).toFixed(2),
+    good_units: Number(row.good_units || 0),
+    failed_units: Number(row.failed_units || 0),
+    full_sheet_failed: Boolean(row.full_sheet_failed),
+    remote_file_path: row.remote_file_path ?? null,
+    square_variation_id: row.square_variation_id ?? null,
+    square_synced_qty: Number(row.square_synced_qty || 0),
+    square_synced_at: row.square_synced_at instanceof Date ? row.square_synced_at.toISOString() : (row.square_synced_at ?? null),
     duration_sec: row.duration_sec != null ? Math.round(Number(row.duration_sec)) : null,
     started_at: row.started_at instanceof Date ? row.started_at.toISOString() : (row.started_at ?? null),
     ended_at: row.ended_at instanceof Date ? row.ended_at.toISOString() : (row.ended_at ?? null),
@@ -743,7 +779,7 @@ router.get('/api/jobs/history', wrap(async (req, res) => {
             SUM(CASE WHEN j.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_jobs,
             COALESCE(SUM(j.measured_grams_used), 0) AS total_measured_g,
             COALESCE(SUM(j.measured_material_cost), 0) AS total_material_cost,
-            COALESCE(SUM(CASE WHEN j.is_scrap = 1 THEN j.measured_grams_used ELSE 0 END), 0) AS scrap_grams,
+            COALESCE(SUM(CASE WHEN j.is_scrap = 1 THEN (CASE WHEN j.wasted_grams > 0 THEN j.wasted_grams ELSE j.measured_grams_used END) ELSE 0 END), 0) AS scrap_grams,
             COALESCE(SUM(CASE WHEN j.is_scrap = 1 THEN j.scrap_cost ELSE 0 END), 0) AS scrap_cost
      FROM correlated_print_jobs j
      ${whereSql}`,
@@ -870,3 +906,402 @@ router.delete('/api/jobs/:id', wrap(async (req, res) => {
   if (!r.affectedRows) throw httpError(404, 'print job not found');
   res.json({ ok: true, id });
 }));
+
+// ============================================================================
+// Job Outcome (Good Stock -> Square POS + Partial / Full-Sheet Failure Scrap)
+// ============================================================================
+export function computeJobOutcomeWaste({ totalGrams, totalCost, goodUnits = 0, failedUnits = 0, fullSheetFailed = false }) {
+  const g = Math.max(0, Number(totalGrams || 0));
+  const c = Math.max(0, Number(totalCost || 0));
+  const good = Math.max(0, Math.trunc(Number(goodUnits || 0)));
+  const failed = Math.max(0, Math.trunc(Number(failedUnits || 0)));
+
+  if (fullSheetFailed) {
+    return {
+      status: 'failed',
+      is_scrap: 1,
+      good_units: 0,
+      failed_units: failed || Math.max(1, good),
+      full_sheet_failed: 1,
+      wasted_grams: +g.toFixed(2),
+      scrap_cost: +c.toFixed(4)
+    };
+  }
+  if (failed > 0) {
+    const denom = good + failed;
+    const ratio = denom > 0 ? (failed / denom) : 1;
+    return {
+      status: good > 0 ? 'completed' : 'failed',
+      is_scrap: 1,
+      good_units: good,
+      failed_units: failed,
+      full_sheet_failed: 0,
+      wasted_grams: +(g * ratio).toFixed(2),
+      scrap_cost: +(c * ratio).toFixed(4)
+    };
+  }
+  return {
+    status: 'completed',
+    is_scrap: 0,
+    good_units: good,
+    failed_units: 0,
+    full_sheet_failed: 0,
+    wasted_grams: 0,
+    scrap_cost: 0
+  };
+}
+
+let _jobsSquareClientOverride = null;
+export function _setJobsSquareClient(c) {
+  const prev = _jobsSquareClientOverride;
+  _jobsSquareClientOverride = c;
+  return prev;
+}
+function getJobsSquareClient() {
+  if (_jobsSquareClientOverride) return _jobsSquareClientOverride;
+  if (!process.env.SQUARE_ACCESS_TOKEN) return null;
+  return new SquareClient({
+    token: process.env.SQUARE_ACCESS_TOKEN,
+    environment: process.env.SQUARE_ENV === 'sandbox' ? SquareEnvironment.Sandbox : SquareEnvironment.Production
+  });
+}
+
+router.post('/api/jobs/:id/outcome', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Invalid job id');
+  const [[job]] = await pool.query('SELECT * FROM correlated_print_jobs WHERE id = ?', [id]);
+  if (!job) throw httpError(404, 'Print job not found');
+
+  const b = req.body || {};
+  const fullSheetFailed = Boolean(b.full_sheet_failed);
+  const goodUnits = fullSheetFailed ? 0 : Math.max(0, Math.trunc(Number(b.good_units || 0)));
+  const failedUnits = Math.max(0, Math.trunc(Number(b.failed_units || 0)));
+  const squareVarId = b.square_variation_id ? String(b.square_variation_id).trim().slice(0, 64) : (job.square_variation_id || null);
+
+  const baseGrams = Number(job.measured_grams_used || 0) > 0
+    ? Number(job.measured_grams_used)
+    : Number(job.slicer_estimated_g || 0);
+  const baseCost = Number(job.measured_material_cost || 0) > 0
+    ? Number(job.measured_material_cost)
+    : Number((baseGrams * 0.02).toFixed(4));
+
+  const outcome = computeJobOutcomeWaste({
+    totalGrams: baseGrams,
+    totalCost: baseCost,
+    goodUnits,
+    failedUnits,
+    fullSheetFailed
+  });
+
+  let squareSyncedQty = Number(job.square_synced_qty || 0);
+  let squareSyncedAt = job.square_synced_at || null;
+  let squareSyncResult = null;
+
+  const delta = outcome.good_units - squareSyncedQty;
+  if (squareVarId && delta > 0 && b.sync_square !== false) {
+    const sq = getJobsSquareClient();
+    if (sq && process.env.SQUARE_LOCATION_ID) {
+      await sq.inventory.batchCreateChanges({
+        idempotencyKey: `spoolcentral-job-${id}-var-${squareVarId}-qty-${outcome.good_units}`,
+        changes: [{
+          type: 'ADJUSTMENT',
+          adjustment: {
+            catalogObjectId: squareVarId,
+            locationId: process.env.SQUARE_LOCATION_ID,
+            fromState: 'NONE',
+            toState: 'IN_STOCK',
+            quantity: String(delta),
+            occurredAt: new Date().toISOString()
+          }
+        }]
+      });
+      squareSyncedQty = outcome.good_units;
+      squareSyncedAt = new Date();
+      squareSyncResult = { synced: true, added: delta, total_synced: squareSyncedQty, square_variation_id: squareVarId };
+    } else {
+      squareSyncResult = { synced: false, reason: 'Square token or SQUARE_LOCATION_ID not configured' };
+    }
+  }
+
+  await pool.query(
+    `UPDATE correlated_print_jobs
+     SET status = ?, is_scrap = ?, scrap_cost = ?, wasted_grams = ?,
+         good_units = ?, failed_units = ?, full_sheet_failed = ?,
+         square_variation_id = ?, square_synced_qty = ?, square_synced_at = ?,
+         ended_at = COALESCE(ended_at, NOW())
+     WHERE id = ?`,
+    [
+      outcome.status,
+      outcome.is_scrap,
+      outcome.scrap_cost,
+      outcome.wasted_grams,
+      outcome.good_units,
+      outcome.failed_units,
+      outcome.full_sheet_failed,
+      squareVarId,
+      squareSyncedQty,
+      squareSyncedAt,
+      id
+    ]
+  );
+
+  const [[updated]] = await pool.query(
+    `SELECT j.*, pr.name AS resolved_printer_name
+     FROM correlated_print_jobs j
+     LEFT JOIN printers pr ON pr.id = j.printer_id
+     WHERE j.id = ?`,
+    [id]
+  );
+  res.json({ ok: true, job: formatJobRow(updated), square_sync: squareSyncResult });
+}));
+
+// ============================================================================
+// Passive Printer Recent Job Poller & Direct G-code Download -> Square Recipe
+// (Never mutates spool weights — scale telemetry remains source of truth!)
+// ============================================================================
+async function upsertPolledJob({ printerId, printerName, source, filename, status, remoteFilePath = null, slicerEstG = null, durationSec = null, endedAt = null }) {
+  const cleanFile = extractBasename(filename);
+  if (!cleanFile) return { action: 'skipped' };
+
+  const [[existing]] = await pool.query(
+    `SELECT id, status, remote_file_path FROM correlated_print_jobs
+     WHERE printer_id = ? AND filename = ?
+     ORDER BY id DESC LIMIT 1`,
+    [printerId, cleanFile]
+  );
+
+  if (existing) {
+    if (existing.status === 'printing' && status !== 'printing') {
+      await pool.query(
+        `UPDATE correlated_print_jobs
+         SET status = ?, remote_file_path = COALESCE(?, remote_file_path),
+             slicer_estimated_g = COALESCE(?, slicer_estimated_g),
+             duration_sec = COALESCE(?, duration_sec),
+             ended_at = COALESCE(?, NOW())
+         WHERE id = ?`,
+        [status, remoteFilePath, slicerEstG, durationSec, endedAt, existing.id]
+      );
+      return { action: 'updated', id: existing.id };
+    }
+    if (remoteFilePath && !existing.remote_file_path) {
+      await pool.query('UPDATE correlated_print_jobs SET remote_file_path = ? WHERE id = ?', [remoteFilePath, existing.id]);
+    }
+    return { action: 'unchanged', id: existing.id };
+  }
+
+  const isScrap = (status === 'failed' || status === 'cancelled') ? 1 : 0;
+  const [ins] = await pool.query(
+    `INSERT INTO correlated_print_jobs
+      (printer_id, printer_name, source, filename, remote_file_path, status, slicer_estimated_g, is_scrap, duration_sec, started_at, ended_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+    [printerId, printerName, source, cleanFile, remoteFilePath, status, slicerEstG, isScrap, durationSec, status === 'printing' ? null : (endedAt || new Date())]
+  );
+  return { action: 'inserted', id: ins.insertId };
+}
+
+export async function syncRecentJobsFromPrinters() {
+  const [printers] = await pool.query(
+    `SELECT id, name, ip_address, api_type, api_key_enc
+     FROM printers
+     WHERE ip_address IS NOT NULL AND ip_address != '' AND COALESCE(api_type, 'prusalink') != 'none'`
+  );
+
+  const summary = [];
+  for (const p of printers) {
+    const check = validatePingTarget(p.ip_address);
+    if (!check.ok) {
+      summary.push({ printer_id: p.id, printer_name: p.name, ok: false, error: check.error });
+      continue;
+    }
+    const host = check.host;
+    const apiType = String(p.api_type || 'prusalink').toLowerCase();
+    const apiKey = p.api_key_enc ? decryptAtRest(p.api_key_enc) : '';
+    const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
+
+    try {
+      let imported = 0;
+      if (apiType === 'prusalink') {
+        // 1. Check active/current job
+        const jobRes = await fetch(`http://${host}/api/v1/job`, { headers, signal: AbortSignal.timeout(4000) });
+        if (jobRes.status === 200) {
+          const j = await jobRes.json().catch(() => null);
+          const fn = j?.file?.display_name || j?.file?.name;
+          const refPath = j?.file?.refs?.download || (j?.file?.name ? `/api/v1/files/usb/${encodeURIComponent(j.file.name)}` : null);
+          const st = normalizeStatusToken(j?.state) || 'printing';
+          if (fn) {
+            const r = await upsertPolledJob({
+              printerId: p.id,
+              printerName: p.name,
+              source: 'prusalink',
+              filename: fn,
+              status: st,
+              remoteFilePath: refPath,
+              durationSec: j?.time_printing ? Math.round(Number(j.time_printing)) : null
+            });
+            if (r.action !== 'unchanged') imported++;
+          }
+        } else if (jobRes.status === 204) {
+          // Printer idle -> close any open 'printing' job on this printer as completed
+          await pool.query(
+            "UPDATE correlated_print_jobs SET status = 'completed', ended_at = NOW() WHERE printer_id = ? AND status = 'printing'",
+            [p.id]
+          );
+        }
+
+        // 2. Also list recent G-code/BGCode files on USB storage so user can link them!
+        const filesRes = await fetch(`http://${host}/api/v1/files/usb`, { headers, signal: AbortSignal.timeout(4000) });
+        if (filesRes.ok) {
+          const fl = await filesRes.json().catch(() => null);
+          const children = (fl?.children || [])
+            .filter(c => c.type === 'PRINT_FILE' && /\.(bgcode|gcode|gco)$/i.test(c.name || ''))
+            .sort((a, b) => Number(b.m_timestamp || 0) - Number(a.m_timestamp || 0))
+            .slice(0, 10);
+          for (const f of children) {
+            const dl = f.refs?.download || `/api/v1/files/usb/${encodeURIComponent(f.name)}`;
+            const r = await upsertPolledJob({
+              printerId: p.id,
+              printerName: p.name,
+              source: 'prusalink',
+              filename: f.display_name || f.name,
+              status: 'completed',
+              remoteFilePath: dl,
+              endedAt: f.m_timestamp ? new Date(Number(f.m_timestamp) * 1000) : null
+            });
+            if (r.action === 'inserted') imported++;
+          }
+        }
+      } else if (apiType === 'moonraker') {
+        const histRes = await fetch(`http://${host}/server/history/list?limit=15`, { headers, signal: AbortSignal.timeout(4000) });
+        if (histRes.ok) {
+          const data = await histRes.json().catch(() => null);
+          for (const j of (data?.result?.jobs || [])) {
+            const st = normalizeStatusToken(j.status) || 'completed';
+            const r = await upsertPolledJob({
+              printerId: p.id,
+              printerName: p.name,
+              source: 'moonraker',
+              filename: j.filename,
+              status: st,
+              remoteFilePath: `/server/files/gcodes/${encodeURIComponent(j.filename)}`,
+              durationSec: j.total_duration ? Math.round(Number(j.total_duration)) : null,
+              endedAt: j.end_time ? new Date(Number(j.end_time) * 1000) : null
+            });
+            if (r.action !== 'unchanged') imported++;
+          }
+        }
+      } else if (apiType === 'octoprint') {
+        const jobRes = await fetch(`http://${host}/api/job`, { headers, signal: AbortSignal.timeout(4000) });
+        if (jobRes.ok) {
+          const j = await jobRes.json().catch(() => null);
+          const fn = j?.job?.file?.display || j?.job?.file?.name;
+          if (fn) {
+            const st = normalizeStatusToken(j?.state) || 'completed';
+            const r = await upsertPolledJob({
+              printerId: p.id,
+              printerName: p.name,
+              source: 'octoprint',
+              filename: fn,
+              status: st,
+              remoteFilePath: j?.job?.file?.path ? `/downloads/files/local/${encodeURIComponent(j.job.file.path)}` : null
+            });
+            if (r.action !== 'unchanged') imported++;
+          }
+        }
+      }
+      summary.push({ printer_id: p.id, printer_name: p.name, api_type: apiType, ok: true, imported });
+    } catch (e) {
+      summary.push({ printer_id: p.id, printer_name: p.name, api_type: apiType, ok: false, error: e.message });
+    }
+  }
+  return summary;
+}
+
+router.post('/api/jobs/sync-printers', wrap(async (_req, res) => {
+  const results = await syncRecentJobsFromPrinters();
+  res.json({ ok: true, results });
+}));
+
+/**
+ * Downloads the .gcode/.bgcode file directly from the printer (if reachable),
+ * auto-parses its slot colors/materials, and links it as a Square Print Recipe!
+ */
+router.post('/api/jobs/:id/link-recipe', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const [[job]] = await pool.query('SELECT * FROM correlated_print_jobs WHERE id = ?', [id]);
+  if (!job) throw httpError(404, 'Print job not found');
+
+  const b = req.body || {};
+  let storagePath = null;
+  let parsedMeta = null;
+  let downloaded = false;
+
+  if (job.printer_id && job.remote_file_path) {
+    const [[printer]] = await pool.query('SELECT ip_address, api_type, api_key_enc FROM printers WHERE id = ?', [job.printer_id]);
+    if (printer?.ip_address) {
+      const check = validatePingTarget(printer.ip_address);
+      if (check.ok) {
+        try {
+          const apiKey = printer.api_key_enc ? decryptAtRest(printer.api_key_enc) : '';
+          const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
+          const relPath = job.remote_file_path.startsWith('http')
+            ? job.remote_file_path
+            : `http://${check.host}${job.remote_file_path.startsWith('/') ? '' : '/'}${job.remote_file_path}`;
+          const dlRes = await fetch(relPath, { headers, signal: AbortSignal.timeout(15_000) });
+          if (dlRes.ok) {
+            const buf = Buffer.from(await dlRes.arrayBuffer());
+            if (buf.length > 0 && buf.length <= 64 * 1024 * 1024) {
+              fs.mkdirSync(GCODE_STORAGE_DIR, { recursive: true });
+              const safeName = `${Date.now()}-${job.filename.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 140)}`;
+              storagePath = path.join(GCODE_STORAGE_DIR, safeName);
+              fs.writeFileSync(storagePath, buf);
+              downloaded = true;
+              parsedMeta = parseSlicerMetadata(buf, job.filename);
+            }
+          }
+        } catch (e) {
+          console.warn('[jobs] G-code download skipped:', e.message);
+        }
+      }
+    }
+  }
+
+  const reqSlots = parsedMeta ? buildRequiredSlotsFromParsed(parsedMeta) : [];
+  const name = String(b.name || b.square_item_name || job.filename.replace(/\.(bgcode|gcode|gco)$/i, '')).trim().slice(0, 160);
+  const estGrams = parsedMeta?.total_filament_g || job.slicer_estimated_g || (job.measured_grams_used > 0 ? job.measured_grams_used : null);
+
+  const [ins] = await pool.query(
+    `INSERT INTO print_recipes
+      (name, square_item_id, square_variation_id, square_item_name, low_stock_threshold, batch_yield,
+       printer_id, gcode_filename, gcode_storage_path, printer_dispatch_type, required_slots_json, estimated_grams, estimated_time)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      name,
+      b.square_item_id || null,
+      b.square_variation_id || null,
+      b.square_item_name || null,
+      Number.isFinite(Number(b.low_stock_threshold)) ? Math.max(0, Math.trunc(Number(b.low_stock_threshold))) : 3,
+      Number.isFinite(Number(b.batch_yield)) ? Math.max(1, Math.trunc(Number(b.batch_yield))) : 1,
+      job.printer_id || null,
+      job.filename,
+      storagePath,
+      job.source === 'moonraker' ? 'moonraker' : 'prusalink',
+      JSON.stringify(reqSlots),
+      estGrams,
+      parsedMeta?.estimated_time || null
+    ]
+  );
+
+  res.status(201).json({
+    ok: true,
+    recipe_id: ins.insertId,
+    downloaded_gcode: downloaded,
+    parsed_slots: reqSlots.length,
+    filename: job.filename
+  });
+}));
+
+export function startBackgroundJobPoller(intervalMs = 60_000) {
+  setInterval(() => {
+    syncRecentJobsFromPrinters().catch(() => {});
+  }, intervalMs).unref();
+}
