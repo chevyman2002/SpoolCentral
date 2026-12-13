@@ -98,18 +98,44 @@
   code{font-family:monospace;background:rgba(0,0,0,0.06);padding:2px 5px;border-radius:4px;font-size:.86em}
   @media (prefers-color-scheme:dark){code{background:rgba(255,255,255,0.1)}}
   :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .nav-menu-btn{display:none;padding:7px 11px;font-size:1.15rem;line-height:1;flex:0 0 auto}
+  .mobile-tab-label{display:none;font-size:.82rem;font-weight:600;color:var(--accent);padding:2px 8px;border-radius:99px;border:1px solid var(--accent);white-space:nowrap}
+  .nav-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:35}
+  .nav-backdrop.open{display:block}
+  @media (max-width:768px){
+    body{overflow-x:hidden}
+    header{gap:8px;padding:9px 12px}
+    header h1{font-size:1rem}
+    .nav-menu-btn{display:inline-flex;align-items:center;justify-content:center}
+    .mobile-tab-label{display:inline-block}
+    header .spacer-m{flex:1}
+    #scanBtn{padding:7px 11px;font-size:.84rem;white-space:nowrap}
+    #authLogoutBtn{padding:6px 9px;font-size:.78rem;white-space:nowrap}
+    nav#tabs{position:fixed;top:0;left:0;bottom:0;width:236px;max-width:78vw;flex-direction:column;align-items:stretch;gap:8px;padding:64px 14px 20px;background:var(--card);border-right:1px solid var(--line);box-shadow:4px 0 24px rgba(0,0,0,.35);transform:translateX(-105%);transition:transform .2s ease;z-index:40;overflow-y:auto}
+    nav#tabs.open{transform:translateX(0)}
+    nav#tabs button{text-align:left;padding:12px 14px;font-size:.96rem;width:100%}
+    main{padding:12px}
+    .cols,.two,.printers,.nodes-grid{grid-template-columns:1fr!important}
+    .row{flex-wrap:wrap}
+    .alert-banner{flex-direction:column;align-items:flex-start}
+    table{display:block;overflow-x:auto;white-space:nowrap}
+  }
 </style>
 </head>
 <body>
 <header>
+  <button type="button" class="s nav-menu-btn" id="navMenuBtn" aria-label="Open navigation menu" aria-expanded="false">☰</button>
   <h1>SpoolCentral</h1>
+  <span id="mobileTabLabel" class="mobile-tab-label">Printers</span>
+  <span class="spacer-m"></span>
   <nav id="tabs">
-    <button data-t="dash" aria-current="true">Printers</button><button data-t="spools">Spools</button><button data-t="batches">Batches</button><button data-t="analytics">Analytics</button>
-    <button data-t="square">Square</button><button data-t="settings">Settings</button>
+    <button data-t="dash" aria-current="true">🖨️ Printers</button><button data-t="spools">🧵 Spools</button><button data-t="batches">📦 Batches</button><button data-t="analytics">📊 Analytics</button>
+    <button data-t="square">🏪 Square</button><button data-t="settings">⚙️ Settings</button>
   </nav>
   <button class="p" id="scanBtn">Scan spool</button>
   <button class="s btn-sm hide" id="authLogoutBtn" title="Sign out of SpoolCentral">🔒 Sign Out</button>
 </header>
+<div id="navBackdrop" class="nav-backdrop"></div>
 <div id="authGate" class="hide" style="position:fixed;inset:0;z-index:9999;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:18px">
   <div class="card" style="width:100%;max-width:400px;padding:24px;box-shadow:0 12px 32px rgba(0,0,0,0.45)">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
@@ -210,13 +236,28 @@ function tareProfileOptions(selectedId, customLabel = 'Custom / Manual Tare') {
   ).join('');
 }
 
-// ---------- Tabs ----------
+// ---------- Tabs & Mobile Left Drawer ----------
 const views = { dash: viewDash, spools: viewSpools, batches: viewBatches, analytics: viewAnalytics, square: viewSquare, settings: viewSettings };
-$('#tabs').onclick = e => { if (e.target.dataset.t) show(e.target.dataset.t); };
+const tabLabels = { dash: 'Printers', spools: 'Spools', batches: 'Batches', analytics: 'Analytics', square: 'Square', settings: 'Settings' };
+function setMobileNav(open) {
+  $('#tabs')?.classList.toggle('open', open);
+  $('#navBackdrop')?.classList.toggle('open', open);
+  $('#navMenuBtn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+$('#navMenuBtn').onclick = () => setMobileNav(!$('#tabs').classList.contains('open'));
+$('#navBackdrop').onclick = () => setMobileNav(false);
+$('#tabs').onclick = e => {
+  const btn = e.target.closest('button[data-t]');
+  if (btn?.dataset.t) {
+    setMobileNav(false);
+    show(btn.dataset.t);
+  }
+};
 function show(t) {
   tab = t;
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.t === t));
   document.querySelectorAll('main section').forEach(s => s.classList.toggle('hide', s.id !== t));
+  if ($('#mobileTabLabel')) $('#mobileTabLabel').textContent = tabLabels[t] || t;
   views[t]();
 }
 setInterval(() => {
@@ -3959,31 +4000,32 @@ async function viewSquare() {
       </div>
     </div>
 
-    <h3>Square POS Weight-Threshold Mappings</h3>
-    <div class="cols"><div class="card">
-      <h3>Create Weight-Threshold Mapping</h3>
-      <p class="mute">Automatically increment stock in Square POS whenever settled spool weight drops by a configured gram threshold.</p>
-      <label>Weight consumed threshold (g)</label>
-      <input id="swt" type="number" step="0.1" placeholder="e.g. 25.0">
-      <label>Specific spool (optional)</label>
-      <select id="sspool">
-        <option value="">Any spool</option>
-        ${spools.map(s => `<option value="${s.id}">${esc(s.qr_code_id)} · ${esc(s.brand)} ${esc(s.material)} ${esc(s.color_name)} (${s.remaining_weight_g} g)</option>`).join('')}
-      </select>
-      <label>Square variation ID</label><input id="sv" placeholder="e.g. 27WXYZ...">
-      <label>Quantity per trigger</label><input id="qty" type="number" value="1" min="1">
-      <p id="smErr" class="err"></p>
-      <button class="p" id="addMap">Save mapping</button>
-    </div><div class="card">
-      <h3>Active Mappings</h3>` +
-      (rows.length ? rows.map(m => {
-        const trigger = `⚖️ ${m.weight_threshold_g} g threshold${m.spool_id ? ` (Spool: ${esc(m.qr_code_id || `#${m.spool_id}`)})` : ' (Any spool)'}`;
-        return `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
-          <div><b>${trigger}</b><div class="mute">Var: <code>${esc(m.square_variation_id)}</code> · +${m.quantity_produced} item(s)</div></div>
-          <button class="d" data-d="${m.id}">Delete</button>
-        </div>`;
-      }).join('') : '<p class="mute">No mappings yet. Add one to link filament consumption with Square items.</p>') +
-      '</div></div>';
+    <details class="card" style="margin-top:14px">
+      <summary style="cursor:pointer;font-weight:700">⚖️ Optional: Auto-Increment Square Stock from Spool Weight (${rows.length} active)</summary>
+      <p class="mute" style="margin:8px 0 12px">Advanced automation: automatically add +1 (or more) IN_STOCK to a Square product variation whenever a drybox spool drops by a set number of grams of filament.</p>
+      <div class="cols"><div class="card">
+        <h3>Create Weight-Threshold Mapping</h3>
+        <label>Weight consumed threshold (g)</label>
+        <input id="swt" type="number" step="0.1" placeholder="e.g. 25.0">
+        <label>Specific spool (optional)</label>
+        <select id="sspool">
+          <option value="">Any spool</option>
+          ${spools.map(s => `<option value="${s.id}">${esc(s.qr_code_id)} · ${esc(s.brand)} ${esc(s.material)} ${esc(s.color_name)} (${s.remaining_weight_g} g)</option>`).join('')}
+        </select>
+        <label>Square variation ID</label><input id="sv" placeholder="e.g. 27WXYZ...">
+        <label>Quantity per trigger</label><input id="qty" type="number" value="1" min="1">
+        <p id="smErr" class="err"></p>
+        <button class="p" id="addMap">Save mapping</button>
+      </div><div class="card">
+        <h3>Active Weight Mappings</h3>` +
+        (rows.length ? rows.map(m => {
+          const trigger = `⚖️ ${m.weight_threshold_g} g threshold${m.spool_id ? ` (Spool: ${esc(m.qr_code_id || `#${m.spool_id}`)})` : ' (Any spool)'}`;
+          return `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
+            <div><b>${trigger}</b><div class="mute">Var: <code>${esc(m.square_variation_id)}</code> · +${m.quantity_produced} item(s)</div></div>
+            <button class="d" data-d="${m.id}">Delete</button>
+          </div>`;
+        }).join('') : '<p class="mute">No weight-threshold mappings configured.</p>') +
+        '</div></div></details>';
 
   renderRecipeSlotRows();
   $('#rcpAddSlot').onclick = () => {
