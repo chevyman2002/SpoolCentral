@@ -148,6 +148,13 @@
       <input id="authUserInp" autocomplete="username" required>
       <label>Password</label>
       <input id="authPassInp" type="password" autocomplete="current-password" required>
+      <label>Keep Me Signed In (Remember This Browser)</label>
+      <select id="authRememberSel">
+        <option value="24" selected>24 hours (Recommended)</option>
+        <option value="12">12 hours</option>
+        <option value="168">7 days (Trusted personal device)</option>
+        <option value="0">15 min idle (Strict PCI-DSS)</option>
+      </select>
       <p id="authErr" class="err"></p>
       <button type="submit" class="p" style="width:100%">Sign In</button>
     </form>
@@ -4837,7 +4844,8 @@ $('#authLoginForm').onsubmit = async e => {
   e.preventDefault();
   $('#authErr').textContent = '';
   try {
-    const r = await api('/api/auth/login', 'POST', { username: $('#authUserInp').value.trim(), password: $('#authPassInp').value });
+    const remember_hours = Number($('#authRememberSel')?.value || 0);
+    const r = await api('/api/auth/login', 'POST', { username: $('#authUserInp').value.trim(), password: $('#authPassInp').value, remember_hours });
     $('#authPassInp').value = '';
     if (r.mfa_required) {
       showAuthGate(true);
@@ -4851,7 +4859,8 @@ $('#authMfaForm').onsubmit = async e => {
   e.preventDefault();
   $('#authMfaErr').textContent = '';
   try {
-    await api('/api/auth/mfa/verify', 'POST', { code: $('#authMfaInp').value.trim() });
+    const remember_hours = Number($('#authRememberSel')?.value || 0);
+    await api('/api/auth/mfa/verify', 'POST', { code: $('#authMfaInp').value.trim(), remember_hours });
     $('#authMfaInp').value = '';
     hideAuthGate();
     await bootstrapApp();
