@@ -410,10 +410,12 @@ router.get('/api/recipes/square-catalog', wrap(async (_req, res) => {
 router.get('/api/recipes/recent-jobs', wrap(async (_req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT id, printer_name, job_name, status, slicer_estimated_g, actual_scale_g, completed_at
+      `SELECT id, printer_id, printer_name, filename AS job_name, filename, status,
+              slicer_estimated_g, measured_grams_used AS actual_scale_g, remote_file_path,
+              COALESCE(ended_at, started_at) AS completed_at
        FROM correlated_print_jobs
-       ORDER BY completed_at DESC, id DESC
-       LIMIT 25`
+       ORDER BY COALESCE(ended_at, started_at) DESC, id DESC
+       LIMIT 30`
     );
     res.json(rows);
   } catch {

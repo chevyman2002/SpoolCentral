@@ -6,6 +6,7 @@ import { resolveEffectiveTare, computeNetAndPercentage } from './tare.js';
 import { normalizeMaterialFamily } from './preflight.js';
 import { detectLotBatchMismatches } from './analytics.js';
 import { validatePingTarget } from './security.js';
+import { encryptAtRest } from './auth.js';
 
 export const router = express.Router();
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
@@ -141,7 +142,7 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
   const whereP = printerId ? 'WHERE id = ?' : '';
   const params = printerId ? [printerId] : [];
   const [printers] = await connOrPool.query(
-    `SELECT id, name, model, slot_count, ip_address, notes, low_filament_threshold_g
+    `SELECT id, name, model, slot_count, ip_address, api_type, api_key_enc, notes, low_filament_threshold_g
      FROM printers ${whereP} ORDER BY name`,
     params
   );
@@ -319,6 +320,8 @@ export async function loadPrintersWithSlots(connOrPool = pool, printerId = null)
       model: p.model || null,
       slot_count: Math.max(1, Number(p.slot_count) || 1),
       ip_address: p.ip_address || null,
+      api_type: p.api_type || 'prusalink',
+      has_api_key: Boolean(p.api_key_enc),
       notes: p.notes || null,
       low_filament_threshold_g: num(p.low_filament_threshold_g) ?? 50,
       active_batch: activeBatchesByPrinter.get(p.id) || null,
@@ -414,6 +417,10 @@ router.post('/api/printers', wrap(async (req, res) => {
     throw httpError(400, 'slot_count must be an integer between 1 and 32');
   }
   const ip = b.ip_address != null && String(b.ip_address).trim() ? String(b.ip_address).trim().slice(0, 45) : null;
+  const apiType = ['prusalink', 'moonraker', 'octoprint', 'none'].includes(String(b.api_type || '').toLowerCase())
+    ? String(b.api_type).toLowerCase()
+    : 'prusalink';
+  const apiKeyEnc = b.api_key && String(b.api_key).trim() ? encryptAtRest(String(b.api_key).trim()) : null;
   const notes = b.notes != null && String(b.notes).trim() ? String(b.notes).trim().slice(0, 500) : null;
   const threshold = b.low_filament_threshold_g != null && b.low_filament_threshold_g !== ''
     ? Number(b.low_filament_threshold_g)
@@ -424,16 +431,18 @@ router.post('/api/printers', wrap(async (req, res) => {
   const labelPrefix = String(b.slot_prefix || 'Tool').trim().slice(0, 20) || 'Tool';
 
   await pool.query(
-    `INSERT INTO printers (id, name, model, slot_count, ip_address, notes, low_filament_threshold_g)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO printers (id, name, model, slot_count, ip_address, api_type, api_key_enc, notes, low_filament_threshold_g)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
        name = VALUES(name),
        model = VALUES(model),
        slot_count = VALUES(slot_count),
        ip_address = VALUES(ip_address),
+       api_type = VALUES(api_type),
+       api_key_enc = COALESCE(VALUES(api_key_enc), api_key_enc),
        notes = VALUES(notes),
        low_filament_threshold_g = VALUES(low_filament_threshold_g)`,
-    [id, name, model, rawSlots, ip, notes, +threshold.toFixed(2)]
+    [id, name, model, rawSlots, ip, apiType, apiKeyEnc, notes, +threshold.toFixed(2)]
   );
 
   await syncPrinterSlotRows(pool, id, rawSlots, labelPrefix);
@@ -453,6 +462,12 @@ router.patch('/api/printers/:id', wrap(async (req, res) => {
     throw httpError(400, 'slot_count must be an integer between 1 and 32');
   }
   const ip = b.ip_address !== undefined ? (String(b.ip_address || '').trim().slice(0, 45) || null) : existing.ip_address;
+  const apiType = b.api_type !== undefined && ['prusalink', 'moonraker', 'octoprint', 'none'].includes(String(b.api_type).toLowerCase())
+    ? String(b.api_type).toLowerCase()
+    : (existing.api_type || 'prusalink');
+  const apiKeyEnc = b.api_key !== undefined
+    ? (String(b.api_key || '').trim() ? encryptAtRest(String(b.api_key).trim()) : existing.api_key_enc)
+    : existing.api_key_enc;
   const notes = b.notes !== undefined ? (String(b.notes || '').trim().slice(0, 500) || null) : existing.notes;
   const threshold = b.low_filament_threshold_g !== undefined
     ? Number(b.low_filament_threshold_g)
@@ -462,9 +477,9 @@ router.patch('/api/printers/:id', wrap(async (req, res) => {
   }
 
   await pool.query(
-    `UPDATE printers SET name = ?, model = ?, slot_count = ?, ip_address = ?, notes = ?, low_filament_threshold_g = ?
+    `UPDATE printers SET name = ?, model = ?, slot_count = ?, ip_address = ?, api_type = ?, api_key_enc = ?, notes = ?, low_filament_threshold_g = ?
      WHERE id = ?`,
-    [name, model, slotCount, ip, notes, +threshold.toFixed(2), req.params.id]
+    [name, model, slotCount, ip, apiType, apiKeyEnc, notes, +threshold.toFixed(2), req.params.id]
   );
   await syncPrinterSlotRows(pool, req.params.id, slotCount, String(b.slot_prefix || 'Tool'));
   const [updated] = await loadPrintersWithSlots(pool, req.params.id);

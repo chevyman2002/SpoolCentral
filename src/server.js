@@ -22,7 +22,7 @@ import { router as catalogRouter } from './catalog.js';
 import { router as mqttRouter, initMqttFromConfig } from './mqtt.js';
 import { router as dryingRouter, computeMoistureHealth } from './drying.js';
 import { router as quotesRouter } from './quotes.js';
-import { router as jobCorrelationRouter } from './job-correlation.js';
+import { router as jobCorrelationRouter, startBackgroundJobPoller } from './job-correlation.js';
 import { router as authRouter, authSessionMiddleware } from './auth.js';
 import { router as recipesRouter } from './recipes.js';
 
@@ -477,4 +477,6 @@ app.listen(port, '0.0.0.0', () => {
   startBackgroundUpdateWatcher();
   // Optional Home Assistant MQTT auto-discovery client (no-op if MQTT broker URL is unset)
   initMqttFromConfig().catch(e => console.error('[mqtt] Startup init error:', e.message));
+  // Passive recent print job poller for configured printers (never mutates spool weights)
+  startBackgroundJobPoller();
 });
