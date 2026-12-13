@@ -40,8 +40,9 @@
 //   - Supports: NONE (all 4 parts print flat on Z = 0!)
 // ============================================================================
 
-part       = "all";      // "all" | "body" | "lid" | "shuttle" | "slider"
+part       = "all";      // "all" | "body" | "lid" | "shuttle" | "slider" | "assembled"
 mount_type = "dovetail"; // "dovetail" (slides onto Node v9.31) | "standalone" (flat back + keyholes)
+load_pos   = 1.0;        // For part="assembled": 1.0 = HOLD TO LOAD (top), 0.0 = BUFFER (dropped)
 
 // Overall slim sidecar envelope (fits flat on 250 x 210 mm Prusa bed!)
 sc_l          = 220.0; // X: front-to-back along Node (X = 0 front, X = 220 rear)
@@ -446,6 +447,60 @@ module sidecar_lid() {
 }
 
 // ============================================================================
+// 5. ASSEMBLED CUTAWAY PREVIEW (Set part="assembled" & load_pos=1.0 or 0.0)
+// ============================================================================
+module sidecar_assembled() {
+    total_z  = back_t + chamber_d;
+    wall_t   = 1.8;
+    tol      = 0.55;
+    lw       = sc_l + 2 * (wall_t + tol);
+    shuttle_y_min = 16.0;
+    shuttle_y_max = sc_h - 8.0 - 52.0; // 138.0 mm (top tips meet Y = 190 top wall!)
+    sy = shuttle_y_min + max(0, min(1, load_pos)) * (shuttle_y_max - shuttle_y_min);
+
+    // 1. Body (dark charcoal)
+    color([0.28, 0.32, 0.36]) sidecar_body();
+
+    // 2. Internal U-Shuttle riding inside the 6.0 mm chamber (teal)
+    color([0.12, 0.72, 0.65])
+        translate([u_cx, sy, back_t + 0.5])
+            sidecar_shuttle();
+
+    // 3. Simulated 1.75 mm filament path (bright orange)
+    color([1.0, 0.42, 0.05])
+        translate([0, 0, back_t + chamber_d / 2]) {
+            if (load_pos >= 0.7) {
+                // LOAD PATH: glides smoothly around R = 40 mm U-Shuttle from IN to OUT!
+                translate([in_port_x, sc_h - 8.0, 0]) rotate([-90, 0, 0]) cylinder(d = 2.0, h = 24.0);
+                translate([out_port_x, sc_h - 8.0, 0]) rotate([-90, 0, 0]) cylinder(d = 2.0, h = 24.0);
+                translate([u_cx, sc_h - 8.0, 0])
+                    rotate([0, 0, 180])
+                        rotate_extrude(angle = 180)
+                            translate([u_r, 0, 0]) circle(d = 2.0);
+            } else {
+                // BUFFER PATH: giant 450 mm retraction loop down into the open chamber!
+                translate([in_port_x, 65.0, 0]) rotate([-90, 0, 0]) cylinder(d = 2.0, h = sc_h - 65.0 + 16.0);
+                translate([out_port_x, 65.0, 0]) rotate([-90, 0, 0]) cylinder(d = 2.0, h = sc_h - 65.0 + 16.0);
+                translate([u_cx, 65.0, 0])
+                    rotate([0, 0, 180])
+                        rotate_extrude(angle = 180)
+                            translate([u_r, 0, 0]) circle(d = 2.0);
+            }
+        }
+
+    // 4. Translucent snapped-on Lid (flipped 180 deg around Y onto body)
+    color([0.85, 0.92, 0.96, 0.30])
+        translate([lw - (wall_t + tol), -(wall_t + tol), total_z + lid_t])
+            rotate([0, 180, 0])
+                sidecar_lid();
+
+    // 5. External Magnetic Thumb Slider riding outside the lid (slate blue)
+    color([0.20, 0.24, 0.30])
+        translate([u_cx, sy + 5.2, total_z + lid_t - 0.6])
+            sidecar_slider();
+}
+
+// ============================================================================
 // PART SELECTOR
 // ============================================================================
 if (part == "body") {
@@ -456,6 +511,8 @@ if (part == "body") {
     sidecar_shuttle();
 } else if (part == "slider") {
     sidecar_slider();
+} else if (part == "assembled") {
+    sidecar_assembled();
 } else {
     sidecar_body();
     translate([0, sc_h + 22.0, 0]) sidecar_lid();
