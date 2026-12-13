@@ -212,19 +212,30 @@ module sidecar_body() {
         // ====================================================================
         // INTERNAL AUTO-FEED BRIDGE & ONE-WAY BUCKLING DROP-SLOT (Support-Free!)
         // ====================================================================
-        // 1) Upper guide wall above IN tunnel (X = 82..212, Y = 179.85..190.2)
-        //    Keeps incoming filament dead-straight along Y = 178 mm.
+        // 1) Continuous Smooth Upper Ceiling Wall (X = 8..212, zero notches!)
+        //    Runs dead-flat above the IN tunnel (X = 82..212 at Y = 180.15), then
+        //    flows through a silky-smooth 1.4 mm cosine pre-bow across the Drop-Slot
+        //    (X = 82..8) directly into the top of the OUT PTFE bore (Y = 180.2).
+        //    Forward filament glides smoothly into OUT; backward MMU3 retractions
+        //    are gently pre-bowed downward into the R = 68 mm U-loop chamber!
         translate([0, 0, back_t - eps])
             linear_extrude(height = chamber_d + eps)
-                polygon([
-                    [tunnel_end_x, port_y + tunnel_half_h],
-                    [sc_l - ch_inset + 0.5, port_y + tunnel_half_h],
-                    [sc_l - ch_inset + 0.5, sc_h - ch_inset + 0.5],
-                    [tunnel_end_x - 6.0, sc_h - ch_inset + 0.5]
-                ]);
+                polygon(concat(
+                    [[ch_inset - 0.5, sc_h - ch_inset + 0.5],
+                     [sc_l - ch_inset + 0.5, sc_h - ch_inset + 0.5],
+                     [sc_l - ch_inset + 0.5, port_y + tunnel_half_h]],
+                    [for (i = [0 : 24])
+                        let(
+                            t = i / 24,
+                            x = tunnel_end_x - t * (tunnel_end_x - (ch_inset - 0.5)),
+                            // Smooth raised-cosine 1.4 mm downward bow centered over the Drop-Slot
+                            bow = 1.4 * 0.5 * (1 - cos(360 * t))
+                        )
+                        [x, port_y + tunnel_half_h - bow]
+                    ]
+                ));
 
-        // 2) Lower guide rail under IN tunnel (X = 82..212, Y = 170.5..176.15)
-        //    with a smooth R = 5 mm rounded nose at X = 82 so descending MMU3 loops glide cleanly.
+        // 2) Lower guide rail under IN tunnel (X = 82..212) with smooth rounded nose
         translate([0, 0, back_t - eps])
             linear_extrude(height = chamber_d + eps)
                 union() {
@@ -240,36 +251,15 @@ module sidecar_body() {
                     ]);
                 }
 
-        // 3) Gentle 1.8 mm ceiling pre-bow deflector at center of 58 mm Drop-Slot (X = 53 mm)
-        //    Forward filament glides smoothly under it into the deep OUT scoop;
-        //    Backward MMU3 retraction is pre-bowed downward and immediately drops into the U-chamber!
+        // 3) Asymmetric Deep-Scoop OUT Catch Funnel (X = 8..24 mm)
+        //    Smooth rounded ramp rising from Y = 154 at X = 24 straight into the
+        //    bottom of the OUT bore (Y = 175.8 at X = 8) — catches drooping filament!
         translate([0, 0, back_t - eps])
             linear_extrude(height = chamber_d + eps)
-                polygon([
-                    [funnel_start_x + 8.0,  sc_h - ch_inset + 0.5],
-                    [tunnel_end_x - 6.0,    sc_h - ch_inset + 0.5],
-                    [53.0,                  port_y + tunnel_half_h + 1.8]
-                ]);
-
-        // 4) Asymmetric Deep-Scoop OUT Catch Funnel (X = 8..24 mm)
-        //    Upper lip (Y = 180.2..190) + Deep lower scoop ramp rising from Y = 152 at X = 24
-        //    up to Y = 175.8 at X = 8 — catches even tightly curved end-of-spool filament!
-        translate([0, 0, back_t - eps])
-            linear_extrude(height = chamber_d + eps)
-                union() {
-                    // Upper OUT funnel bevel
-                    polygon([
-                        [ch_inset - 0.5,         port_y + 2.2],
-                        [funnel_start_x,         port_y + 6.5],
-                        [funnel_start_x + 4.0,   sc_h - ch_inset + 0.5],
-                        [ch_inset - 0.5,         sc_h - ch_inset + 0.5]
-                    ]);
-                    // Deep lower OUT scoop ramp with smooth rounded bottom nose for retracted loops
-                    hull() {
-                        translate([ch_inset + 1.0, port_y - 2.2 - 1.5]) circle(r = 1.5);
-                        translate([funnel_start_x, port_y - 24.0])      circle(r = 2.2);
-                        translate([ch_inset + 1.0, port_y - 32.0])      circle(r = 1.5);
-                    }
+                hull() {
+                    translate([ch_inset + 1.0, port_y - 2.2 - 1.5]) circle(r = 1.5);
+                    translate([funnel_start_x, port_y - 24.0])      circle(r = 2.2);
+                    translate([ch_inset + 1.0, port_y - 32.0])      circle(r = 1.5);
                 }
     }
 }
