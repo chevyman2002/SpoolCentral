@@ -3867,7 +3867,7 @@ async function viewSquare() {
     <div class="cols" style="margin-bottom:18px">
       <div class="card">
         <h3>Link Square Item → Print Recipe &amp; License</h3>
-        <p class="mute" style="margin-top:0">Attach a `.gcode` / `.bgcode` file, required slot colors/materials, and MakerWorld / Printables commercial license details to a Square product.</p>
+        <p class="mute" style="margin-top:0">Attach a <code>.gcode</code> / <code>.bgcode</code> file, required slot colors/materials, and MakerWorld / Printables commercial license details to a Square product.</p>
 
         <label>Square Catalog Item ${sqCatalog.configured ? `(${sqVarOptions.length} live)` : '(configure SQUARE_ACCESS_TOKEN)'}</label>
         <select id="rcpSqSelect">
@@ -3956,6 +3956,7 @@ async function viewSquare() {
         <label>License / Attribution Notes</label>
         <input id="rcpLicenseNotes" placeholder="e.g. Thangs Commercial Tier, credit designer on store listing">
         <p id="rcpErr" class="err"></p>
+        <p id="rcpOk" class="okmsg"></p>
         <button class="p" id="saveRecipe">Save Print Recipe</button>
       </div>
 
@@ -4077,7 +4078,7 @@ async function viewSquare() {
         recipeDraftSlots = parsed.required_slots;
         renderRecipeSlotRows();
       }
-      toast(`Parsed ${file.name}: ${parsed.required_slots?.length || 0} slot(s), ${parsed.estimated_grams || '?'} g`);
+      $('#rcpOk').textContent = `Parsed ${file.name}: ${parsed.required_slots?.length || 0} slot(s), ${parsed.estimated_grams || '?'} g`;
     } catch (e) {
       $('#rcpErr').textContent = `G-code parse warning: ${e.message}`;
     }
@@ -4085,13 +4086,14 @@ async function viewSquare() {
 
   $('#saveRecipe').onclick = async () => {
     $('#rcpErr').textContent = '';
+    $('#rcpOk').textContent = '';
     const sqOpt = $('#rcpSqSelect').selectedOptions[0];
     const payload = {
       name: $('#rcpName').value.trim(),
       square_variation_id: sqOpt?.value || null,
       square_item_id: sqOpt?.dataset?.itemId || null,
       square_item_name: sqOpt?.dataset?.itemName || null,
-      printer_id: $('#rcpPrinter').value ? +$('#rcpPrinter').value : null,
+      printer_id: $('#rcpPrinter').value || null,
       low_stock_threshold: +$('#rcpLowStock').value || 3,
       batch_yield: +$('#rcpYield').value || 1,
       gcode_filename: $('#rcpGcodeName').value.trim() || null,
@@ -4115,7 +4117,6 @@ async function viewSquare() {
       await api('/api/recipes', 'POST', payload);
       recipePendingGcodeBase64 = null;
       recipeDraftSlots = [{ slot: 1, material: 'PLA', color_name: '', color_hex: '#2E9E4F', required_grams: '' }];
-      toast('Print recipe saved!');
       viewSquare();
     } catch (e) {
       $('#rcpErr').textContent = e.message;
@@ -4151,13 +4152,14 @@ async function viewSquare() {
           return;
         }
         if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-        toast(data.message || 'Reprint ready!');
+        openDlg('✅ Pre-Flight Passed');
+        $('#m').innerHTML = `<p class="okmsg" style="margin-top:0">${esc(data.message || 'Reprint ready!')}</p>`;
         viewSquare();
       };
       try {
         await runReprint(false);
       } catch (e) {
-        toast(`Reprint error: ${e.message}`);
+        $('#rcpErr').textContent = `Reprint error: ${e.message}`;
       }
     };
   });

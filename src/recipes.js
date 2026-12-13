@@ -31,7 +31,7 @@ export async function migrateRecipes() {
       square_item_name VARCHAR(160) NULL,
       low_stock_threshold INT NOT NULL DEFAULT 3,
       batch_yield INT NOT NULL DEFAULT 1,
-      printer_id INT NULL,
+      printer_id VARCHAR(64) NULL,
       gcode_filename VARCHAR(255) NULL,
       gcode_storage_path VARCHAR(255) NULL,
       printer_dispatch_type VARCHAR(32) NOT NULL DEFAULT 'prusalink',
@@ -52,6 +52,16 @@ export async function migrateRecipes() {
       INDEX idx_recipes_printer (printer_id)
     ) ENGINE=InnoDB
   `);
+  // Ensure printer_id accepts string printer slugs (e.g. "core_one") on existing MariaDB installs
+  try {
+    const [[col]] = await pool.query(
+      `SELECT DATA_TYPE AS dt FROM information_schema.columns
+       WHERE table_schema = DATABASE() AND table_name = 'print_recipes' AND column_name = 'printer_id'`
+    );
+    if (col && String(col.dt || '').toLowerCase() === 'int') {
+      await pool.query('ALTER TABLE print_recipes MODIFY COLUMN printer_id VARCHAR(64) NULL');
+    }
+  } catch { /* SQLite or already VARCHAR */ }
 }
 
 function getSquareClient() {
@@ -293,7 +303,8 @@ function sanitizeFilename(name) {
 
 function hydrateRecipeRow(row, printerById, stockByVarId = new Map()) {
   const required_slots = normalizeRequiredSlots(row.required_slots_json);
-  const printer = row.printer_id ? (printerById.get(Number(row.printer_id)) || null) : null;
+  const pid = row.printer_id != null && String(row.printer_id).trim() !== '' ? String(row.printer_id).trim() : null;
+  const printer = pid ? (printerById.get(pid) || null) : null;
   const slot_readiness = evaluateRecipeSlotReadiness({ required_slots }, printer);
   const license_status = evaluateLicenseStatus(row);
   const stockInfo = row.square_variation_id ? (stockByVarId.get(row.square_variation_id) ?? null) : null;
@@ -308,7 +319,7 @@ function hydrateRecipeRow(row, printerById, stockByVarId = new Map()) {
     square_item_name: row.square_item_name || null,
     low_stock_threshold: lowThreshold,
     batch_yield: Number(row.batch_yield ?? 1),
-    printer_id: row.printer_id ? Number(row.printer_id) : null,
+    printer_id: pid,
     printer_name: printer?.name || null,
     printer_ip: printer?.ip_address || null,
     gcode_filename: row.gcode_filename || null,
@@ -436,7 +447,7 @@ router.post('/api/recipes/parse-gcode', wrap(async (req, res) => {
 router.get('/api/recipes', wrap(async (req, res) => {
   const [rows] = await pool.query('SELECT * FROM print_recipes ORDER BY updated_at DESC, id DESC');
   const printers = await loadPrintersWithSlots(pool);
-  const printerById = new Map(printers.map(p => [Number(p.id), p]));
+  const printerById = new Map(printers.map(p => [String(p.id), p]));
 
   let stockByVarId = new Map();
   if (req.query.include_square === '1' || req.query.include_square === 'true') {
@@ -485,7 +496,7 @@ router.post('/api/recipes', wrap(async (req, res) => {
       b.square_item_name ? String(b.square_item_name).trim().slice(0, 160) : null,
       Number.isFinite(Number(b.low_stock_threshold)) ? Math.max(0, Math.trunc(Number(b.low_stock_threshold))) : 3,
       Number.isFinite(Number(b.batch_yield)) ? Math.max(1, Math.trunc(Number(b.batch_yield))) : 1,
-      b.printer_id ? Number(b.printer_id) : null,
+      b.printer_id ? String(b.printer_id).trim().slice(0, 64) : null,
       gcodeFilename,
       storagePath,
       ['prusalink', 'moonraker', 'manual'].includes(b.printer_dispatch_type) ? b.printer_dispatch_type : 'prusalink',
@@ -504,7 +515,7 @@ router.post('/api/recipes', wrap(async (req, res) => {
 
   const [[created]] = await pool.query('SELECT * FROM print_recipes WHERE id = ?', [r.insertId]);
   const printers = await loadPrintersWithSlots(pool);
-  res.status(201).json(hydrateRecipeRow(created, new Map(printers.map(p => [Number(p.id), p]))));
+  res.status(201).json(hydrateRecipeRow(created, new Map(printers.map(p => [String(p.id), p]))));
 }));
 
 router.patch('/api/recipes/:id', wrap(async (req, res) => {
@@ -552,7 +563,7 @@ router.patch('/api/recipes/:id', wrap(async (req, res) => {
       b.square_item_name !== undefined ? (b.square_item_name ? String(b.square_item_name).trim().slice(0, 160) : null) : existing.square_item_name,
       b.low_stock_threshold !== undefined ? Math.max(0, Math.trunc(Number(b.low_stock_threshold))) : existing.low_stock_threshold,
       b.batch_yield !== undefined ? Math.max(1, Math.trunc(Number(b.batch_yield))) : existing.batch_yield,
-      b.printer_id !== undefined ? (b.printer_id ? Number(b.printer_id) : null) : existing.printer_id,
+      b.printer_id !== undefined ? (b.printer_id ? String(b.printer_id).trim().slice(0, 64) : null) : existing.printer_id,
       gcodeFilename,
       storagePath,
       b.printer_dispatch_type !== undefined && ['prusalink', 'moonraker', 'manual'].includes(b.printer_dispatch_type)
@@ -573,7 +584,7 @@ router.patch('/api/recipes/:id', wrap(async (req, res) => {
 
   const [[updated]] = await pool.query('SELECT * FROM print_recipes WHERE id = ?', [id]);
   const printers = await loadPrintersWithSlots(pool);
-  res.json(hydrateRecipeRow(updated, new Map(printers.map(p => [Number(p.id), p]))));
+  res.json(hydrateRecipeRow(updated, new Map(printers.map(p => [String(p.id), p]))));
 }));
 
 router.delete('/api/recipes/:id', wrap(async (req, res) => {
@@ -600,7 +611,7 @@ router.post('/api/recipes/:id/reprint', wrap(async (req, res) => {
   if (!row) throw httpError(404, 'Recipe not found.');
 
   const printers = await loadPrintersWithSlots(pool);
-  const printerById = new Map(printers.map(p => [Number(p.id), p]));
+  const printerById = new Map(printers.map(p => [String(p.id), p]));
   const hydrated = hydrateRecipeRow(row, printerById);
 
   if (!hydrated.license_status.compliant && !forceOverride) {
@@ -623,7 +634,7 @@ router.post('/api/recipes/:id/reprint', wrap(async (req, res) => {
     });
   }
 
-  const printer = row.printer_id ? printerById.get(Number(row.printer_id)) : null;
+  const printer = row.printer_id ? printerById.get(String(row.printer_id)) : null;
   const dispatchType = row.printer_dispatch_type || 'prusalink';
   const hasFile = Boolean(row.gcode_storage_path && fs.existsSync(row.gcode_storage_path));
   const apiKey = row.printer_api_key_enc ? decryptAtRest(row.printer_api_key_enc) : (req.body?.printer_api_key || '');
