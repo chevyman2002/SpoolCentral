@@ -8,7 +8,7 @@
   :root{--bg:#f4f4f1;--card:#fff;--ink:#1c2226;--mute:#667075;--line:#dddbd5;--accent:#0b6e5f;--ok:#2f8f4e;--warn:#c4731a;--bad:#b3402a;--on:#fff}
   @media (prefers-color-scheme:dark){:root{--bg:#14181a;--card:#1d2225;--ink:#e8ecee;--mute:#8d979c;--line:#30393d;--accent:#4cc3ae;--ok:#5cc47e;--warn:#e8a04a;--bad:#e8806a;--on:#0f1214}}
   *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
-  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:40}
   header h1{font-size:1.1rem;margin:0;flex:0 0 auto}
   nav{display:flex;gap:6px;flex:1;overflow-x:auto}
   nav button{padding:9px 16px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-weight:600;border-radius:8px;white-space:nowrap;cursor:pointer}
@@ -103,7 +103,7 @@
   code{font-family:monospace;background:rgba(0,0,0,0.06);padding:2px 5px;border-radius:4px;font-size:.86em}
   @media (prefers-color-scheme:dark){code{background:rgba(255,255,255,0.1)}}
   :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  .nav-menu-btn{display:none;padding:7px 11px;font-size:1.15rem;line-height:1;flex:0 0 auto}
+  button.nav-menu-btn{display:none;padding:7px 11px;font-size:1.15rem;line-height:1;flex:0 0 auto}
   .mobile-tab-label{display:none;font-size:.82rem;font-weight:600;color:var(--accent);padding:2px 8px;border-radius:99px;border:1px solid var(--accent);white-space:nowrap}
   .nav-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:35}
   .nav-backdrop.open{display:block}
@@ -111,7 +111,7 @@
     body{overflow-x:hidden}
     header{gap:8px;padding:9px 12px}
     header h1{font-size:1rem}
-    .nav-menu-btn{display:inline-flex;align-items:center;justify-content:center}
+    button.nav-menu-btn{display:inline-flex;align-items:center;justify-content:center}
     .mobile-tab-label{display:inline-block}
     header .spacer-m{flex:1}
     #scanBtn{padding:7px 11px;font-size:.84rem;white-space:nowrap}
