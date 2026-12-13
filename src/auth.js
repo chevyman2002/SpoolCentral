@@ -13,7 +13,19 @@ const SESSION_COOKIE_NAME = 'sc_session';
 const MAX_FAILED_ATTEMPTS = 6;              // PCI-DSS v4.0 Req 8.3.4 (<= 10; we enforce strict 6)
 const LOCKOUT_MINUTES = 15;                 // PCI-DSS v4.0 Req 8.3.4 (15-30 min lockout)
 const ABSOLUTE_SESSION_HOURS = 12;
+const MAX_REMEMBER_HOURS = 168; // Up to 7 days for trusted personal phone/PC
 const BACKUP_CODE_COUNT = 10;
+
+function parseRememberHours(body) {
+  if (!body || typeof body !== 'object') return 0;
+  if (body.remember_hours != null && body.remember_hours !== '') {
+    const h = Number(body.remember_hours);
+    if (Number.isFinite(h) && h > 0) return Math.min(MAX_REMEMBER_HOURS, Math.round(h));
+    return 0;
+  }
+  if (body.remember_browser === true || body.remember_me === true) return 24;
+  return 0;
+}
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Unambiguous (no 0/O/1/I/L)
 
@@ -47,6 +59,7 @@ export async function migrateAuth() {
     token_hash VARCHAR(64) NOT NULL UNIQUE,
     user_id INT NOT NULL,
     mfa_verified TINYINT(1) NOT NULL DEFAULT 0,
+    remember_hours INT NOT NULL DEFAULT 0,
     ip_address VARCHAR(64) NULL,
     user_agent VARCHAR(255) NULL,
     last_activity_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -78,6 +91,15 @@ export async function migrateAuth() {
     INDEX idx_aal_created (created_at),
     INDEX idx_aal_user (user_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`);
+
+  // Additive migration for existing installs that already have auth_sessions
+  const [remCol] = await pool.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'auth_sessions' AND column_name = 'remember_hours'`
+  );
+  if (!remCol.length) {
+    await pool.query('ALTER TABLE auth_sessions ADD COLUMN remember_hours INT NOT NULL DEFAULT 0');
+  }
 }
 
 // ============================================================================
@@ -348,19 +370,22 @@ async function hasConfiguredUsers() {
   }
 }
 
-async function createSession(req, res, userId, mfaVerified) {
+async function createSession(req, res, userId, mfaVerified, rememberHours = 0) {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = sha256Hex(rawToken);
-  const absSec = ABSOLUTE_SESSION_HOURS * 3600;
+  const safeRem = Number.isFinite(Number(rememberHours)) && Number(rememberHours) > 0
+    ? Math.min(MAX_REMEMBER_HOURS, Math.round(Number(rememberHours)))
+    : 0;
+  const absSec = (safeRem > 0 ? safeRem : ABSOLUTE_SESSION_HOURS) * 3600;
   const expiresAt = new Date(Date.now() + absSec * 1000);
   const ua = String(req.headers?.['user-agent'] || '').slice(0, 255);
   await pool.query(
-    `INSERT INTO auth_sessions (token_hash, user_id, mfa_verified, ip_address, user_agent, last_activity_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, NOW(), ?)`,
-    [tokenHash, userId, mfaVerified ? 1 : 0, clientIp(req), ua, expiresAt]
+    `INSERT INTO auth_sessions (token_hash, user_id, mfa_verified, remember_hours, ip_address, user_agent, last_activity_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW(), ?)`,
+    [tokenHash, userId, mfaVerified ? 1 : 0, safeRem, clientIp(req), ua, expiresAt]
   );
   setSessionCookie(req, res, rawToken, absSec);
-  return { rawToken, tokenHash };
+  return { rawToken, tokenHash, rememberHours: safeRem, expiresAt };
 }
 
 async function resolveSession(req) {
@@ -369,7 +394,7 @@ async function resolveSession(req) {
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);
   const [[row]] = await pool.query(
-    `SELECT s.id AS session_id, s.user_id, s.mfa_verified, s.last_activity_at, s.expires_at,
+    `SELECT s.id AS session_id, s.user_id, s.mfa_verified, s.remember_hours, s.last_activity_at, s.expires_at,
             u.username, u.role, u.totp_enabled
      FROM auth_sessions s
      JOIN auth_users u ON u.id = s.user_id
@@ -381,7 +406,8 @@ async function resolveSession(req) {
   const now = Date.now();
   const expMs = new Date(row.expires_at).getTime();
   const lastActMs = new Date(row.last_activity_at).getTime();
-  const idleMs = getIdleTimeoutMinutes() * 60_000;
+  const remHours = Number(row.remember_hours || 0);
+  const idleMs = remHours > 0 ? (remHours * 3600_000) : (getIdleTimeoutMinutes() * 60_000);
   if (!Number.isFinite(expMs) || now >= expMs || (Number.isFinite(lastActMs) && (now - lastActMs) >= idleMs)) {
     await pool.query('DELETE FROM auth_sessions WHERE id = ?', [row.session_id]).catch(() => {});
     return null;
@@ -399,7 +425,9 @@ async function resolveSession(req) {
     username: row.username,
     role: row.role,
     totpEnabled: Boolean(row.totp_enabled),
-    mfaVerified: Boolean(row.mfa_verified)
+    mfaVerified: Boolean(row.mfa_verified),
+    rememberHours: remHours,
+    expiresAt: row.expires_at
   };
 }
 
@@ -536,6 +564,8 @@ router.get('/api/auth/status', wrap(async (req, res) => {
     authenticated: !mfaPending,
     mfa_pending: mfaPending,
     idle_timeout_min: getIdleTimeoutMinutes(),
+    remember_hours: sess.rememberHours || 0,
+    expires_at: sess.expiresAt || null,
     user: {
       id: sess.userId,
       username: sess.username,
@@ -610,7 +640,8 @@ router.post('/api/auth/login', authRateLimiter, wrap(async (req, res) => {
   // Password valid — reset failed counter
   await pool.query('UPDATE auth_users SET failed_attempts = 0, locked_until = NULL WHERE id = ?', [user.id]);
   const mfaRequired = Boolean(user.totp_enabled);
-  await createSession(req, res, user.id, !mfaRequired);
+  const rememberHours = parseRememberHours(req.body);
+  await createSession(req, res, user.id, !mfaRequired, rememberHours);
   await recordAudit(req, {
     userId: user.id,
     username: user.username,
@@ -676,8 +707,11 @@ router.post('/api/auth/mfa/verify', authRateLimiter, wrap(async (req, res) => {
   }
 
   // Rotate session token on MFA upgrade (session-fixation protection)
+  const finalRememberHours = (req.body?.remember_hours !== undefined || req.body?.remember_browser !== undefined)
+    ? parseRememberHours(req.body)
+    : (sess.rememberHours || 0);
   await pool.query('DELETE FROM auth_sessions WHERE id = ?', [sess.sessionId]);
-  await createSession(req, res, user.id, true);
+  await createSession(req, res, user.id, true, finalRememberHours);
   const remaining = await countUnusedBackupCodes(user.id);
   await recordAudit(req, {
     userId: user.id,
