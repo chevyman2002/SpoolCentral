@@ -536,16 +536,16 @@ if (part == "body") {
 } else if (part == "lever") {
     sidecar_lever();
 } else if (part == "upgrade_kit") {
-    // Quick 45-min retrofit kit for an already-printed v3.1 Body + Wheel!
+    // Quick 45-min retrofit kit for an already-printed v3.1 Body + Wheel (20+ mm gap between all parts!)
     sidecar_lid();
-    translate([sc_l + 55.0, 55.0, 0]) sidecar_shroud();
-    translate([sc_l + 55.0, 145.0, 0]) sidecar_lever();
+    translate([sc_l + 64.0, 25.0, 0]) sidecar_shroud();
+    translate([sc_l + 64.0, 145.0, 0]) sidecar_lever();
 } else if (part == "assembled") {
     sidecar_assembled();
 } else {
     sidecar_body();
     translate([0, sc_h + 20.0, 0]) sidecar_lid();
-    translate([sc_l + 44.0, 44.0, 0]) sidecar_wheel();
-    translate([sc_l + 48.0, 130.0, 0]) sidecar_shroud();
-    translate([sc_l + 96.0, 44.0, 0]) sidecar_lever();
+    translate([sc_l + 56.0, 45.0, 0]) sidecar_wheel();
+    translate([sc_l + 66.0, 110.0, 0]) sidecar_shroud();
+    translate([sc_l + 66.0, 235.0, 0]) sidecar_lever();
 }
