@@ -11,6 +11,10 @@ import {
   scanMeshTriangles,
   repairMeshToBinaryStl,
   parse3mfBuffer,
+  readZipEntries,
+  remapPaintColorHex,
+  inspect3mfMetadata,
+  convert3mfBuffer,
   router as scannerRouter
 } from '../src/motion-scanner.js';
 
@@ -106,7 +110,10 @@ test('G-code scanner catches ceiling crash, XY out-of-bounds, Z-stall speed & da
   assert.ok(repaired.stats.fixed_relative_mode >= 1);
 
   const recheck = scanGcode(repaired.buffer.toString('utf8'), mk4s, 'porch_goose_FIXED.gcode');
-  assert.equal(recheck.counts.critical, 0);
+  assert.equal(recheck.counts.by_code.Z_CEILING_EXCEEDED || 0, 0);
+  assert.equal(recheck.counts.by_code.XY_OUT_OF_BOUNDS || 0, 0);
+  assert.equal(recheck.counts.by_code.UNSAFE_Z_FEEDRATE || 0, 0);
+  assert.equal(recheck.counts.by_code.STUCK_RELATIVE_MODE || 0, 0);
   assert.ok(recheck.stats.bounds.max_z <= mk4s.z_max - mk4s.z_safe_margin_mm + 0.01);
 });
 
@@ -218,6 +225,94 @@ test('3MF ZIP archive parsing & HTTP /api/scanner/analyze + /api/scanner/repair 
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('remapPaintColorHex remaps single-nibble, multi-nibble, and subdivided split trees accurately', () => {
+  // Ext 1 ("4") -> Slot 3 ("0C")
+  assert.equal(remapPaintColorHex('4', { 1: 3 }).hex, '0C');
+  // Ext 3 ("0C") -> Slot 1 ("4")
+  assert.equal(remapPaintColorHex('0C', { 3: 1 }).hex, '4');
+  // Ext 4 ("1C") -> Slot 2 ("8")
+  assert.equal(remapPaintColorHex('1C', { 4: 2 }).hex, '8');
+  // Split node (split_sides=1 -> 2 children): root=1, child1=Ext1(4), child2=Ext2(8) -> serialized "841"
+  // Swap 1 <-> 3: child1 becomes 0C, child2 stays 8 -> right-to-left: [1, C, 0, 8] -> reversed "80C1"
+  const sub = remapPaintColorHex('841', { 1: 3, 2: 2 });
+  assert.equal(sub.hex, '80C1');
+  assert.deepEqual([...sub.extruders].sort(), [1, 2]);
+});
+
+test('Empty layer gap detection flags floating disconnected shells in meshes and missing layers in G-code', () => {
+  const mk4s = resolveEnvelope('prusa_mk4s');
+  // Two disconnected boxes: Z=0..20 and Z=35..55 -> 15 mm empty layer gap!
+  const floatingTris = [
+    ...makeBoxTriangles(0, 40, 0, 40, 0, 20),
+    ...makeBoxTriangles(0, 40, 0, 40, 35, 55)
+  ];
+  const meshRep = scanMeshTriangles(floatingTris, mk4s, 'stl', 'floating_part.stl');
+  assert.equal(meshRep.status, 'FAIL');
+  assert.ok(meshRep.counts.by_code.EMPTY_LAYER_GAP >= 1);
+
+  const gapGcode = 'G90\nM83\nG1 Z0.2 F600\nG1 X50 Y50 E1.0 F1800\nG1 Z2.4 F600\nG1 X60 Y60 E1.0 F1800\n';
+  const gRep = scanGcode(gapGcode, mk4s, 'gap.gcode');
+  assert.ok(gRep.counts.by_code.EMPTY_LAYER_GAP >= 1);
+});
+
+test('Cross-slicer 3MF conversion (Bambu -> PrusaSlicer) remaps paint_color to slic3rpe:mmu_segmentation and custom slots', async () => {
+  const bambuModelXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <model unit="millimeter">
+    <resources>
+      <object id="1" name="Body" type="model">
+        <mesh>
+          <vertices>
+            <vertex x="0" y="0" z="0"/><vertex x="40" y="0" z="0"/><vertex x="40" y="40" z="0"/><vertex x="0" y="40" z="0"/>
+            <vertex x="0" y="0" z="40"/><vertex x="40" y="0" z="40"/><vertex x="40" y="40" z="40"/><vertex x="0" y="40" z="40"/>
+          </vertices>
+          <triangles>
+            <triangle v1="0" v2="2" v3="1" paint_color="4"/>
+            <triangle v1="0" v2="3" v3="2" paint_color="8"/>
+            <triangle v1="4" v2="5" v3="6" paint_color="4"/>
+            <triangle v1="4" v2="6" v3="7" paint_color="8"/>
+          </triangles>
+        </mesh>
+      </object>
+    </resources>
+    <build><item objectid="1"/></build>
+  </model>`;
+
+  const bambuZip = makeMinimalZip({
+    '3D/3dmodel.model': bambuModelXml,
+    'Metadata/model_settings.config': '<config><object id="1"><metadata key="extruder" value="1"/></object></config>',
+    'Metadata/project_settings.config': JSON.stringify({
+      filament_colour: ['#1E66D0', '#D32F2F'],
+      filament_type: ['PLA', 'PETG']
+    })
+  });
+
+  const meta = inspect3mfMetadata(bambuZip);
+  assert.equal(meta.source_slicer, 'bambu');
+  assert.equal(meta.tools.length, 2);
+  assert.equal(meta.tools[0].color_hex, '#1E66D0');
+  assert.equal(meta.tools[0].painted_triangles, 2);
+
+  // Convert Bambu -> PrusaSlicer remapping Tool 1 (Blue) -> Slot 3, Tool 2 (Red) -> Slot 1!
+  const conv = convert3mfBuffer(bambuZip, PRINTER_PROFILES.prusa_mk39s, {
+    target_slicer: 'prusa',
+    tool_map: { 1: 3, 2: 1 },
+    scale_to_fit: false
+  });
+  assert.equal(conv.stats.target_slicer, 'prusa');
+  assert.equal(conv.stats.remapped_painted_triangles, 4);
+
+  // Verify output ZIP has PrusaSlicer mmu_segmentation & remapped metadata!
+  const outEntries = readZipEntries(conv.buffer);
+  const outModel = outEntries.get('3D/3dmodel.model').readBuffer().toString('utf8');
+  assert.match(outModel, /xmlns:slic3rpe="http:\/\/schemas\.slic3r\.org\/3mf\/2017\/06"/);
+  assert.match(outModel, /slic3rpe:mmu_segmentation="0C"/); // Tool 1 -> Slot 3!
+  assert.match(outModel, /slic3rpe:mmu_segmentation="4"/);  // Tool 2 -> Slot 1!
+  const peModelCfg = outEntries.get('Metadata/Slic3r_PE_model.config').readBuffer().toString('utf8');
+  assert.match(peModelCfg, /key="extruder" value="3"/);
+  const peCfg = outEntries.get('Metadata/Slic3r_PE.config').readBuffer().toString('utf8');
+  assert.match(peCfg, /filament_colour = #D32F2F;#808080;#1E66D0/); // Slot 1 = Red, Slot 3 = Blue!
 });
 
 after(async () => {

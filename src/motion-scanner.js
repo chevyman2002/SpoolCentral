@@ -320,15 +320,16 @@ export function scanGcode(gcodeText, envelope, filename = 'model.gcode') {
         }
       }
 
-      // 5. Sudden mid-air extrusion jump
+      // 5. Sudden mid-air extrusion jump / Empty layer gap
       if (isExtruding) {
-        if (lastExtrudeZ != null && (nz - lastExtrudeZ) > 5.0 && lastExtrudeZ > 0.2) {
+        if (lastExtrudeZ != null && (nz - lastExtrudeZ) > 1.5 && lastExtrudeZ >= 0.05) {
+          const gapMm = +(nz - lastExtrudeZ).toFixed(2);
           addIssue(
-            'AIR_PRINT_Z_JUMP',
-            'warning',
+            gapMm > 5.0 ? 'AIR_PRINT_Z_JUMP' : 'EMPTY_LAYER_GAP',
+            gapMm > 5.0 ? 'critical' : 'warning',
             i + 1,
-            `Extrusion resumed at Z=${nz.toFixed(2)} mm (+${(nz - lastExtrudeZ).toFixed(2)} mm above previous extruded layer Z=${lastExtrudeZ.toFixed(2)} mm) — potential mid-air print gap.`,
-            { raw: raw.trim(), z: +nz.toFixed(2), prev_extrude_z: +lastExtrudeZ.toFixed(2) }
+            `Empty layer gap of +${gapMm} mm between extruded layers (Z=${lastExtrudeZ.toFixed(2)} → Z=${nz.toFixed(2)} mm) — print will extrude into mid-air!`,
+            { raw: raw.trim(), z: +nz.toFixed(2), prev_extrude_z: +lastExtrudeZ.toFixed(2), gap_mm: gapMm }
           );
         }
         lastExtrudeZ = nz;
@@ -734,6 +735,60 @@ export function scanMeshTriangles(triangles, envelope, format, filename) {
     addIssue('MILLIMETER_SCALE_ANOMALY', 'warning', `Model is under 1 mm (${sizeX.toFixed(3)} mm) — may have been exported in meters instead of millimeters.`);
   }
 
+  // Empty-layer Z-slice histogram check (detects floating disconnected shells / missing interior layers!)
+  let emptyLayerBands = [];
+  if (sizeZ >= 2.0 && triangles.length >= 4) {
+    const sliceStep = 0.5;
+    const numSlices = Math.min(2000, Math.floor(sizeZ / sliceStep));
+    if (numSlices >= 4) {
+      const countsPerSlice = new Uint32Array(numSlices);
+      let bedContactTris = 0;
+      for (let i = 0; i < triangles.length; i++) {
+        const [v0, v1, v2] = triangles[i];
+        if (!Number.isFinite(v0[2]) || !Number.isFinite(v1[2]) || !Number.isFinite(v2[2])) continue;
+        const tMinZ = Math.min(v0[2], v1[2], v2[2]);
+        const tMaxZ = Math.max(v0[2], v1[2], v2[2]);
+        if (tMinZ <= minZ + 0.5) bedContactTris++;
+        const s0 = Math.max(0, Math.floor((tMinZ - minZ) / sliceStep));
+        const s1 = Math.min(numSlices - 1, Math.floor((tMaxZ - minZ) / sliceStep));
+        for (let s = s0; s <= s1; s++) countsPerSlice[s]++;
+      }
+
+      // Scan strictly interior slices (skipping first/last bin) for consecutive empty slices
+      let runStart = -1;
+      for (let s = 1; s < numSlices - 1; s++) {
+        if (countsPerSlice[s] === 0) {
+          if (runStart < 0) runStart = s;
+        } else if (runStart >= 0) {
+          const zFrom = +(minZ + runStart * sliceStep).toFixed(1);
+          const zTo = +(minZ + s * sliceStep).toFixed(1);
+          if ((zTo - zFrom) >= 0.5) {
+            emptyLayerBands.push({ from_z: zFrom, to_z: zTo, gap_mm: +(zTo - zFrom).toFixed(1) });
+          }
+          runStart = -1;
+        }
+      }
+      if (emptyLayerBands.length) {
+        const first = emptyLayerBands[0];
+        addIssue(
+          'EMPTY_LAYER_GAP',
+          'critical',
+          `Detected ${emptyLayerBands.length} empty layer gap(s) with ZERO geometry (e.g. Z=${first.from_z}..${first.to_z} mm, ${first.gap_mm} mm air gap) — upper part floats in mid-air and will fail unless supported or repaired!`,
+          { bands: emptyLayerBands.slice(0, 5) }
+        );
+      }
+
+      // Tall model with tiny first-layer contact (tip-over / spaghetti risk)
+      if (sizeZ >= 60 && triangles.length >= 200 && (bedContactTris / triangles.length) < 0.004) {
+        addIssue(
+          'WEAK_BED_ADHESION',
+          'warning',
+          `Tall model (${sizeZ.toFixed(1)} mm) has very small first-layer contact (${bedContactTris} triangle(s) touching the bed) — add a brim or supports to prevent knock-over mid-print.`
+        );
+      }
+    }
+  }
+
   const criticalCount = issues.filter(i => i.severity === 'critical').length;
   const warningCount = issues.filter(i => i.severity === 'warning').length;
 
@@ -1051,6 +1106,596 @@ export function parse3mfBuffer(buf) {
 }
 
 // ============================================================================
+// 3B. Multi-Color 3MF Paint Tree Remapper, ZIP Builder & Cross-Slicer Converter
+// ============================================================================
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function buildZipBuffer(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const [rawName, rawContent] of Object.entries(entries)) {
+    const name = rawName.replace(/\\/g, '/').replace(/^\//, '');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.isBuffer(rawContent) ? rawContent : Buffer.from(String(rawContent), 'utf8');
+    const checksum = crc32(dataBuf);
+    const deflated = zlib.deflateRawSync(dataBuf, { level: 6 });
+    const useDeflate = deflated.length < dataBuf.length;
+    const payload = useDeflate ? deflated : dataBuf;
+    const method = useDeflate ? 8 : 0;
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(checksum, 16);
+    cd.writeUInt32LE(payload.length, 20);
+    cd.writeUInt32LE(dataBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+
+    localParts.push(local, payload);
+    cdParts.push(cd);
+    offset += local.length + payload.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(cdParts.length, 8);
+  eocd.writeUInt16LE(cdParts.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+/**
+ * Decodes, optionally remaps extruder indices (1-based) inside a PrusaSlicer
+ * `slic3rpe:mmu_segmentation` or Bambu/Orca `paint_color` TriangleSelector hex string,
+ * and re-encodes it bit-accurately. Also reports every extruder index observed.
+ */
+export function remapPaintColorHex(hexStr, toolMap = {}) {
+  const clean = String(hexStr || '').trim().toUpperCase();
+  if (!clean || !/^[0-9A-F]+$/.test(clean)) return { hex: clean, extruders: new Set() };
+
+  // Parse right-to-left (root is last nibble)
+  const nibs = [];
+  for (let i = clean.length - 1; i >= 0; i--) {
+    nibs.push(parseInt(clean[i], 16));
+  }
+
+  let pos = 0;
+  const outNibs = [];
+  const extruders = new Set();
+
+  const walk = () => {
+    if (pos >= nibs.length) return;
+    const v = nibs[pos++];
+    const splitSides = v & 0x03;
+    const special = (v >> 2) & 0x03;
+
+    if (splitSides > 0) {
+      outNibs.push(v);
+      const children = splitSides + 1;
+      for (let c = 0; c < children; c++) walk();
+      return;
+    }
+
+    // Leaf color state
+    let ext = 0;
+    if (special === 1) ext = 1;
+    else if (special === 2) ext = 2;
+    else if (special === 3) {
+      const extra = pos < nibs.length ? nibs[pos++] : 0;
+      ext = 3 + extra;
+    }
+
+    if (ext > 0) {
+      extruders.add(ext);
+      const mapped = Number(toolMap[ext] ?? toolMap[String(ext)] ?? ext);
+      const target = Number.isInteger(mapped) && mapped >= 1 && mapped <= 16 ? mapped : ext;
+      if (target === 1) {
+        outNibs.push(0x4);
+      } else if (target === 2) {
+        outNibs.push(0x8);
+      } else {
+        outNibs.push(0xC);
+        outNibs.push((target - 3) & 0xF);
+      }
+    } else {
+      outNibs.push(0x0);
+    }
+  };
+
+  walk();
+  // Preserve any trailing unconsumed nibbles safely
+  while (pos < nibs.length) outNibs.push(nibs[pos++]);
+
+  // Reverse back to serialized hex string order
+  let out = '';
+  for (let i = outNibs.length - 1; i >= 0; i--) {
+    out += outNibs[i].toString(16).toUpperCase();
+  }
+  return { hex: out, extruders };
+}
+
+function xmlEsc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function parseIniConfig(text) {
+  const kv = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*;?\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$/);
+    if (m) kv.set(m[1].toLowerCase(), m[2]);
+  }
+  return kv;
+}
+
+/**
+ * Inspects a .3mf archive for source slicer, filament colors/types, per-object extruders,
+ * and painted multi-color triangles.
+ */
+export function inspect3mfMetadata(buf) {
+  const entries = readZipEntries(buf);
+  const entryNames = [...entries.keys()];
+  const lowerMap = new Map(entryNames.map(n => [n.toLowerCase(), n]));
+
+  let sourceSlicer = 'generic';
+  const colours = [];
+  const materials = [];
+  const objectExtruders = new Map(); // objectId -> 1-based extruder
+
+  // 1. Check Bambu / Orca JSON project settings
+  const projKey = lowerMap.get('metadata/project_settings.config');
+  if (projKey) {
+    try {
+      const txt = entries.get(projKey).readBuffer().toString('utf8');
+      const json = JSON.parse(txt);
+      sourceSlicer = /orca/i.test(txt) ? 'orca' : 'bambu';
+      if (Array.isArray(json.filament_colour)) {
+        json.filament_colour.forEach((c, i) => { colours[i] = String(c || '').trim(); });
+      }
+      if (Array.isArray(json.filament_type)) {
+        json.filament_type.forEach((m, i) => { materials[i] = String(m || '').trim(); });
+      }
+    } catch { /* ignore malformed JSON */ }
+  }
+
+  // 2. Check PrusaSlicer INI settings
+  const prusaKey = lowerMap.get('metadata/slic3r_pe.config');
+  if (prusaKey) {
+    if (sourceSlicer === 'generic') sourceSlicer = 'prusa';
+    const kv = parseIniConfig(entries.get(prusaKey).readBuffer().toString('utf8'));
+    const cRaw = kv.get('filament_colour') || kv.get('extruder_colour') || '';
+    const mRaw = kv.get('filament_type') || '';
+    if (cRaw && !colours.length) {
+      cRaw.split(/[;,]/).map(s => s.trim()).forEach((c, i) => { if (c) colours[i] = c; });
+    }
+    if (mRaw && !materials.length) {
+      mRaw.split(/[;,]/).map(s => s.trim()).forEach((m, i) => { if (m) materials[i] = m; });
+    }
+  }
+
+  // 3. Parse object/part extruder assignments from model_settings.config or Slic3r_PE_model.config
+  for (const cfgName of ['metadata/model_settings.config', 'metadata/slic3r_pe_model.config']) {
+    const k = lowerMap.get(cfgName);
+    if (!k) continue;
+    if (cfgName.includes('slic3r') && sourceSlicer === 'generic') sourceSlicer = 'prusa';
+    if (cfgName.includes('model_settings') && sourceSlicer === 'generic') sourceSlicer = 'bambu';
+    const xml = entries.get(k).readBuffer().toString('utf8');
+    const objRe = /<object\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/object>/gi;
+    let om;
+    while ((om = objRe.exec(xml)) !== null) {
+      const oid = om[1];
+      const extM = om[2].match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
+      if (extM) objectExtruders.set(oid, Number(extM[1]));
+    }
+  }
+
+  // 4. Scan model XMLs for paint_color / slic3rpe:mmu_segmentation attributes
+  const paintedCounts = new Map();
+  let totalPaintedTriangles = 0;
+  let paintAttrFound = null;
+
+  for (const [name, entry] of entries.entries()) {
+    if (!/\.model$/i.test(name)) continue;
+    const xml = entry.readBuffer().toString('utf8');
+    const pRe = /\b(paint_color|slic3rpe:mmu_segmentation)="([0-9A-Fa-f]+)"/g;
+    let pm;
+    while ((pm = pRe.exec(xml)) !== null) {
+      paintAttrFound = pm[1];
+      totalPaintedTriangles++;
+      if (pm[1] === 'slic3rpe:mmu_segmentation' && sourceSlicer === 'generic') sourceSlicer = 'prusa';
+      if (pm[1] === 'paint_color' && sourceSlicer === 'generic') sourceSlicer = 'bambu';
+      const { extruders } = remapPaintColorHex(pm[2]);
+      for (const e of extruders) paintedCounts.set(e, (paintedCounts.get(e) || 0) + 1);
+    }
+  }
+
+  // Determine total active tool/color slots present in this 3MF
+  let maxTool = Math.max(colours.length, materials.length, 1);
+  for (const e of objectExtruders.values()) if (e > maxTool) maxTool = e;
+  for (const e of paintedCounts.keys()) if (e > maxTool) maxTool = e;
+
+  const DEFAULT_PALETTE = ['#1E66D0', '#D32F2F', '#2E9E4F', '#F2C600', '#F5F5F5', '#1A1A1A', '#F28A1A', '#7B3FB5'];
+  const tools = [];
+  for (let t = 1; t <= Math.min(16, maxTool); t++) {
+    const objCount = [...objectExtruders.values()].filter(v => v === t).length;
+    const pCount = paintedCounts.get(t) || 0;
+    tools.push({
+      tool: t,
+      color_hex: colours[t - 1] || DEFAULT_PALETTE[(t - 1) % DEFAULT_PALETTE.length],
+      material: materials[t - 1] || 'PLA',
+      object_count: objCount,
+      painted_triangles: pCount
+    });
+  }
+
+  return {
+    source_slicer: sourceSlicer,
+    paint_attribute: paintAttrFound,
+    total_painted_triangles: totalPaintedTriangles,
+    object_extruders: Object.fromEntries(objectExtruders),
+    tools
+  };
+}
+
+/**
+ * Converts a .3mf archive between Bambu Studio, PrusaSlicer, OrcaSlicer, and Generic 3MF,
+ * remapping BOTH per-object extruders AND per-triangle paint_color / mmu_segmentation trees,
+ * flattening multi-file Bambu components into universal 3D/3dmodel.model, and applying
+ * optional geometry safety repairs (strip outliers, drop to Z=0, center, scale to fit).
+ */
+export function convert3mfBuffer(buf, envelope, options = {}) {
+  const targetSlicer = ['prusa', 'bambu', 'orca', 'generic'].includes(String(options.target_slicer || '').toLowerCase())
+    ? String(options.target_slicer).toLowerCase()
+    : 'prusa';
+  const toolMap = options.tool_map && typeof options.tool_map === 'object' ? options.tool_map : {};
+  const stripOutliers = options.strip_outliers !== false;
+  const scaleToFit = Boolean(options.scale_to_fit);
+  const dropToBed = options.drop_to_bed !== false;
+  const centerBed = options.center_bed !== false;
+
+  const meta = inspect3mfMetadata(buf);
+  const entries = readZipEntries(buf);
+
+  // Parse all .model XMLs while preserving each triangle's paint hex string and object extruder!
+  const modelXmlMap = new Map();
+  for (const [name, entry] of entries.entries()) {
+    if (!/\.model$/i.test(name)) continue;
+    const xml = entry.readBuffer().toString('utf8');
+    const objects = new Map();
+    const objRe = /<object\b([^>]*)>([\s\S]*?)<\/object>/gi;
+    let om;
+    while ((om = objRe.exec(xml)) !== null) {
+      const attrs = om[1], body = om[2];
+      const id = attrs.match(/\bid="([^"]+)"/i)?.[1];
+      if (!id) continue;
+      const objName = attrs.match(/\bname="([^"]+)"/i)?.[1] || `Object_${id}`;
+
+      const vertices = [];
+      const vRe = /<vertex\b[^>]*\bx="([^"]+)"[^>]*\by="([^"]+)"[^>]*\bz="([^"]+)"[^>]*\/?>/gi;
+      let vm;
+      while ((vm = vRe.exec(body)) !== null) {
+        vertices.push([Number(vm[1]), Number(vm[2]), Number(vm[3])]);
+      }
+
+      const tris = [];
+      const tRe = /<triangle\b([^>]*)\/?>/gi;
+      let tm;
+      while ((tm = tRe.exec(body)) !== null) {
+        const ta = tm[1];
+        const v1 = Number(ta.match(/\bv1="(\d+)"/i)?.[1]);
+        const v2 = Number(ta.match(/\bv2="(\d+)"/i)?.[1]);
+        const v3 = Number(ta.match(/\bv3="(\d+)"/i)?.[1]);
+        if (!Number.isInteger(v1) || !Number.isInteger(v2) || !Number.isInteger(v3)) continue;
+        const paintHex = ta.match(/\b(?:paint_color|slic3rpe:mmu_segmentation)="([0-9A-Fa-f]+)"/i)?.[1] || null;
+        tris.push({ v1, v2, v3, paintHex });
+      }
+
+      const components = [];
+      const cRe = /<component\b([^>]*)\/?>/gi;
+      let cm;
+      while ((cm = cRe.exec(body)) !== null) {
+        const ca = cm[1];
+        const cid = ca.match(/\bobjectid="([^"]+)"/i)?.[1];
+        const cpath = ca.match(/\b(?:p:)?path="([^"]+)"/i)?.[1]?.replace(/^\//, '') || null;
+        const tRaw = ca.match(/\btransform="([^"]+)"/i)?.[1];
+        const transform = tRaw ? tRaw.trim().split(/\s+/).map(Number) : null;
+        if (cid) components.push({ objectid: cid, path: cpath, transform });
+      }
+
+      objects.set(id, { id, name: objName, vertices, tris, components });
+    }
+
+    const buildItems = [];
+    const itemRe = /<item\b([^>]*)\/?>/gi;
+    let im;
+    while ((im = itemRe.exec(xml)) !== null) {
+      const ia = im[1];
+      const oid = ia.match(/\bobjectid="([^"]+)"/i)?.[1];
+      const tRaw = ia.match(/\btransform="([^"]+)"/i)?.[1];
+      const transform = tRaw ? tRaw.trim().split(/\s+/).map(Number) : null;
+      if (oid) buildItems.push({ objectid: oid, transform });
+    }
+    modelXmlMap.set(name.toLowerCase(), { objects, buildItems });
+  }
+
+  const rootKey = [...modelXmlMap.keys()].find(k => k === '3d/3dmodel.model') || [...modelXmlMap.keys()][0];
+  if (!rootKey) throw httpError(400, '3MF archive contains no .model XML.');
+
+  // Flatten into world-space objects preserving per-object extruder and per-triangle paint strings
+  const flattenedObjects = [];
+  const collectObject = (modelKey, objId, transforms = [], inheritedExt = null, depth = 0) => {
+    if (depth > 8) return;
+    const mod = modelXmlMap.get(modelKey.toLowerCase());
+    if (!mod) return;
+    const obj = mod.objects.get(objId);
+    if (!obj) return;
+
+    const srcExt = meta.object_extruders[objId] || inheritedExt || 1;
+    const xform = v => {
+      let cur = v;
+      for (let i = transforms.length - 1; i >= 0; i--) cur = apply3mfMatrix(cur, transforms[i]);
+      return cur;
+    };
+
+    if (obj.tris.length && obj.vertices.length) {
+      const worldVerts = obj.vertices.map(xform);
+      flattenedObjects.push({
+        origId: objId,
+        name: obj.name,
+        sourceExtruder: srcExt,
+        vertices: worldVerts,
+        tris: obj.tris
+      });
+    }
+    for (const comp of obj.components) {
+      const nextKey = comp.path ? comp.path.toLowerCase() : modelKey;
+      const nextTransforms = comp.transform ? [...transforms, comp.transform] : transforms;
+      collectObject(nextKey, comp.objectid, nextTransforms, srcExt, depth + 1);
+    }
+  };
+
+  const rootMod = modelXmlMap.get(rootKey);
+  if (rootMod.buildItems.length) {
+    for (const item of rootMod.buildItems) {
+      collectObject(rootKey, item.objectid, item.transform ? [item.transform] : []);
+    }
+  } else {
+    for (const objId of rootMod.objects.keys()) collectObject(rootKey, objId, []);
+  }
+
+  // Compute global bounds & outlier detection across all flattened triangles
+  const allTriCoords = [];
+  for (const fo of flattenedObjects) {
+    for (const t of fo.tris) {
+      const a = fo.vertices[t.v1], b = fo.vertices[t.v2], c = fo.vertices[t.v3];
+      if (a && b && c) allTriCoords.push([a, b, c]);
+    }
+  }
+  const preScan = scanMeshTriangles(allTriCoords, envelope, '3mf', 'convert.3mf');
+  const ob = stripOutliers ? preScan.outlier_bounds : null;
+
+  let removedBad = 0, removedOutliers = 0, remappedPainted = 0;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+
+  // Filter bad/outlier triangles per object and compute clean bounds
+  const cleanedObjects = [];
+  for (const fo of flattenedObjects) {
+    const usedVertIdx = new Map();
+    const newVerts = [];
+    const newTris = [];
+    const addVert = idx => {
+      if (usedVertIdx.has(idx)) return usedVertIdx.get(idx);
+      const v = fo.vertices[idx];
+      const ni = newVerts.length;
+      newVerts.push(v);
+      usedVertIdx.set(idx, ni);
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+      return ni;
+    };
+
+    for (const t of fo.tris) {
+      const a = fo.vertices[t.v1], b = fo.vertices[t.v2], c = fo.vertices[t.v3];
+      if (!a || !b || !c) { removedBad++; continue; }
+      const finite = [a, b, c].every(v => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]));
+      if (!finite || triangleAreaSq(a, b, c) < 1e-12) { removedBad++; continue; }
+      if (ob) {
+        const outside = [a, b, c].some(v =>
+          v[0] < ob.min_x || v[0] > ob.max_x ||
+          v[1] < ob.min_y || v[1] > ob.max_y ||
+          v[2] < ob.min_z || v[2] > ob.max_z
+        );
+        if (outside) { removedOutliers++; continue; }
+      }
+      let nextPaint = t.paintHex;
+      if (nextPaint) {
+        nextPaint = remapPaintColorHex(nextPaint, toolMap).hex;
+        remappedPainted++;
+      }
+      newTris.push({ v1: addVert(t.v1), v2: addVert(t.v2), v3: addVert(t.v3), paintHex: nextPaint });
+    }
+
+    if (newTris.length) {
+      const mappedExt = Number(toolMap[fo.sourceExtruder] ?? toolMap[String(fo.sourceExtruder)] ?? fo.sourceExtruder);
+      cleanedObjects.push({
+        id: cleanedObjects.length + 1,
+        name: fo.name,
+        extruder: Number.isInteger(mappedExt) && mappedExt >= 1 && mappedExt <= 16 ? mappedExt : fo.sourceExtruder,
+        vertices: newVerts,
+        tris: newTris
+      });
+    }
+  }
+
+  if (!cleanedObjects.length) throw httpError(400, 'No valid geometry remained after cleaning 3MF.');
+
+  const sizeX = maxX - minX, sizeY = maxY - minY, sizeZ = maxZ - minZ;
+  let scale = 1.0;
+  if (scaleToFit) {
+    const safeW = Math.max(10, (envelope.x_max - Math.max(0, envelope.x_min)) - 2.0);
+    const safeD = Math.max(10, (envelope.y_max - Math.max(0, envelope.y_min)) - 2.0);
+    const safeH = Math.max(10, envelope.z_max - Math.max(3.0, envelope.z_safe_margin_mm + 1.0));
+    scale = Math.min(1.0, sizeX > safeW ? safeW / sizeX : 1.0, sizeY > safeD ? safeD / sizeY : 1.0, sizeZ > safeH ? safeH / sizeZ : 1.0);
+  }
+  const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
+  const bedCx = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
+  const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
+
+  // Build universal 3D/3dmodel.model with target slicer's paint attribute!
+  const paintAttrName = targetSlicer === 'prusa' ? 'slic3rpe:mmu_segmentation' : (targetSlicer === 'generic' ? null : 'paint_color');
+  const xmlnsExtra = targetSlicer === 'prusa' ? ' xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"' : '';
+
+  const objXmlParts = [];
+  const buildItemParts = [];
+  for (const co of cleanedObjects) {
+    const vLines = co.vertices.map(v => {
+      const x = ((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4);
+      const y = ((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4);
+      const z = ((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4);
+      return `<vertex x="${x}" y="${y}" z="${z}"/>`;
+    });
+    const tLines = co.tris.map(t => {
+      const pAttr = (paintAttrName && t.paintHex) ? ` ${paintAttrName}="${t.paintHex}"` : '';
+      return `<triangle v1="${t.v1}" v2="${t.v2}" v3="${t.v3}"${pAttr}/>`;
+    });
+    objXmlParts.push(
+      `<object id="${co.id}" name="${xmlEsc(co.name)}" type="model"><mesh><vertices>${vLines.join('')}</vertices><triangles>${tLines.join('')}</triangles></mesh></object>`
+    );
+    buildItemParts.push(`<item objectid="${co.id}"/>`);
+  }
+
+  const modelXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"${xmlnsExtra}>`,
+    `<metadata name="Application">SpoolCentral 3MF Converter (${targetSlicer})</metadata>`,
+    '<resources>',
+    ...objXmlParts,
+    '</resources>',
+    '<build>',
+    ...buildItemParts,
+    '</build>',
+    '</model>'
+  ].join('\n');
+
+  // Reorder target filament_colour & filament_type arrays according to custom toolMap!
+  const targetSlotCount = Math.max(
+    meta.tools.length,
+    ...cleanedObjects.map(o => o.extruder),
+    ...Object.values(toolMap).map(Number).filter(Number.isFinite)
+  );
+  const outColours = Array.from({ length: Math.min(16, Math.max(1, targetSlotCount)) }, () => '#808080');
+  const outMaterials = Array.from({ length: outColours.length }, () => 'PLA');
+  for (const t of meta.tools) {
+    const dest = Number(toolMap[t.tool] ?? toolMap[String(t.tool)] ?? t.tool);
+    if (dest >= 1 && dest <= outColours.length) {
+      outColours[dest - 1] = t.color_hex || '#808080';
+      outMaterials[dest - 1] = t.material || 'PLA';
+    }
+  }
+
+  const zipFiles = {
+    '[Content_Types].xml': [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+      '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>',
+      '<Default Extension="config" ContentType="text/plain"/>',
+      '</Types>'
+    ].join('\n'),
+    '_rels/.rels': [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+      '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>',
+      '</Relationships>'
+    ].join('\n'),
+    '3D/3dmodel.model': modelXml
+  };
+
+  if (targetSlicer === 'prusa') {
+    const modelCfgLines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<config>',
+      ...cleanedObjects.map(co =>
+        `  <object id="${co.id}" instances_count="1">\n    <metadata type="object" key="name" value="${xmlEsc(co.name)}"/>\n    <metadata type="object" key="extruder" value="${co.extruder}"/>\n  </object>`
+      ),
+      '</config>'
+    ];
+    zipFiles['Metadata/Slic3r_PE_model.config'] = modelCfgLines.join('\n');
+    zipFiles['Metadata/Slic3r_PE.config'] = [
+      `; Generated by SpoolCentral 3MF Converter for ${envelope.name}`,
+      `; filament_colour = ${outColours.join(';')}`,
+      `; extruder_colour = ${outColours.join(';')}`,
+      `; filament_type = ${outMaterials.join(';')}`,
+      `; max_print_height = ${envelope.z_max}`
+    ].join('\n');
+  } else if (targetSlicer === 'bambu' || targetSlicer === 'orca') {
+    const modelCfgLines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<config>',
+      ...cleanedObjects.map(co =>
+        `  <object id="${co.id}">\n    <metadata key="name" value="${xmlEsc(co.name)}"/>\n    <metadata key="extruder" value="${co.extruder}"/>\n  </object>`
+      ),
+      '</config>'
+    ];
+    zipFiles['Metadata/model_settings.config'] = modelCfgLines.join('\n');
+    zipFiles['Metadata/project_settings.config'] = JSON.stringify({
+      from: targetSlicer === 'orca' ? 'OrcaSlicer' : 'BambuStudio',
+      filament_colour: outColours,
+      filament_type: outMaterials
+    }, null, 2);
+  }
+
+  return {
+    buffer: buildZipBuffer(zipFiles),
+    stats: {
+      source_slicer: meta.source_slicer,
+      target_slicer: targetSlicer,
+      objects_out: cleanedObjects.length,
+      remapped_painted_triangles: remappedPainted,
+      removed_bad_triangles: removedBad,
+      removed_outlier_triangles: removedOutliers,
+      applied_scale_pct: +(scale * 100).toFixed(2),
+      output_slots: outColours.map((c, i) => ({ slot: i + 1, color_hex: c, material: outMaterials[i] })),
+      new_size_mm: [+(sizeX * scale).toFixed(2), +(sizeY * scale).toFixed(2), +(sizeZ * scale).toFixed(2)]
+    }
+  };
+}
+
+// ============================================================================
 // 4. Prusa Binary .bgcode Scanner
 // ============================================================================
 export function scanBgcode(buf, envelope, filename) {
@@ -1206,7 +1851,9 @@ router.post('/api/scanner/analyze', rawFileParser, wrap(async (req, res) => {
   }
   if (ext === '3mf') {
     const parsed = parse3mfBuffer(buf);
+    const meta3mf = inspect3mfMetadata(buf);
     const report = scanMeshTriangles(parsed.triangles, envelope, '3mf', filename);
+    report.threemf_metadata = meta3mf;
     if (parsed.embeddedGcode) {
       const gRep = scanGcode(parsed.embeddedGcode.text, envelope, parsed.embeddedGcode.name);
       report.embedded_gcode_report = {
@@ -1259,4 +1906,34 @@ router.post('/api/scanner/repair', rawFileParser, wrap(async (req, res) => {
   }
 
   throw httpError(400, `Auto-repair supports .gcode, .stl, and .3mf files (got .${ext}). For .bgcode, export ASCII .gcode in PrusaSlicer first.`);
+}));
+
+router.post('/api/scanner/convert-3mf', rawFileParser, wrap(async (req, res) => {
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+  if (!buf.length) throw httpError(400, 'Upload a .3mf file to convert.');
+
+  const filename = decodeURIComponent(String(req.headers['x-filename'] || 'model.3mf'));
+  const baseName = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 100) || 'model';
+  const envelope = parseEnvelopeFromReq(req);
+  const targetSlicer = String(req.headers['x-target-slicer'] || 'prusa').trim().toLowerCase();
+  let toolMap = {};
+  if (req.headers['x-tool-map-json']) {
+    try { toolMap = JSON.parse(String(req.headers['x-tool-map-json'])); } catch { /* ignore */ }
+  }
+  const scaleToFit = String(req.headers['x-scale-to-fit'] || 'false') === 'true';
+  const stripOutliers = String(req.headers['x-strip-outliers'] || 'true') !== 'false';
+
+  const result = convert3mfBuffer(buf, envelope, {
+    target_slicer: targetSlicer,
+    tool_map: toolMap,
+    scale_to_fit: scaleToFit,
+    strip_outliers: stripOutliers,
+    drop_to_bed: true,
+    center_bed: true
+  });
+
+  res.setHeader('Content-Type', 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml');
+  res.setHeader('Content-Disposition', `attachment; filename="${baseName}_${targetSlicer}.3mf"`);
+  res.setHeader('X-Convert-Summary', JSON.stringify(result.stats));
+  res.send(result.buffer);
 }));

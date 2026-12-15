@@ -135,7 +135,7 @@
   <span class="spacer-m"></span>
   <nav id="tabs">
     <button data-t="dash" aria-current="true">🖨️ Printers</button><button data-t="spools">🧵 Spools</button><button data-t="batches">📦 Batches</button><button data-t="analytics">📊 Analytics</button>
-    <button data-t="scanner">🔍 Scanner</button><button data-t="square">🏪 Square</button><button data-t="settings">⚙️ Settings</button>
+    <button data-t="preprint">✅ Pre-Print</button><button data-t="square">🏪 Square</button><button data-t="settings">⚙️ Settings</button>
   </nav>
   <button class="p" id="scanBtn">Scan spool</button>
   <button class="s btn-sm hide" id="authLogoutBtn" title="Sign out of SpoolCentral">🔒 Sign Out</button>
@@ -176,7 +176,7 @@
 </div>
 <main>
   <section id="dash"></section><section id="spools" class="hide"></section><section id="batches" class="hide"></section><section id="analytics" class="hide"></section>
-  <section id="square" class="hide"></section><section id="scanner" class="hide"></section><section id="settings" class="hide"></section>
+  <section id="square" class="hide"></section><section id="preprint" class="hide"></section><section id="settings" class="hide"></section>
 </main>
 <dialog id="dlg"><div class="row"><b id="dlgTitle">Scan spool</b><button class="s" id="dlgClose">Close</button></div><div id="m"></div></dialog>
 <script src="/vendor/html5-qrcode.min.js"></script>
@@ -249,8 +249,8 @@ function tareProfileOptions(selectedId, customLabel = 'Custom / Manual Tare') {
 }
 
 // ---------- Tabs & Mobile Left Drawer ----------
-const views = { dash: viewDash, spools: viewSpools, batches: viewBatches, analytics: viewAnalytics, scanner: viewScanner, square: viewSquare, settings: viewSettings };
-const tabLabels = { dash: 'Printers', spools: 'Spools', batches: 'Batches', analytics: 'Analytics', scanner: 'Scanner', square: 'Square', settings: 'Settings' };
+const views = { dash: viewDash, spools: viewSpools, batches: viewBatches, analytics: viewAnalytics, preprint: viewPrePrint, square: viewSquare, settings: viewSettings };
+const tabLabels = { dash: 'Printers', spools: 'Spools', batches: 'Batches', analytics: 'Analytics', preprint: 'Pre-Print', square: 'Square', settings: 'Settings' };
 function setMobileNav(open) {
   $('#tabs')?.classList.toggle('open', open);
   $('#navBackdrop')?.classList.toggle('open', open);
@@ -814,57 +814,7 @@ async function viewDash() {
     </div>`;
   }).join('') || '<p class="mute">No smart drybox nodes reporting yet. ESP32-C3 nodes send telemetry to <code>POST /api/nodes/telemetry</code>.</p>';
 
-  // 3. G-Code / BGCode Pre-Flight Validator ("Can I Print This?")
-  const renderPreflightReport = rep => {
-    if (!rep) return '';
-    const vCls = rep.overall_status === 'PASS' ? 'st-idle' : rep.overall_status === 'WARN' ? 'st-attention' : 'st-error';
-    const vLabel = rep.overall_status === 'PASS' ? 'PASS · Ready to Print' : rep.overall_status === 'WARN' ? 'WARN · Check Humidity / Margin' : 'FAIL · Cannot Print';
-    const rows = (rep.tools || []).map(t => {
-      const tNode = t.node;
-      const rCls = t.status === 'PASS' ? 'pf-pass' : t.status === 'WARN' ? 'pf-warn' : 'pf-fail';
-      const pCls = t.status === 'PASS' ? 'st-idle' : t.status === 'WARN' ? 'st-attention' : 'st-error';
-      const badge = t.status === 'PASS' ? 'OK' : t.status;
-      return `<div class="pf-row ${rCls}">
-        <div>
-          <div><b>${esc(t.summary)}</b></div>
-          ${tNode ? `<div class="mute" style="font-size:.8rem">${esc(tNode.brand)} ${esc(tNode.color_name)} ${esc(tNode.material)} (${esc(tNode.qr_code_id)}) · Projected after print: <b>${t.projected_remaining_grams != null ? Number(t.projected_remaining_grams).toFixed(1) + ' g' : '--'}</b></div>` : ''}
-          ${t.reasons?.length ? `<div class="mute" style="font-size:.8rem">${t.reasons.map(r => esc(r)).join(' · ')}</div>` : ''}
-        </div>
-        <span class="pill ${pCls}" style="flex:0 0 auto">${badge}</span>
-      </div>`;
-    }).join('');
-    return `<div style="margin-top:12px">
-      <div class="row" style="flex-wrap:wrap;gap:8px">
-        <div>
-          <b>${esc(rep.filename || 'Uploaded File')}</b>
-          <span class="mute"> · ${esc((rep.format || 'gcode').toUpperCase())} · ${Number(rep.total_filament_g || 0).toFixed(1)} g total${rep.estimated_time ? ` · ${esc(rep.estimated_time)}` : ''}</span>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span class="pill ${vCls}">${vLabel}</span>
-          <button type="button" class="s btn-sm" id="pfClearBtn">Clear</button>
-        </div>
-      </div>
-      <div class="mute" style="margin-top:4px">${esc(rep.message)}</div>
-      ${rep.lot_mismatches?.length ? rep.lot_mismatches.map(w => `<div class="swap-alert-badge" style="margin-top:8px">🏷️ ${esc(w.message)}</div>`).join('') : ''}
-      ${rows ? `<div class="pf-list">${rows}</div>` : ''}
-    </div>`;
-  };
-
-  const preflightCard = `<div class="card" style="margin-top:14px">
-    <div class="row">
-      <h3 style="margin:0">Can I Print This? · G-Code / BGCode Pre-Flight Check</h3>
-      <span class="mute" style="font-size:.82rem">PrusaSlicer &amp; OrcaSlicer</span>
-    </div>
-    <p class="mute" style="margin:6px 0 10px">Drop a sliced <code>.gcode</code> or <code>.bgcode</code> file to validate each toolhead's required filament weight and material against active drybox nodes' live net weight and humidity health.</p>
-    <div id="pfDropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a .gcode or .bgcode file or click to browse">
-      <b>📂 Drop <code>.gcode</code> or <code>.bgcode</code> here</b>
-      <div class="mute" id="pfDropHint">or click to choose a sliced file from your computer</div>
-      <input type="file" id="pfFileInput" accept=".gcode,.bgcode,.gco,.g" class="hide">
-    </div>
-    <div id="pfResult">${renderPreflightReport(lastPreflightResult)}</div>
-  </div>`;
-
-  // 4. Node Configuration & Fleet OTA Firmware Management Card
+  // 3. Node Configuration & Fleet OTA Firmware Management Card (Pre-Flight moved to Pre-Print tab)
   const nodeConfigCard = `<div class="card" style="margin-top:14px">
     <div class="row" style="flex-wrap:wrap">
       <h3 style="margin:0">Smart Drybox Fleet Config &amp; Local LAN OTA Updates</h3>
@@ -1011,7 +961,7 @@ async function viewDash() {
   const usageTable = usageRows.length ? `<table><tr><th>Event</th><th>Spool</th><th>Node / Printer</th><th>Delta (g)</th><th>Net After</th><th>When</th></tr>${usageRows.map(ev =>
     `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.node_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${preflightCard}${nodeConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${nodeConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
@@ -1105,55 +1055,6 @@ async function viewDash() {
     const nid = $('#otaSingleNode')?.value;
     if (nid) triggerOtaRollout(nid);
   });
-
-  // Bind Pre-Flight Dropzone events
-  const dz = $('#pfDropzone');
-  const pfInput = $('#pfFileInput');
-  const runPreflightFile = async file => {
-    if (!file) return;
-    $('#pfDropHint').textContent = `Checking ${file.name}...`;
-    try {
-      const isBgcode = /\.bgcode$/i.test(file.name);
-      // For huge ASCII .gcode files, slice the first 128 KB + last 384 KB where slicer metadata lives
-      const payloadBlob = (!isBgcode && file.size > 524288)
-        ? new Blob([file.slice(0, 131072), '\n', file.slice(file.size - 393216)])
-        : file;
-      const r = await fetch(`/api/preflight-check?filename=${encodeURIComponent(file.name)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Filename': encodeURIComponent(file.name)
-        },
-        body: payloadBlob
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || r.statusText);
-      j.filename = file.name;
-      lastPreflightResult = j;
-      $('#pfDropHint').textContent = 'or click to choose another sliced file';
-      $('#pfResult').innerHTML = renderPreflightReport(lastPreflightResult);
-      $('#pfClearBtn')?.addEventListener('click', () => { lastPreflightResult = null; $('#pfResult').innerHTML = ''; });
-    } catch (err) {
-      $('#pfDropHint').textContent = 'or click to choose a sliced file from your computer';
-      $('#pfResult').innerHTML = `<p class="err" style="margin-top:8px">Pre-flight check failed: ${esc(err.message)}</p>`;
-    }
-  };
-  if (dz && pfInput) {
-    dz.onclick = () => pfInput.click();
-    dz.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pfInput.click(); } };
-    dz.ondragover = e => { e.preventDefault(); dz.classList.add('dragover'); };
-    dz.ondragleave = () => dz.classList.remove('dragover');
-    dz.ondrop = e => {
-      e.preventDefault();
-      dz.classList.remove('dragover');
-      if (e.dataTransfer?.files?.length) runPreflightFile(e.dataTransfer.files[0]);
-    };
-    pfInput.onchange = () => {
-      if (pfInput.files?.length) runPreflightFile(pfInput.files[0]);
-      pfInput.value = '';
-    };
-  }
-  $('#pfClearBtn')?.addEventListener('click', () => { lastPreflightResult = null; $('#pfResult').innerHTML = ''; });
 
   const btnSaveCfg = $('#saveNodeConfig');
   if (btnSaveCfg) {
@@ -3927,28 +3828,66 @@ async function viewAnalytics() {
   });
 }
 
-// ---------- 3MF / STL / G-code Motion & Bounds Scanner ----------
+// ---------- Pre-Print Hub (Motion/Ceiling Scanner, 3MF Cross-Slicer Converter & Filament Pre-Flight) ----------
 let scannerSelectedFile = null;
 let scannerLastReport = null;
 let scannerProfilesCache = null;
 
-async function viewScanner() {
-  if (!scannerProfilesCache) {
-    scannerProfilesCache = await api('/api/scanner/profiles').catch(() => ({ configured_printers: [], presets: [] }));
-  }
-  const cfgPrinters = scannerProfilesCache.configured_printers || [];
-  const presets = scannerProfilesCache.presets || [];
+function renderPreflightReport(rep) {
+  if (!rep) return '';
+  const vCls = rep.overall_status === 'PASS' ? 'st-idle' : rep.overall_status === 'WARN' ? 'st-attention' : 'st-error';
+  const vLabel = rep.overall_status === 'PASS' ? 'PASS · Ready to Print' : rep.overall_status === 'WARN' ? 'WARN · Check Humidity / Margin' : 'FAIL · Cannot Print';
+  const rows = (rep.tools || []).map(t => {
+    const tNode = t.node;
+    const rCls = t.status === 'PASS' ? 'pf-pass' : t.status === 'WARN' ? 'pf-warn' : 'pf-fail';
+    const pCls = t.status === 'PASS' ? 'st-idle' : t.status === 'WARN' ? 'st-attention' : 'st-error';
+    const badge = t.status === 'PASS' ? 'OK' : t.status;
+    return `<div class="pf-row ${rCls}">
+      <div>
+        <div><b>${esc(t.summary)}</b></div>
+        ${tNode ? `<div class="mute" style="font-size:.8rem">${esc(tNode.brand)} ${esc(tNode.color_name)} ${esc(tNode.material)} (${esc(tNode.qr_code_id)}) · Projected after print: <b>${t.projected_remaining_grams != null ? Number(t.projected_remaining_grams).toFixed(1) + ' g' : '--'}</b></div>` : ''}
+        ${t.reasons?.length ? `<div class="mute" style="font-size:.8rem">${t.reasons.map(r => esc(r)).join(' · ')}</div>` : ''}
+      </div>
+      <span class="pill ${pCls}" style="flex:0 0 auto">${badge}</span>
+    </div>`;
+  }).join('');
+  return `<div style="margin-top:12px">
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <b>${esc(rep.filename || 'Uploaded File')}</b>
+        <span class="mute"> · ${esc((rep.format || 'gcode').toUpperCase())} · ${Number(rep.total_filament_g || 0).toFixed(1)} g total${rep.estimated_time ? ` · ${esc(rep.estimated_time)}` : ''}</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="pill ${vCls}">${vLabel}</span>
+        <button type="button" class="s btn-sm" id="pfClearBtn">Clear</button>
+      </div>
+    </div>
+    <div class="mute" style="margin-top:4px">${esc(rep.message)}</div>
+    ${rep.lot_mismatches?.length ? rep.lot_mismatches.map(w => `<div class="swap-alert-badge" style="margin-top:8px">🏷️ ${esc(w.message)}</div>`).join('') : ''}
+    ${rows ? `<div class="pf-list">${rows}</div>` : ''}
+  </div>`;
+}
+
+async function viewPrePrint() {
+  const [profData, livePrinters] = await Promise.all([
+    scannerProfilesCache ? Promise.resolve(scannerProfilesCache) : api('/api/scanner/profiles').catch(() => ({ configured_printers: [], presets: [] })),
+    api('/api/printers').catch(() => [])
+  ]);
+  scannerProfilesCache = profData;
+  const cfgPrinters = profData.configured_printers || [];
+  const presets = profData.presets || [];
   const allProfiles = [...cfgPrinters, ...presets];
   const defaultProf = allProfiles[0] || { id: 'prusa_mk4s', name: 'Prusa MK4S / MK4', x_min: 0, x_max: 250, y_min: -4, y_max: 210, z_min: 0, z_max: 220, z_safe_margin_mm: 2, max_z_feedrate_mm_min: 1200, max_xy_feedrate_mm_min: 21000 };
 
-  $('#scanner').innerHTML = `
+  $('#preprint').innerHTML = `
     <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-      <h2 style="margin:0">🔍 3MF, STL &amp; G-code Motion &amp; Ceiling Scanner</h2>
-      <span class="mute">Detect ceiling crashes, stray outlier vertices, out-of-bounds grinding &amp; Z-stall speeds before printing.</span>
+      <h2 style="margin:0">✅ Pre-Print Checks, Motion Scanner &amp; Cross-Slicer 3MF Converter</h2>
+      <span class="mute">Verify filament availability, catch ceiling/empty-layer/motion hazards, and convert Bambu ↔ Prusa ↔ Orca multi-color 3MF files.</span>
     </div>
-    <div class="cols">
+
+    <div class="cols" style="margin-bottom:18px">
       <div class="card">
-        <h3 style="margin-top:0">1. Select Target Printer &amp; Upload File</h3>
+        <h3 style="margin-top:0">1. Motion, Bounds &amp; 3MF File Scanner</h3>
         <label>Target Printer Envelope</label>
         <select id="scnPrinter">
           ${cfgPrinters.length ? `<optgroup label="Your Configured Printers">${cfgPrinters.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${p.x_max}×${p.y_max}×${p.z_max} mm</option>`).join('')}</optgroup>` : ''}
@@ -3970,7 +3909,7 @@ async function viewScanner() {
           <div><label>Safe Max XY Feedrate (mm/min)</label><input id="scnMaxXYF" type="number" step="500" value="${defaultProf.max_xy_feedrate_mm_min ?? 21000}"></div>
         </div>
 
-        <label>Model or Sliced File (<code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, <code>.bgcode</code>)</label>
+        <label>Upload Model or Sliced File (<code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, <code>.bgcode</code>)</label>
         <div id="scnDrop" class="dropzone" style="margin:6px 0 12px">
           <div style="font-size:1.5rem;margin-bottom:4px">📂</div>
           <div id="scnDropText"><b>Drop a .3mf, .stl, .gcode, or .bgcode file here</b><div class="mute">or click to browse (up to 64 MB)</div></div>
@@ -3978,17 +3917,80 @@ async function viewScanner() {
         </div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <button type="button" class="p" id="scnRunBtn" ${scannerSelectedFile ? '' : 'disabled'}>🔍 Scan for Impossible Moves</button>
+          <button type="button" class="p" id="scnRunBtn" ${scannerSelectedFile ? '' : 'disabled'}>🔍 Scan File &amp; Inspect Colors</button>
           <span id="scnStatus" class="mute"></span>
         </div>
         <p id="scnErr" class="err"></p>
       </div>
 
       <div class="card" id="scnReportCard">
-        <h3 style="margin-top:0">2. Scan Results &amp; Auto-Repair</h3>
-        <p class="mute">Upload a <code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, or <code>.bgcode</code> file and click <b>Scan for Impossible Moves</b> to inspect Z-ceiling collisions, stray floating triangles, out-of-bounds XY moves, dangling relative mode (<code>G91</code>), and unsafe Z leadscrew feedrates.</p>
+        <h3 style="margin-top:0">2. Pre-Print Report, 3MF Converter &amp; Auto-Repair</h3>
+        <p class="mute">Upload a <code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, or <code>.bgcode</code> file to check for ceiling crashes, empty layer gaps, weak first-layer adhesion, stray floating vertices, out-of-bounds XY grinding, and unsafe Z feedrates.</p>
+        <p class="mute">Uploading a <code>.3mf</code> file also unlocks the <b>Cross-Slicer 3MF Converter (Bambu ↔ Prusa ↔ Orca)</b> with custom color-to-MMU3/INDX slot remapping!</p>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">3. Can I Print This? · Live Drybox Filament &amp; Humidity Pre-Flight</h3>
+        <span class="mute" style="font-size:.82rem">PrusaSlicer &amp; OrcaSlicer (.gcode / .bgcode)</span>
+      </div>
+      <p class="mute" style="margin:6px 0 10px">Drop a sliced <code>.gcode</code> or <code>.bgcode</code> file to verify whether your active SpoolCentral drybox nodes have enough remaining filament weight, matching material, and healthy desiccant humidity to finish the job.</p>
+      <div id="pfDropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a .gcode or .bgcode file or click to browse">
+        <b>📂 Drop <code>.gcode</code> or <code>.bgcode</code> here</b>
+        <div class="mute" id="pfDropHint">or click to choose a sliced file from your computer</div>
+        <input type="file" id="pfFileInput" accept=".gcode,.bgcode,.gco,.g" class="hide">
+      </div>
+      <div id="pfResult">${renderPreflightReport(lastPreflightResult)}</div>
     </div>`;
+
+  // Bind "Can I Print This?" Filament Pre-Flight dropzone
+  const dz = $('#pfDropzone');
+  const pfInput = $('#pfFileInput');
+  const runPreflightFile = async file => {
+    if (!file) return;
+    $('#pfDropHint').textContent = `Checking ${file.name}...`;
+    try {
+      const isBgcode = /\.bgcode$/i.test(file.name);
+      const payloadBlob = (!isBgcode && file.size > 524288)
+        ? new Blob([file.slice(0, 131072), '\n', file.slice(file.size - 393216)])
+        : file;
+      const r = await fetch(`/api/preflight-check?filename=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name)
+        },
+        body: payloadBlob
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      j.filename = file.name;
+      lastPreflightResult = j;
+      $('#pfDropHint').textContent = 'or click to choose another sliced file';
+      $('#pfResult').innerHTML = renderPreflightReport(lastPreflightResult);
+      $('#pfClearBtn')?.addEventListener('click', () => { lastPreflightResult = null; $('#pfResult').innerHTML = ''; });
+    } catch (err) {
+      $('#pfDropHint').textContent = 'or click to choose a sliced file from your computer';
+      $('#pfResult').innerHTML = `<p class="err" style="margin-top:8px">Pre-flight check failed: ${esc(err.message)}</p>`;
+    }
+  };
+  if (dz && pfInput) {
+    dz.onclick = () => pfInput.click();
+    dz.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pfInput.click(); } };
+    dz.ondragover = e => { e.preventDefault(); dz.classList.add('dragover'); };
+    dz.ondragleave = () => dz.classList.remove('dragover');
+    dz.ondrop = e => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) runPreflightFile(e.dataTransfer.files[0]);
+    };
+    pfInput.onchange = () => {
+      if (pfInput.files?.length) runPreflightFile(pfInput.files[0]);
+      pfInput.value = '';
+    };
+  }
+  $('#pfClearBtn')?.addEventListener('click', () => { lastPreflightResult = null; $('#pfResult').innerHTML = ''; });
 
   const syncBoundsFromProfile = () => {
     const selId = $('#scnPrinter').value;
@@ -4001,6 +4003,13 @@ async function viewScanner() {
     $('#scnMaxXYF').value = p.max_xy_feedrate_mm_min ?? 21000;
   };
   $('#scnPrinter').onchange = syncBoundsFromProfile;
+
+  const getSelectedLivePrinter = () => {
+    const selId = $('#scnPrinter').value;
+    const p = allProfiles.find(x => x.id === selId);
+    if (!p?.printer_id) return null;
+    return (livePrinters || []).find(lp => String(lp.id) === String(p.printer_id)) || null;
+  };
 
   const getScannerHeaders = () => {
     const selId = $('#scnPrinter').value;
@@ -4047,7 +4056,7 @@ async function viewScanner() {
     const isFail = rep.status === 'FAIL';
     const isWarn = rep.status === 'WARN';
     const badgeCls = isFail ? 'st-offline' : (isWarn ? 'st-attention' : 'st-idle');
-    const badgeTxt = isFail ? '❌ FAIL — Impossible / Hazardous Moves Found' : (isWarn ? '⚠️ WARN — Tight Margins or Minor Hazards' : '✅ PASS — Safe for Selected Printer');
+    const badgeTxt = isFail ? '❌ FAIL — Printability / Motion Hazards Found' : (isWarn ? '⚠️ WARN — Tight Margins or Minor Hazards' : '✅ PASS — Safe for Selected Printer');
     const b = rep.stats?.bounds;
     const pr = rep.printer || {};
     const axisBar = (label, val, lim, detail) => {
@@ -4062,6 +4071,7 @@ async function viewScanner() {
     };
 
     const isMesh = ['stl', 'binary_stl', 'ascii_stl', '3mf'].includes(rep.format);
+    const is3mf = rep.format === '3mf';
     const issuesHtml = (rep.issues || []).length
       ? rep.issues.map(it => {
           const sevCls = it.severity === 'critical' ? 'pf-fail' : 'pf-warn';
@@ -4073,7 +4083,7 @@ async function viewScanner() {
             </div>
           </div>`;
         }).join('')
-      : '<div class="pf-row pf-pass"><div><b>✅ Zero motion or geometry hazards detected!</b><div class="mute">All coordinates, ceiling heights, and feedrates sit comfortably inside the selected printer envelope.</div></div></div>';
+      : '<div class="pf-row pf-pass"><div><b>✅ Zero motion, empty-layer, or geometry hazards detected!</b><div class="mute">All coordinates, layer continuity, ceiling heights, and feedrates sit comfortably inside the selected printer envelope.</div></div></div>';
 
     const embHtml = rep.embedded_gcode_report
       ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
@@ -4081,6 +4091,61 @@ async function viewScanner() {
           <span class="pill ${rep.embedded_gcode_report.status === 'FAIL' ? 'st-offline' : (rep.embedded_gcode_report.status === 'WARN' ? 'st-attention' : 'st-idle')}">${esc(rep.embedded_gcode_report.status)}</span>
           ${(rep.embedded_gcode_report.issues || []).map(it => `<div class="mute" style="font-size:.82rem;margin-top:3px">• Line ${it.line || '?'}: ${esc(it.message)}</div>`).join('')}
         </div>` : '';
+
+    // Cross-Slicer 3MF Converter & Custom Color/Slot Remapper panel
+    const meta3mf = rep.threemf_metadata;
+    const liveP = getSelectedLivePrinter();
+    const liveSlots = liveP?.slots || [];
+    const slotCount = Math.max(5, liveSlots.length, (meta3mf?.tools || []).length);
+    const slotOptionHtml = (defaultSlot) => {
+      let opts = '';
+      for (let s = 1; s <= Math.min(16, Math.max(8, slotCount)); s++) {
+        const ls = liveSlots.find(x => Number(x.slot_number) === s);
+        const liveInfo = ls?.spool_id ? ` — ${ls.color_name || ''} ${ls.material || ''} (${Math.round(ls.net_filament_grams ?? ls.remaining_weight_g ?? 0)}g)` : '';
+        opts += `<option value="${s}"${s === defaultSlot ? ' selected' : ''}>Tool / Slot ${s}${esc(liveInfo)}</option>`;
+      }
+      return opts;
+    };
+
+    const converter3mfHtml = (is3mf && meta3mf) ? `
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
+          <b>🔄 Cross-Slicer 3MF Converter &amp; Color/Slot Remapper</b>
+          <span class="pill st-idle">Detected: ${esc((meta3mf.source_slicer || 'generic').toUpperCase())}</span>
+        </div>
+        <p class="mute" style="margin:0 0 8px;font-size:.84rem">Converts Bambu Studio / OrcaSlicer / PrusaSlicer 3MF profiles, preserves &amp; remaps multi-color painting (<code>paint_color</code> ↔ <code>slic3rpe:mmu_segmentation</code>) and per-part extruders, flattens Bambu sub-objects, and applies geometry repairs.</p>
+        <div class="two">
+          <div>
+            <label>Convert To Target Slicer</label>
+            <select id="scnTargetSlicer">
+              <option value="prusa"${meta3mf.source_slicer !== 'prusa' ? ' selected' : ''}>PrusaSlicer (MMU3 / INDX / XL)</option>
+              <option value="bambu"${meta3mf.source_slicer === 'prusa' ? ' selected' : ''}>Bambu Studio (AMS)</option>
+              <option value="orca">OrcaSlicer</option>
+              <option value="generic">Generic Universal 3MF</option>
+            </select>
+          </div>
+          <div style="display:flex;flex-direction:column;justify-content:center;gap:4px;padding-top:12px">
+            <label style="display:flex;align-items:center"><input type="checkbox" id="scn3mfOutliers" checked> Strip outlier/bad triangles &amp; drop to Z=0</label>
+            <label style="display:flex;align-items:center"><input type="checkbox" id="scn3mfScale"${isFail || isWarn ? ' checked' : ''}> Scale to fit ${esc(pr.name)} (3 mm Z margin)</label>
+          </div>
+        </div>
+        <div style="margin-top:8px">
+          <div class="mute" style="font-size:.82rem;margin-bottom:4px"><b>Custom Color / Extruder Mapping</b> ${liveP ? `(showing live slots for ${esc(liveP.name)})` : ''}</div>
+          ${(meta3mf.tools || []).map(t => `
+            <div style="display:grid;grid-template-columns:1fr auto 1.3fr;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)">
+              <div style="display:flex;align-items:center;gap:8px;font-size:.85rem">
+                <span style="display:inline-block;width:16px;height:16px;border-radius:50%;background:${esc(t.color_hex)};border:1px solid #fff4;flex:0 0 auto"></span>
+                <div><b>Source Tool ${t.tool}</b> <span class="mute">${esc(t.material)}</span><div class="mute" style="font-size:.76rem">${t.painted_triangles} painted faces · ${t.object_count} part(s)</div></div>
+              </div>
+              <span class="mute">→</span>
+              <select data-tool-map-src="${t.tool}" style="margin:0">${slotOptionHtml(t.tool)}</select>
+            </div>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+          <button type="button" class="p" id="scnConvert3mfBtn">🔄 Convert &amp; Download .3mf</button>
+          <span id="scnConvertMsg" class="okmsg" style="font-size:.84rem"></span>
+        </div>
+      </div>` : '';
 
     $('#scnReportCard').innerHTML = `
       <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
@@ -4101,6 +4166,7 @@ async function viewScanner() {
       </div>` : ''}
       <div class="pf-list">${issuesHtml}</div>
       ${embHtml}
+      ${converter3mfHtml}
       ${rep.format !== 'bgcode' ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
         <b>🛠️ Auto-Fix &amp; Download Repaired ${isMesh ? 'STL' : 'G-code'}</b>
         ${isMesh ? `
@@ -4110,10 +4176,53 @@ async function viewScanner() {
           <label style="display:flex;align-items:center;margin-top:6px"><input type="checkbox" id="scnOptMargin" checked> Clamp Z lifts safely below ceiling (with ${pr.z_safe_margin_mm ?? 2} mm margin), clamp X/Y bounds &amp; cap Z feedrate</label>
         `}
         <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
-          <button type="button" class="p" id="scnRepairBtn">⬇️ Auto-Fix &amp; Download ${isMesh ? '_FIXED.stl' : '_FIXED.gcode'}</button>
+          <button type="button" class="${is3mf ? 's' : 'p'}" id="scnRepairBtn">⬇️ Auto-Fix &amp; Download ${isMesh ? '_FIXED.stl' : '_FIXED.gcode'}</button>
           <span id="scnRepairMsg" class="okmsg" style="font-size:.84rem"></span>
         </div>
       </div>` : ''}`;
+
+    if ($('#scnConvert3mfBtn')) {
+      $('#scnConvert3mfBtn').onclick = async () => {
+        const btn = $('#scnConvert3mfBtn');
+        btn.disabled = true;
+        $('#scnConvertMsg').textContent = 'Converting 3MF & remapping colors...';
+        try {
+          const toolMap = {};
+          document.querySelectorAll('[data-tool-map-src]').forEach(sel => {
+            toolMap[sel.dataset.toolMapSrc] = Number(sel.value);
+          });
+          const hdrs = getScannerHeaders();
+          hdrs['X-Target-Slicer'] = $('#scnTargetSlicer').value;
+          hdrs['X-Tool-Map-Json'] = JSON.stringify(toolMap);
+          hdrs['X-Strip-Outliers'] = $('#scn3mfOutliers')?.checked ? 'true' : 'false';
+          hdrs['X-Scale-To-Fit'] = $('#scn3mfScale')?.checked ? 'true' : 'false';
+          const resp = await fetch('/api/scanner/convert-3mf', {
+            method: 'POST',
+            headers: hdrs,
+            body: await scannerSelectedFile.arrayBuffer()
+          });
+          if (!resp.ok) {
+            const errJ = await resp.json().catch(() => ({}));
+            throw new Error(errJ.error || `HTTP ${resp.status}`);
+          }
+          const blob = await resp.blob();
+          const disp = resp.headers.get('Content-Disposition') || '';
+          const dlName = disp.match(/filename="([^"]+)"/)?.[1] || 'converted.3mf';
+          const sum = JSON.parse(resp.headers.get('X-Convert-Summary') || '{}');
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = dlName;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          $('#scnConvertMsg').textContent = `Downloaded ${dlName} (${sum.objects_out || 1} obj, ${sum.remapped_painted_triangles || 0} painted faces remapped, scale ${sum.applied_scale_pct || 100}%)`;
+        } catch (e) {
+          $('#scnErr').textContent = `3MF conversion failed: ${e.message}`;
+          $('#scnConvertMsg').textContent = '';
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
 
     if ($('#scnRepairBtn')) {
       $('#scnRepairBtn').onclick = async () => {
