@@ -11,14 +11,20 @@
 //        on the chamber floor) with a smooth 3D hull() funnel ramping from the
 //        FULL 7.8 mm chamber height (Z = 4.8..12.6 mm, 100% flush with floor
 //        and lid!) directly into a clean 45-deg teardrop-topped 4.4 mm bore.
-//   3. Stationary Entry Guide Ledge Under IN (Stops Downward-Curved Filament!):
-//      - Added a solid stationary entry ledge under IN (X = 203..226 at
-//        Y = 121.2 mm) leaving only a 7 mm handoff onto the closed C-Shroud.
-//        Downward-curved filament can drop at most 0.4 mm -> IMPOSSIBLE to
-//        dive underneath the shroud regardless of spool curl orientation!
-//   4. 100% Compatible with v3.2 Wheel, Shroud, and External Thumb Lever!
-//      (Just print part="v33_update" for the new Body + Lid and reuse your
-//       already-printed v3.2 Wheel, D-Shaft Shroud, and External Lever!)
+//   3. Smooth Sculpted Entry Guide Ledge Under IN + Thickened 7.4 mm C-Shroud:
+//      - Thickened the D-Shaft C-Shroud to 7.4 mm inside the 7.8 mm chamber
+//        (0.20 mm Z clearance top & bottom -> physically impossible for 1.75 mm
+//        filament to push underneath or overtop the shroud!).
+//      - Added a smooth sculpted entry ledge flush with the bottom of the IN
+//        funnel (X = 204..226 at Y = 120.8 mm) so downward-curving filament is
+//        guided straight onto the wheel/shroud with zero catch lip.
+//   4. Clean Hull-Merged Parked Shroud Recess & True Chamber-Vented Silica Bay:
+//      - Replaced hollow parked-shroud recess with hull() to eliminate the thin
+//        0.20 mm floating island artifact, and aligned the 3 silica air vents
+//        cleanly across the contoured 2.6 mm chamber baffle wall.
+//   5. Compatible with v3.2 Wheel & External Thumb Lever!
+//      (Print part="v33_update" for the new Body + Lid + thickened 7.4 mm Shroud
+//       and reuse your already-printed v3.2 Wheel and External Thumb Lever!)
 //
 // Recommended Print Settings:
 //   - Material: PLA or PETG | 0.20 mm layers | 3 perimeters | 15-20% infill
@@ -67,11 +73,12 @@ piv_pin_d      = 4.8;
 piv_bore_d     = 5.25;
 shroud_r_in    = 32.8;
 shroud_r_out   = 39.2;
+shroud_thick   = 7.4;  // Thicker 7.4 mm shroud inside 7.8 mm chamber -> only 0.20 mm Z gap (impossible to push under!)
 shroud_open_a  = 128.0;
 
 shaft_od       = 10.0;
 shaft_flat     = 1.8;
-shaft_h        = 7.0;
+shaft_h        = 6.8;  // 0.20 mm gap + 2.60 mm lid + 4.00 mm lever engagement
 lid_shaft_d    = 10.45;
 lever_bore_tol = 0.22;
 lever_len      = 48.0;
@@ -108,43 +115,50 @@ module d_shaft_2d(d, flat) {
     }
 }
 
-// Horizontal bore along +X with 45-deg teardrop peak in +Z (zero sagged bridge strands!)
+// Horizontal bore along +X with truncated 45-deg teardrop peak in +Z
+// (zero sagged bridge strands AND stays safely below the perimeter gasket groove!)
 module horizontal_teardrop_bore_x(d, len) {
-    r = d / 2;
+    r        = d / 2;
+    peak_cap = r + 0.25; // Caps 45-deg peak cleanly at 1.2 mm bridge width (< gasket floor!)
     rotate([0, 90, 0])
         linear_extrude(height = len)
             union() {
                 circle(r = r);
-                // Teardrop point toward -X in rotated local frame = +Z in world!
-                polygon([
-                    [0, -r * 0.707],
-                    [-r * 1.414, 0],
-                    [0,  r * 0.707]
-                ]);
+                // Truncated teardrop peak toward -X in rotated local frame = +Z in world!
+                intersection() {
+                    polygon([
+                        [0, -r * 0.707],
+                        [-r * 1.414, 0],
+                        [0,  r * 0.707]
+                    ]);
+                    translate([-peak_cap, -r]) square([peak_cap + 0.1, 2 * r]);
+                }
             }
 }
 
-// True 3D Z+Y lofted funnel from full chamber height (Z=back_t..total_z) into 4.4 mm bore
+// True 3D Z+Y lofted funnel from full chamber height (Z=back_t..total_z) into 4.2 mm bore
 module port_3d_funnel(port_y, y_bot_half, y_top_half) {
     ch_inset = 8.0;
-    bore_d   = 4.4;
+    bore_d   = 4.2;
     z_mid    = back_t + chamber_d / 2;
 
     // 1. PC4-M10 threaded bore in exterior boss
     translate([sc_l - 0.5, port_y, z_mid])
         rotate([0, 90, 0]) cylinder(d = pc4_bore_d, h = 9.0);
 
-    // 2. Clean 4.4 mm teardrop-topped through-bore across rear wall
+    // 2. Clean 4.2 mm truncated-teardrop through-bore across rear wall (clears gasket floor!)
     translate([sc_l - ch_inset - 1.0, port_y, z_mid])
         horizontal_teardrop_bore_x(bore_d, ch_inset + 3.0);
 
-    // 3. Smooth 3D lofted funnel ramping BOTH in Z (full floor-to-lid!) AND in Y (zero lip!)
+    // 3. Smooth 3D lofted funnel ramping BOTH in Z (flush with floor Z = back_t!) AND in Y,
+    //    stopping cleanly inside the perimeter foam gasket groove (X <= sc_l - 5.2) so the
+    //    3 mm gasket groove stays 100% continuous and unbroken!
     hull() {
-        // Chamber mouth: full Z = back_t .. back_t + chamber_d (zero floor or ceiling step!)
+        // Chamber mouth: flush with chamber floor (Z = back_t) up to 0.4 mm below rim!
         translate([sc_l - ch_inset - 0.6, port_y - y_bot_half, back_t])
-            cube([0.6, y_bot_half + y_top_half, chamber_d]);
-        // Bore throat inside wall (X = sc_l - 2.2)
-        translate([sc_l - 2.2, port_y, z_mid])
+            cube([0.6, y_bot_half + y_top_half, chamber_d - 0.4]);
+        // Bore throat inside wall, strictly clear of the 2.2..4.8 mm perimeter gasket groove
+        translate([sc_l - 5.2, port_y, z_mid])
             horizontal_teardrop_bore_x(bore_d, 0.8);
     }
 }
@@ -176,10 +190,12 @@ module teardrop_chamber_with_recess_2d() {
             translate([sc_l - 12.0, 186.5]) circle(r = 4.0);
             translate([sc_l - 12.0, in_port_y]) circle(r = 4.0);
         }
+        // Convex hull of parked shroud recess eliminates the 0.20 mm floating island artifact!
         translate([piv_x, piv_y])
             rotate([0, 0, shroud_open_a])
-                offset(r = 1.0)
-                    shroud_2d();
+                hull()
+                    offset(r = 1.0)
+                        shroud_2d();
     }
 }
 
@@ -246,26 +262,27 @@ module sidecar_body() {
 
             // Hollow out teardrop chamber + parked shroud wall recess
             translate([0, 0, back_t])
-                linear_extrude(height = chamber_d + 1.0)
+                linear_extrude(height = chamber_d + 1.0, convexity = 10)
                     teardrop_chamber_with_recess_2d();
 
-            // Vented 5 g silica packet pocket in bottom-right corner
+            // Contoured vented 5-10 g silica packet bay hugging the lower-right chamber curve
             difference() {
-                translate([sc_l - 42.0, 10.0, back_t])
-                    linear_extrude(height = chamber_d + 1.0)
-                        asym_rounded_rect_2d(32.0, 42.0, 10.0, 4.0);
+                translate([sc_l - 78.0, 10.0, back_t])
+                    linear_extrude(height = chamber_d + 1.0, convexity = 10)
+                        asym_rounded_rect_2d(68.0, 42.0, 8.0, 4.0);
                 translate([0, 0, back_t - 0.5])
-                    linear_extrude(height = chamber_d + 2.0)
+                    linear_extrude(height = chamber_d + 2.0, convexity = 10)
                         offset(r = 2.6)
                             teardrop_chamber_with_recess_2d();
             }
-            for (vy = [22.0, 31.0, 40.0]) {
-                translate([sc_l - 46.0, vy, back_t + 1.0]) cube([12.0, 1.4, chamber_d]);
+            // 3 clean 1.4 mm air-exchange vents piercing strictly across the 2.6 mm silica baffle wall
+            for (v = [[158.0, 31.0], [165.0, 38.0], [171.5, 45.0]]) {
+                translate([v[0], v[1], back_t + 1.0]) cube([7.0, 1.4, chamber_d]);
             }
 
             // Perimeter 3 mm foam gasket groove on top rim
             translate([2.2, 2.2, total_z - gasket_depth])
-                linear_extrude(height = gasket_depth + 0.5)
+                linear_extrude(height = gasket_depth + 0.5, convexity = 10)
                     difference() {
                         asym_rounded_rect_2d(sc_l - 4.4, sc_h - 4.4, sc_r_bot - 2.2, sc_r_top - 2.2);
                         translate([gasket_w, gasket_w])
@@ -291,21 +308,18 @@ module sidecar_body() {
         }
 
         // ====================================================================
-        // STATIONARY ENTRY GUIDE LEDGE UNDER IN PORT (v3.3!)
-        // Bridges X = 226.5 -> 203.0 right at Y = 121.2 mm (clears shroud pivot
-        // hub at X = 196, r = 7.8 by 1+ mm and clears shroud at all swing angles!).
-        // Prevents downward-curving filament from ever diving underneath the shroud!
+        // SMOOTH SCULPTED ENTRY GUIDE LEDGE UNDER IN PORT (v3.3!)
+        // Flush with IN funnel bottom (Y = 120.8 mm, 0.00 mm step!) bridging
+        // X = 226.0 -> 204.0 with rounded nose and seamless lower wall blend.
         // ====================================================================
         translate([0, 0, back_t - eps])
-            linear_extrude(height = chamber_d + eps)
+            linear_extrude(height = chamber_d + eps, convexity = 6)
                 difference() {
-                    polygon([
-                        [204.2,            in_port_y - 2.8], // Smooth rounded nose at (204.2, 121.2)
-                        [sc_l - ch_inset + 0.5, in_port_y - 2.8],
-                        [sc_l - ch_inset + 0.5, in_port_y - 16.0],
-                        [204.2,            in_port_y - 12.0]
-                    ]);
-                    // Keep clean 1.2 mm clearance circle around pivot hub at (196, 112)
+                    hull() {
+                        translate([206.0, in_port_y - 5.2]) circle(r = 2.0);
+                        translate([sc_l - ch_inset - 1.0, in_port_y - 5.2]) circle(r = 2.0);
+                        translate([sc_l - ch_inset - 1.0, in_port_y - 16.0]) circle(r = 2.0);
+                    }
                     translate([piv_x, piv_y]) circle(r = 9.2);
                 }
 
@@ -315,9 +329,9 @@ module sidecar_body() {
             cylinder(d = b608_id, h = chamber_d - 0.3 + eps);
         }
 
-        // C-Shroud Pivot Pin
+        // C-Shroud Pivot Pin + 0.20 mm Standoff Washer (matches 7.4 mm thickened shroud!)
         translate([piv_x, piv_y, back_t - eps]) {
-            cylinder(d = 9.0, h = 0.4 + eps);
+            cylinder(d = 9.0, h = 0.20 + eps);
             cylinder(d = piv_pin_d, h = chamber_d + 1.5 + eps);
         }
     }
@@ -344,22 +358,22 @@ module sidecar_wheel() {
 }
 
 // ============================================================================
-// 3. PIVOTING C-SHROUD WITH INTEGRATED 10 mm D-SHAFT (Identical to v3.2!)
+// 3. PIVOTING C-SHROUD WITH INTEGRATED 10 mm D-SHAFT (Thickened 7.4 mm -> 0.20 mm Z gap!)
 // ============================================================================
 module sidecar_shroud() {
     dy_w = w_cy - piv_y; // +43.0 mm
     difference() {
         union() {
-            linear_extrude(height = w_thick)
+            linear_extrude(height = shroud_thick)
                 shroud_2d();
-            translate([0, 0, w_thick - eps])
-                cylinder(d = 15.2, h = 0.35 + eps);
-            translate([0, 0, w_thick - eps])
+            translate([0, 0, shroud_thick - eps])
+                cylinder(d = 15.2, h = 0.18 + eps);
+            translate([0, 0, shroud_thick - eps])
                 linear_extrude(height = shaft_h + eps)
                     d_shaft_2d(shaft_od, shaft_flat);
         }
-        translate([0, 0, -0.5]) cylinder(d = piv_bore_d, h = w_thick + shaft_h + 2.0);
-        translate([0, dy_w + shroud_r_in + 6.4 + eps, w_thick / 2])
+        translate([0, 0, -0.5]) cylinder(d = piv_bore_d, h = shroud_thick + shaft_h + 2.0);
+        translate([0, dy_w + shroud_r_in + 6.4 + eps, shroud_thick / 2])
             rotate([90, 0, 0])
                 cylinder(d = mag_d, h = mag_h + eps);
     }
@@ -495,7 +509,7 @@ module sidecar_assembled() {
         translate([w_cx, w_cy, back_t + 0.4])
             sidecar_wheel();
     color([0.95, 0.72, 0.14])
-        translate([piv_x, piv_y, back_t + 0.4])
+        translate([piv_x, piv_y, back_t + 0.2])
             rotate([0, 0, ang])
                 sidecar_shroud();
     color([1.0, 0.42, 0.05])
@@ -545,9 +559,10 @@ if (part == "body") {
 } else if (part == "lever") {
     sidecar_lever();
 } else if (part == "v33_update") {
-    // Only reprint Body + Lid; reuse your v3.2 Wheel, Shroud & External Lever!
+    // Reprint Body + Lid + thickened 7.4 mm Shroud; reuse your v3.2 Wheel & External Lever!
     sidecar_body();
     translate([0, sc_h + 20.0, 0]) sidecar_lid();
+    translate([sc_l + 66.0, 110.0, 0]) sidecar_shroud();
 } else if (part == "assembled") {
     sidecar_assembled();
 } else {
