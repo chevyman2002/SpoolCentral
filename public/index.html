@@ -135,7 +135,7 @@
   <span class="spacer-m"></span>
   <nav id="tabs">
     <button data-t="dash" aria-current="true">🖨️ Printers</button><button data-t="spools">🧵 Spools</button><button data-t="batches">📦 Batches</button><button data-t="analytics">📊 Analytics</button>
-    <button data-t="square">🏪 Square</button><button data-t="settings">⚙️ Settings</button>
+    <button data-t="scanner">🔍 Scanner</button><button data-t="square">🏪 Square</button><button data-t="settings">⚙️ Settings</button>
   </nav>
   <button class="p" id="scanBtn">Scan spool</button>
   <button class="s btn-sm hide" id="authLogoutBtn" title="Sign out of SpoolCentral">🔒 Sign Out</button>
@@ -176,7 +176,7 @@
 </div>
 <main>
   <section id="dash"></section><section id="spools" class="hide"></section><section id="batches" class="hide"></section><section id="analytics" class="hide"></section>
-  <section id="square" class="hide"></section><section id="settings" class="hide"></section>
+  <section id="square" class="hide"></section><section id="scanner" class="hide"></section><section id="settings" class="hide"></section>
 </main>
 <dialog id="dlg"><div class="row"><b id="dlgTitle">Scan spool</b><button class="s" id="dlgClose">Close</button></div><div id="m"></div></dialog>
 <script src="/vendor/html5-qrcode.min.js"></script>
@@ -249,8 +249,8 @@ function tareProfileOptions(selectedId, customLabel = 'Custom / Manual Tare') {
 }
 
 // ---------- Tabs & Mobile Left Drawer ----------
-const views = { dash: viewDash, spools: viewSpools, batches: viewBatches, analytics: viewAnalytics, square: viewSquare, settings: viewSettings };
-const tabLabels = { dash: 'Printers', spools: 'Spools', batches: 'Batches', analytics: 'Analytics', square: 'Square', settings: 'Settings' };
+const views = { dash: viewDash, spools: viewSpools, batches: viewBatches, analytics: viewAnalytics, scanner: viewScanner, square: viewSquare, settings: viewSettings };
+const tabLabels = { dash: 'Printers', spools: 'Spools', batches: 'Batches', analytics: 'Analytics', scanner: 'Scanner', square: 'Square', settings: 'Settings' };
 function setMobileNav(open) {
   $('#tabs')?.classList.toggle('open', open);
   $('#navBackdrop')?.classList.toggle('open', open);
@@ -3925,6 +3925,264 @@ async function viewAnalytics() {
       };
     };
   });
+}
+
+// ---------- 3MF / STL / G-code Motion & Bounds Scanner ----------
+let scannerSelectedFile = null;
+let scannerLastReport = null;
+let scannerProfilesCache = null;
+
+async function viewScanner() {
+  if (!scannerProfilesCache) {
+    scannerProfilesCache = await api('/api/scanner/profiles').catch(() => ({ configured_printers: [], presets: [] }));
+  }
+  const cfgPrinters = scannerProfilesCache.configured_printers || [];
+  const presets = scannerProfilesCache.presets || [];
+  const allProfiles = [...cfgPrinters, ...presets];
+  const defaultProf = allProfiles[0] || { id: 'prusa_mk4s', name: 'Prusa MK4S / MK4', x_min: 0, x_max: 250, y_min: -4, y_max: 210, z_min: 0, z_max: 220, z_safe_margin_mm: 2, max_z_feedrate_mm_min: 1200, max_xy_feedrate_mm_min: 21000 };
+
+  $('#scanner').innerHTML = `
+    <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">🔍 3MF, STL &amp; G-code Motion &amp; Ceiling Scanner</h2>
+      <span class="mute">Detect ceiling crashes, stray outlier vertices, out-of-bounds grinding &amp; Z-stall speeds before printing.</span>
+    </div>
+    <div class="cols">
+      <div class="card">
+        <h3 style="margin-top:0">1. Select Target Printer &amp; Upload File</h3>
+        <label>Target Printer Envelope</label>
+        <select id="scnPrinter">
+          ${cfgPrinters.length ? `<optgroup label="Your Configured Printers">${cfgPrinters.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${p.x_max}×${p.y_max}×${p.z_max} mm</option>`).join('')}</optgroup>` : ''}
+          <optgroup label="Standard Printer Presets">
+            ${presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${p.x_max}×${p.y_max}×${p.z_max} mm</option>`).join('')}
+          </optgroup>
+        </select>
+
+        <div class="two">
+          <div><label>Bed Width X Max (mm)</label><input id="scnMaxX" type="number" step="1" value="${defaultProf.x_max}"></div>
+          <div><label>Bed Depth Y Max (mm)</label><input id="scnMaxY" type="number" step="1" value="${defaultProf.y_max}"></div>
+        </div>
+        <div class="two">
+          <div><label>Ceiling Z Max (mm)</label><input id="scnMaxZ" type="number" step="1" value="${defaultProf.z_max}"></div>
+          <div><label>Z Ceiling Safety Margin (mm)</label><input id="scnMarginZ" type="number" step="0.5" value="${defaultProf.z_safe_margin_mm ?? 2}"></div>
+        </div>
+        <div class="two">
+          <div><label>Safe Max Z Feedrate (mm/min)</label><input id="scnMaxZF" type="number" step="60" value="${defaultProf.max_z_feedrate_mm_min ?? 1200}"></div>
+          <div><label>Safe Max XY Feedrate (mm/min)</label><input id="scnMaxXYF" type="number" step="500" value="${defaultProf.max_xy_feedrate_mm_min ?? 21000}"></div>
+        </div>
+
+        <label>Model or Sliced File (<code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, <code>.bgcode</code>)</label>
+        <div id="scnDrop" class="dropzone" style="margin:6px 0 12px">
+          <div style="font-size:1.5rem;margin-bottom:4px">📂</div>
+          <div id="scnDropText"><b>Drop a .3mf, .stl, .gcode, or .bgcode file here</b><div class="mute">or click to browse (up to 64 MB)</div></div>
+          <input id="scnFile" type="file" accept=".3mf,.stl,.gcode,.bgcode,.gco" style="display:none">
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="p" id="scnRunBtn" ${scannerSelectedFile ? '' : 'disabled'}>🔍 Scan for Impossible Moves</button>
+          <span id="scnStatus" class="mute"></span>
+        </div>
+        <p id="scnErr" class="err"></p>
+      </div>
+
+      <div class="card" id="scnReportCard">
+        <h3 style="margin-top:0">2. Scan Results &amp; Auto-Repair</h3>
+        <p class="mute">Upload a <code>.3mf</code>, <code>.stl</code>, <code>.gcode</code>, or <code>.bgcode</code> file and click <b>Scan for Impossible Moves</b> to inspect Z-ceiling collisions, stray floating triangles, out-of-bounds XY moves, dangling relative mode (<code>G91</code>), and unsafe Z leadscrew feedrates.</p>
+      </div>
+    </div>`;
+
+  const syncBoundsFromProfile = () => {
+    const selId = $('#scnPrinter').value;
+    const p = allProfiles.find(x => x.id === selId) || defaultProf;
+    $('#scnMaxX').value = p.x_max;
+    $('#scnMaxY').value = p.y_max;
+    $('#scnMaxZ').value = p.z_max;
+    $('#scnMarginZ').value = p.z_safe_margin_mm ?? 2;
+    $('#scnMaxZF').value = p.max_z_feedrate_mm_min ?? 1200;
+    $('#scnMaxXYF').value = p.max_xy_feedrate_mm_min ?? 21000;
+  };
+  $('#scnPrinter').onchange = syncBoundsFromProfile;
+
+  const getScannerHeaders = () => {
+    const selId = $('#scnPrinter').value;
+    const p = allProfiles.find(x => x.id === selId) || defaultProf;
+    const bounds = {
+      name: p.name,
+      x_min: p.x_min ?? 0,
+      x_max: Number($('#scnMaxX').value) || p.x_max,
+      y_min: p.y_min ?? -4,
+      y_max: Number($('#scnMaxY').value) || p.y_max,
+      z_min: p.z_min ?? 0,
+      z_max: Number($('#scnMaxZ').value) || p.z_max,
+      z_safe_margin_mm: Number($('#scnMarginZ').value) || 0,
+      max_z_feedrate_mm_min: Number($('#scnMaxZF').value) || 1200,
+      max_xy_feedrate_mm_min: Number($('#scnMaxXYF').value) || 21000
+    };
+    return {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(scannerSelectedFile.name),
+      'X-Printer-Profile': p.profile_id || p.id,
+      'X-Bounds-Json': JSON.stringify(bounds)
+    };
+  };
+
+  const setPickedFile = file => {
+    if (!file) return;
+    scannerSelectedFile = file;
+    $('#scnDropText').innerHTML = `<b>${esc(file.name)}</b><div class="mute">${(file.size / 1024 / 1024).toFixed(2)} MB — ready to scan</div>`;
+    $('#scnRunBtn').disabled = false;
+    $('#scnErr').textContent = '';
+  };
+
+  $('#scnDrop').onclick = () => $('#scnFile').click();
+  $('#scnFile').onchange = e => setPickedFile(e.target.files?.[0]);
+  $('#scnDrop').ondragover = e => { e.preventDefault(); $('#scnDrop').classList.add('dragover'); };
+  $('#scnDrop').ondragleave = () => $('#scnDrop').classList.remove('dragover');
+  $('#scnDrop').ondrop = e => {
+    e.preventDefault();
+    $('#scnDrop').classList.remove('dragover');
+    setPickedFile(e.dataTransfer?.files?.[0]);
+  };
+
+  const renderScannerReport = rep => {
+    const isFail = rep.status === 'FAIL';
+    const isWarn = rep.status === 'WARN';
+    const badgeCls = isFail ? 'st-offline' : (isWarn ? 'st-attention' : 'st-idle');
+    const badgeTxt = isFail ? '❌ FAIL — Impossible / Hazardous Moves Found' : (isWarn ? '⚠️ WARN — Tight Margins or Minor Hazards' : '✅ PASS — Safe for Selected Printer');
+    const b = rep.stats?.bounds;
+    const pr = rep.printer || {};
+    const axisBar = (label, val, lim, detail) => {
+      const pct = lim > 0 ? Math.min(100, Math.round((val / lim) * 100)) : 0;
+      const over = val > lim;
+      const tight = !over && label === 'Z Ceiling' && val > (lim - (pr.z_safe_margin_mm || 2));
+      const color = over ? 'var(--bad)' : (tight ? 'var(--warn)' : 'var(--ok)');
+      return `<div style="margin-bottom:8px">
+        <div class="row" style="font-size:.84rem"><span><b>${label}:</b> ${detail}</span><span style="color:${color};font-weight:700">${val} / ${lim} mm (${Math.round((val / (lim || 1)) * 100)}%)</span></div>
+        <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
+      </div>`;
+    };
+
+    const isMesh = ['stl', 'binary_stl', 'ascii_stl', '3mf'].includes(rep.format);
+    const issuesHtml = (rep.issues || []).length
+      ? rep.issues.map(it => {
+          const sevCls = it.severity === 'critical' ? 'pf-fail' : 'pf-warn';
+          return `<div class="pf-row ${sevCls}">
+            <div>
+              <b>${it.severity === 'critical' ? '🚨' : '⚠️'} ${esc(it.code)}${it.line ? ` · Line ${it.line}` : ''}</b>
+              <div style="font-size:.86rem;margin-top:2px">${esc(it.message)}</div>
+              ${it.raw ? `<div style="margin-top:4px"><code>${esc(it.raw)}</code></div>` : ''}
+            </div>
+          </div>`;
+        }).join('')
+      : '<div class="pf-row pf-pass"><div><b>✅ Zero motion or geometry hazards detected!</b><div class="mute">All coordinates, ceiling heights, and feedrates sit comfortably inside the selected printer envelope.</div></div></div>';
+
+    const embHtml = rep.embedded_gcode_report
+      ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+          <b>Embedded Plate G-code (${esc(rep.embedded_gcode_report.filename)}):</b>
+          <span class="pill ${rep.embedded_gcode_report.status === 'FAIL' ? 'st-offline' : (rep.embedded_gcode_report.status === 'WARN' ? 'st-attention' : 'st-idle')}">${esc(rep.embedded_gcode_report.status)}</span>
+          ${(rep.embedded_gcode_report.issues || []).map(it => `<div class="mute" style="font-size:.82rem;margin-top:3px">• Line ${it.line || '?'}: ${esc(it.message)}</div>`).join('')}
+        </div>` : '';
+
+    $('#scnReportCard').innerHTML = `
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <h3 style="margin:0">${esc(rep.filename)}</h3>
+        <span class="pill ${badgeCls}">${badgeTxt}</span>
+      </div>
+      <div class="mute" style="font-size:.84rem;margin-bottom:10px">
+        Format: <code>${esc(rep.format)}</code>
+        ${rep.stats?.triangle_count != null ? ` · <b>${rep.stats.triangle_count.toLocaleString()}</b> triangles` : ''}
+        ${rep.stats?.move_count != null ? ` · <b>${rep.stats.move_count.toLocaleString()}</b> motion moves (${(rep.stats.extrude_moves || 0).toLocaleString()} extruding)` : ''}
+        ${rep.stats?.max_z_feedrate_mm_min ? ` · Peak Z Speed: <b>F${rep.stats.max_z_feedrate_mm_min}</b> (${(rep.stats.max_z_feedrate_mm_min / 60).toFixed(1)} mm/s)` : ''}
+        ${rep.stats?.estimated_time ? ` · Est: ${esc(rep.stats.estimated_time)}` : ''}
+      </div>
+      ${b ? `<div style="margin-bottom:12px">
+        ${b.size_x != null ? axisBar('X Footprint', isMesh ? b.size_x : b.max_x, pr.x_max, `${b.min_x} .. ${b.max_x} mm (width ${b.size_x} mm)`) : ''}
+        ${b.size_y != null ? axisBar('Y Footprint', isMesh ? b.size_y : b.max_y, pr.y_max, `${b.min_y} .. ${b.max_y} mm (depth ${b.size_y} mm)`) : ''}
+        ${b.max_z != null ? axisBar('Z Ceiling', isMesh ? b.size_z : b.max_z, pr.z_max, `${b.min_z} .. ${b.max_z} mm (height ${b.size_z ?? b.max_z} mm)`) : ''}
+      </div>` : ''}
+      <div class="pf-list">${issuesHtml}</div>
+      ${embHtml}
+      ${rep.format !== 'bgcode' ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+        <b>🛠️ Auto-Fix &amp; Download Repaired ${isMesh ? 'STL' : 'G-code'}</b>
+        ${isMesh ? `
+          <label style="display:flex;align-items:center;margin-top:6px"><input type="checkbox" id="scnOptOutliers" checked> Strip stray floating outlier vertices &amp; bad triangles</label>
+          <label style="display:flex;align-items:center;margin-top:4px"><input type="checkbox" id="scnOptScale"${isFail || isWarn ? ' checked' : ''}> Uniformly scale down to fit ${esc(pr.name)} (with 3 mm Z-ceiling margin)</label>
+        ` : `
+          <label style="display:flex;align-items:center;margin-top:6px"><input type="checkbox" id="scnOptMargin" checked> Clamp Z lifts safely below ceiling (with ${pr.z_safe_margin_mm ?? 2} mm margin), clamp X/Y bounds &amp; cap Z feedrate</label>
+        `}
+        <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+          <button type="button" class="p" id="scnRepairBtn">⬇️ Auto-Fix &amp; Download ${isMesh ? '_FIXED.stl' : '_FIXED.gcode'}</button>
+          <span id="scnRepairMsg" class="okmsg" style="font-size:.84rem"></span>
+        </div>
+      </div>` : ''}`;
+
+    if ($('#scnRepairBtn')) {
+      $('#scnRepairBtn').onclick = async () => {
+        const btn = $('#scnRepairBtn');
+        btn.disabled = true;
+        $('#scnRepairMsg').textContent = 'Repairing file...';
+        try {
+          const hdrs = getScannerHeaders();
+          if (isMesh) {
+            hdrs['X-Strip-Outliers'] = $('#scnOptOutliers')?.checked ? 'true' : 'false';
+            hdrs['X-Scale-To-Fit'] = $('#scnOptScale')?.checked ? 'true' : 'false';
+          } else {
+            hdrs['X-Preserve-Z-Margin'] = $('#scnOptMargin')?.checked ? 'true' : 'false';
+          }
+          const resp = await fetch('/api/scanner/repair', {
+            method: 'POST',
+            headers: hdrs,
+            body: await scannerSelectedFile.arrayBuffer()
+          });
+          if (!resp.ok) {
+            const errJ = await resp.json().catch(() => ({}));
+            throw new Error(errJ.error || `HTTP ${resp.status}`);
+          }
+          const blob = await resp.blob();
+          const disp = resp.headers.get('Content-Disposition') || '';
+          const dlName = disp.match(/filename="([^"]+)"/)?.[1] || (isMesh ? 'repaired_FIXED.stl' : 'repaired_FIXED.gcode');
+          const sumRaw = resp.headers.get('X-Repair-Summary');
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = dlName;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          $('#scnRepairMsg').textContent = sumRaw ? `Downloaded ${dlName} (${sumRaw})` : `Downloaded ${dlName}`;
+        } catch (e) {
+          $('#scnErr').textContent = `Repair failed: ${e.message}`;
+          $('#scnRepairMsg').textContent = '';
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+  };
+
+  if (scannerSelectedFile) setPickedFile(scannerSelectedFile);
+  if (scannerLastReport) renderScannerReport(scannerLastReport);
+
+  $('#scnRunBtn').onclick = async () => {
+    if (!scannerSelectedFile) return;
+    $('#scnErr').textContent = '';
+    $('#scnStatus').textContent = 'Scanning file...';
+    $('#scnRunBtn').disabled = true;
+    try {
+      const resp = await fetch('/api/scanner/analyze', {
+        method: 'POST',
+        headers: getScannerHeaders(),
+        body: await scannerSelectedFile.arrayBuffer()
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      scannerLastReport = data;
+      renderScannerReport(data);
+      $('#scnStatus').textContent = 'Scan complete.';
+    } catch (e) {
+      $('#scnErr').textContent = e.message;
+      $('#scnStatus').textContent = '';
+    } finally {
+      $('#scnRunBtn').disabled = false;
+    }
+  };
 }
 
 // ---------- Square, Print Recipes & Commercial Licensing ----------
