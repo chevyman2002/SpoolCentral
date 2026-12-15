@@ -303,16 +303,100 @@ test('Cross-slicer 3MF conversion (Bambu -> PrusaSlicer) remaps paint_color to s
   assert.equal(conv.stats.target_slicer, 'prusa');
   assert.equal(conv.stats.remapped_painted_triangles, 4);
 
-  // Verify output ZIP has PrusaSlicer mmu_segmentation & remapped metadata!
+  // Verify output ZIP has BOTH PrusaSlicer 3.0 native JSON painting/project AND PrusaSlicer 2.x dual-write!
   const outEntries = readZipEntries(conv.buffer);
   const outModel = outEntries.get('3D/3dmodel.model').readBuffer().toString('utf8');
+  assert.match(outModel, /<metadata name="Application">PrusaSlicer-3\.0\.0<\/metadata>/);
+  assert.match(outModel, /<metadata name="slic3rpe:MmPaintingVersion">1<\/metadata>/);
   assert.match(outModel, /xmlns:slic3rpe="http:\/\/schemas\.slic3r\.org\/3mf\/2017\/06"/);
   assert.match(outModel, /slic3rpe:mmu_segmentation="0C"/); // Tool 1 -> Slot 3!
   assert.match(outModel, /slic3rpe:mmu_segmentation="4"/);  // Tool 2 -> Slot 1!
+
+  // Verify PrusaSlicer 3.0 native Metadata/Slic3r_facets_annotation.json!
+  assert.ok(outEntries.has('Metadata/Slic3r_facets_annotation.json'));
+  const facetsJson = JSON.parse(outEntries.get('Metadata/Slic3r_facets_annotation.json').readBuffer().toString('utf8'));
+  assert.equal(facetsJson.length, 1);
+  assert.equal(facetsJson[0].id, 1);
+  assert.equal(facetsJson[0].mmSegmentationFacetsVersion, 1);
+  assert.deepEqual(facetsJson[0].mmSegmentationFacets, [
+    { triangle: 0, dividing: '0C' },
+    { triangle: 1, dividing: '4' },
+    { triangle: 2, dividing: '0C' },
+    { triangle: 3, dividing: '4' }
+  ]);
+
+  // Verify PrusaSlicer 3.0 native Metadata/PrusaSlicer3_project.json & OPC links!
+  assert.ok(outEntries.has('Metadata/PrusaSlicer3_project.json'));
+  const ps3Proj = JSON.parse(outEntries.get('Metadata/PrusaSlicer3_project.json').readBuffer().toString('utf8'));
+  assert.equal(ps3Proj.project.version, 1);
+  assert.deepEqual(ps3Proj.config_containers, []);
+  assert.equal(ps3Proj.objects[0].id, 1);
+  assert.equal(ps3Proj.objects[0].volumes[0].type, 'ModelPart');
+  assert.equal(ps3Proj.objects[0].volumes[0].volume_settings.extruder, 3);
+  const relsXml = outEntries.get('_rels/.rels').readBuffer().toString('utf8');
+  assert.match(relsXml, /Metadata\/PrusaSlicer3_project\.json/);
+  const contentTypes = outEntries.get('[Content_Types].xml').readBuffer().toString('utf8');
+  assert.match(contentTypes, /Extension="json" ContentType="application\/json"/);
+
+  // Verify PrusaSlicer 2.x configs (proper <volume> tag & non-commented INI lines!)
   const peModelCfg = outEntries.get('Metadata/Slic3r_PE_model.config').readBuffer().toString('utf8');
+  assert.match(peModelCfg, /<volume firstid="0" lastid="3">/);
   assert.match(peModelCfg, /key="extruder" value="3"/);
   const peCfg = outEntries.get('Metadata/Slic3r_PE.config').readBuffer().toString('utf8');
-  assert.match(peCfg, /filament_colour = #D32F2F;#808080;#1E66D0/); // Slot 1 = Red, Slot 3 = Blue!
+  assert.match(peCfg, /^filament_colour = #D32F2F;#808080;#1E66D0$/m); // Slot 1 = Red, Slot 3 = Blue (NOT commented out!)
+});
+
+test('PrusaSlicer 3.0 JSON-only facets annotation round-trips cleanly to Bambu Studio with slot remapping', () => {
+  const ps3ModelXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+    <metadata name="Application">PrusaSlicer-3.0.0</metadata>
+    <resources>
+      <object id="1" name="StarPanel" type="model">
+        <mesh>
+          <vertices>
+            <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/>
+          </vertices>
+          <triangles>
+            <triangle v1="0" v2="2" v3="1"/>
+            <triangle v1="0" v2="3" v3="2"/>
+          </triangles>
+        </mesh>
+      </object>
+    </resources>
+    <build><item objectid="1"/></build>
+  </model>`;
+
+  const ps3Zip = makeMinimalZip({
+    '3D/3dmodel.model': ps3ModelXml,
+    'Metadata/PrusaSlicer3_project.json': JSON.stringify({
+      objects: [{ id: 1, volumes: [{ id: 1, type: 'ModelPart', volume_settings: { extruder: 1 } }], object_settings: { extruder: 1 } }],
+      project: { id: 'test', version: 1 },
+      config_containers: []
+    }),
+    'Metadata/Slic3r_facets_annotation.json': JSON.stringify([{
+      id: 1,
+      mmSegmentationFacetsVersion: 1,
+      mmSegmentationFacets: [
+        { triangle: 0, dividing: '4' },
+        { triangle: 1, dividing: '2C' } // Slot 5!
+      ]
+    }])
+  });
+
+  const meta = inspect3mfMetadata(ps3Zip);
+  assert.equal(meta.source_slicer, 'prusa');
+  assert.equal(meta.total_painted_triangles, 2);
+  assert.equal(meta.tools.find(t => t.tool === 5)?.painted_triangles, 1);
+
+  const toBambu = convert3mfBuffer(ps3Zip, PRINTER_PROFILES.prusa_core_one, {
+    target_slicer: 'bambu',
+    tool_map: { 1: 1, 5: 2 }
+  });
+  assert.equal(toBambu.stats.remapped_painted_triangles, 2);
+  const outEntries = readZipEntries(toBambu.buffer);
+  const outModel = outEntries.get('3D/3dmodel.model').readBuffer().toString('utf8');
+  assert.match(outModel, /paint_color="4"/);
+  assert.match(outModel, /paint_color="8"/); // Slot 5 -> Tool 2!
 });
 
 after(async () => {

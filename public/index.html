@@ -814,76 +814,7 @@ async function viewDash() {
     </div>`;
   }).join('') || '<p class="mute">No smart drybox nodes reporting yet. ESP32-C3 nodes send telemetry to <code>POST /api/nodes/telemetry</code>.</p>';
 
-  // 3. Node Configuration & Fleet OTA Firmware Management Card (Pre-Flight moved to Pre-Print tab)
-  const nodeConfigCard = `<div class="card" style="margin-top:14px">
-    <div class="row" style="flex-wrap:wrap">
-      <h3 style="margin:0">Smart Drybox Fleet Config &amp; Local LAN OTA Updates</h3>
-      <span class="pill ${latestFwVersion && otaInfo?.firmware_size_bytes ? 'st-idle' : 'st-offline'}">${latestFwVersion && otaInfo?.firmware_size_bytes ? `Staged v${esc(latestFwVersion)}` : 'No firmware staged'}</span>
-    </div>
-    <p class="mute" style="margin:6px 0 10px">Upload a compiled ESP32-C3 <code>.bin</code> firmware image and roll out OTA updates to a single node or the entire fleet, or update the NDEF storefront redirect URL.</p>
-    <div class="two" style="padding:10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);margin-bottom:12px">
-      <div>
-        <label>Upload Compiled ESP32-C3 Firmware (.bin)</label>
-        <input type="file" id="otaBinFile" accept=".bin">
-        <label>Release Version</label>
-        <input id="otaVersion" placeholder="e.g. 1.2.1" value="${esc(latestFwVersion || '')}">
-      </div>
-      <div>
-        <label>Release Notes (optional)</label>
-        <input id="otaNotes" placeholder="e.g. ESP-NOW onboarding &amp; OLED identify">
-        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
-          <button type="button" class="p btn-sm" id="otaUploadBtn">⬆️ Upload .bin</button>
-          <button type="button" class="s btn-sm" id="otaRolloutAllBtn">🚀 Update All Nodes</button>
-        </div>
-        <div class="row" style="margin-top:8px;gap:6px">
-          <select id="otaSingleNode" style="margin:0;flex:1">
-            ${lastDashNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name)} (v${esc(p.firmware_version || '1.0')})</option>`).join('') || '<option value="">No nodes registered</option>'}
-          </select>
-          <button type="button" class="s btn-sm" id="otaRolloutOneBtn">Update Node</button>
-        </div>
-      </div>
-    </div>
-    <p id="otaMsg" class="mute" style="margin:0 0 10px"></p>
-    <div class="two">
-      <div>
-        <label>Storefront Redirect URL Template (NDEF URI)</label>
-        <input id="cfgStoreUrl" placeholder="https://mystore.square.site" value="${esc(nodeCfg.target_tag_url || '')}">
-      </div>
-      <div>
-        <label>Target Node</label>
-        <select id="cfgNodeSelect">
-          <option value="all">All reporting nodes</option>
-          ${lastDashNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name || p.node_id)} (seq ${p.cfg_seq})</option>`).join('')}
-        </select>
-      </div>
-    </div>
-    <div class="two" style="margin-top:4px">
-      <div>
-        <label>Settled Consumption Deadband (g)</label>
-        <input id="cfgDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(nodeCfg.consumption_threshold_g ?? 2).toFixed(1)}">
-      </div>
-      <div class="mute" style="display:flex;align-items:center;font-size:.8rem">Minimum settled weight drop required to log a <code>weight_usage_events</code> consumption row (default 2.0 g).</div>
-    </div>
-    <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap;gap:8px">
-      <div>
-        <b>Config Sequence:</b> <code id="cfgSeqDisplay">#${nodeCfg.cfg_seq || 1}</code>
-        &nbsp;·&nbsp;
-        <b>Firmware:</b> <code>${esc(latestFwVersion || 'None')}</code> (${otaInfo.firmware_size_bytes ? `${otaInfo.firmware_size_bytes} B` : 'No bin'})
-        &nbsp;·&nbsp;
-        <a href="/ota/manifest.json" target="_blank" class="lnk">manifest.json</a>
-        &nbsp;·&nbsp;
-        <a href="/ota/firmware.bin" target="_blank" class="lnk">firmware.bin</a>
-        &nbsp;·&nbsp;
-        <b>Spoolman API:</b> <a href="/api/v1/spool" target="_blank" class="lnk">/api/v1/spool</a> · <a href="/api/v1/filament" target="_blank" class="lnk">/api/v1/filament</a>
-      </div>
-      <div style="margin-left:auto">
-        <button class="p" id="saveNodeConfig">Save & Bump Seq</button>
-      </div>
-    </div>
-    <p id="cfgMsg" class="mute" style="margin-top:6px"></p>
-  </div>`;
-
-  // 5. Printers & Visual Color-Swatch Slot Bars
+  // 3. Printers & Visual Color-Swatch Slot Bars (Fleet Config & Local LAN OTA moved to Settings tab)
   const swapModeBanner = swapSourceSlot ? `<div class="swap-hint-bar">
     <div><b>⇄ Swap Slots Active:</b> Selected <b>${esc(swapSourceSlot.printer_name)} · ${esc(swapSourceSlot.label)}</b> — now click any destination slot (same or another printer) to swap.</div>
     <button type="button" class="s btn-sm" data-cancel-swap="1">Cancel Swap</button>
@@ -961,7 +892,7 @@ async function viewDash() {
   const usageTable = usageRows.length ? `<table><tr><th>Event</th><th>Spool</th><th>Node / Printer</th><th>Delta (g)</th><th>Net After</th><th>When</th></tr>${usageRows.map(ev =>
     `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.node_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div>${nodeConfigCard}<h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
@@ -1007,76 +938,6 @@ async function viewDash() {
     try { await api('/api/updater/dismiss-notice', 'POST'); await viewDash(); }
     catch (err) { alert(err.message); e.currentTarget.disabled = false; }
   });
-
-  // Bind Fleet OTA Upload & Rollout controls
-  const btnOtaUpload = $('#otaUploadBtn');
-  if (btnOtaUpload) {
-    btnOtaUpload.onclick = async () => {
-      const f = $('#otaBinFile')?.files?.[0];
-      const ver = $('#otaVersion')?.value.trim();
-      const notes = $('#otaNotes')?.value.trim() || '';
-      if (!f) { $('#otaMsg').className = 'err'; $('#otaMsg').textContent = 'Select a compiled .bin file first.'; return; }
-      if (!ver) { $('#otaMsg').className = 'err'; $('#otaMsg').textContent = 'Enter a firmware version (e.g. 1.2.1).'; return; }
-      $('#otaMsg').className = 'mute';
-      $('#otaMsg').textContent = `Uploading ${f.name} (${f.size} B)...`;
-      try {
-        const r = await fetch(`/api/firmware/upload?version=${encodeURIComponent(ver)}&notes=${encodeURIComponent(notes)}&filename=${encodeURIComponent(f.name)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: f
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error || r.statusText);
-        $('#otaMsg').className = 'okmsg';
-        $('#otaMsg').textContent = `Uploaded v${j.manifest?.version} (${j.firmware_size_bytes} B, MD5 ${j.firmware_md5?.slice(0, 8)}...). Click "Update Node" or "Update All Nodes" to roll out.`;
-        setTimeout(() => viewDash(), 600);
-      } catch (e) {
-        $('#otaMsg').className = 'err';
-        $('#otaMsg').textContent = e.message;
-      }
-    };
-  }
-  const triggerOtaRollout = async target => {
-    $('#otaMsg').className = 'mute';
-    $('#otaMsg').textContent = `Triggering OTA rollout (${target})...`;
-    try {
-      const res = await api('/api/firmware/rollout', 'POST', { target });
-      const updCount = res.updated_nodes ?? 0;
-      $('#otaMsg').className = 'okmsg';
-      $('#otaMsg').textContent = `OTA v${res.version} queued for ${updCount} node(s) (cfg_seq #${res.cfg_seq}). Idle nodes will pull /ota/firmware.bin automatically.`;
-      viewDash();
-    } catch (e) {
-      $('#otaMsg').className = 'err';
-      $('#otaMsg').textContent = e.message;
-    }
-  };
-  $('#otaRolloutAllBtn')?.addEventListener('click', () => triggerOtaRollout('all'));
-  $('#otaRolloutOneBtn')?.addEventListener('click', () => {
-    const nid = $('#otaSingleNode')?.value;
-    if (nid) triggerOtaRollout(nid);
-  });
-
-  const btnSaveCfg = $('#saveNodeConfig');
-  if (btnSaveCfg) {
-    btnSaveCfg.onclick = async () => {
-      const url = $('#cfgStoreUrl').value.trim() || null;
-      const node_id = $('#cfgNodeSelect').value;
-      const deadbandRaw = Number($('#cfgDeadband')?.value);
-      const payload = { target_tag_url: url, node_id };
-      if (Number.isFinite(deadbandRaw) && deadbandRaw >= 0.1) payload.consumption_threshold_g = deadbandRaw;
-      $('#cfgMsg').className = 'mute';
-      $('#cfgMsg').textContent = 'Saving configuration...';
-      try {
-        const res = await api('/api/nodes/config', 'POST', payload);
-        $('#cfgMsg').className = 'okmsg';
-        $('#cfgMsg').textContent = `Configuration saved! Deadband ${Number(res.consumption_threshold_g ?? 2).toFixed(1)}g · Global cfg_seq bumped to #${res.cfg_seq}.`;
-        $('#cfgSeqDisplay').textContent = `#${res.cfg_seq}`;
-      } catch (e) {
-        $('#cfgMsg').className = 'err';
-        $('#cfgMsg').textContent = e.message;
-      }
-    };
-  }
 
   // Automatically open the 1-click swap modal when a node reports swap_pending
   const autoSwap = pendingSwaps.find(p => !dismissedSwapKeys.has(`${p.node_id}:${p.pending_swap_gross_g}`));
@@ -4214,7 +4075,10 @@ async function viewPrePrint() {
           a.download = dlName;
           a.click();
           setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-          $('#scnConvertMsg').textContent = `Downloaded ${dlName} (${sum.objects_out || 1} obj, ${sum.remapped_painted_triangles || 0} painted faces remapped, scale ${sum.applied_scale_pct || 100}%)`;
+          const prusaHint = hdrs['X-Target-Slicer'] === 'prusa'
+            ? ' · Includes PrusaSlicer 3.0 & 2.x multi-material painting — select a multi-extruder/MMU3/INDX profile in PrusaSlicer to view all colors (click OK if prompted about print config so your active printer profile stays intact).'
+            : '';
+          $('#scnConvertMsg').textContent = `Downloaded ${dlName} (${sum.objects_out || 1} obj, ${sum.remapped_painted_triangles || 0} painted faces remapped, scale ${sum.applied_scale_pct || 100}%)${prusaHint}`;
         } catch (e) {
           $('#scnErr').textContent = `3MF conversion failed: ${e.message}`;
           $('#scnConvertMsg').textContent = '';
@@ -4758,17 +4622,21 @@ async function openDryingModal(sp) {
 
 // ---------- Printer & Webhook Settings ----------
 async function viewSettings() {
-  const [ps, webhooks, logData, nodeCfg, updStatus, mqttSt, catSt, authSt, auditLogs] = await Promise.all([
+  const [ps, webhooks, logData, nodeCfg, updStatus, mqttSt, catSt, authSt, auditLogs, nodesList, otaInfo] = await Promise.all([
     api('/api/printers'),
     api('/api/webhooks').catch(() => []),
     api('/api/logs?limit=100').catch(() => ({ entries: [], files: [], retention_days: 7, log_dir: 'logs' })),
-    api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0 })),
+    api('/api/nodes/config').catch(() => ({ temp_unit: 'F', rfid_enabled: true, consumption_threshold_g: 2.0, cfg_seq: 1, target_tag_url: '' })),
     api('/api/updater/status').catch(() => ({ settings: { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 }, web: {}, firmware: {} })),
     api('/api/mqtt/status').catch(() => ({ enabled: false, connected: false, broker_url: '', username: '', has_password: false, prefix: 'spoolcentral', discovery_prefix: 'homeassistant' })),
     api('/api/catalog/status').catch(() => ({ total_entries: 0, source: 'unavailable', last_synced_at: null })),
     api('/api/auth/status').catch(() => ({ auth_enabled: false, authenticated: true, mfa_pending: false, user: null, idle_timeout_min: 15 })),
-    api('/api/auth/audit-logs').catch(() => [])
+    api('/api/auth/audit-logs').catch(() => []),
+    api('/api/nodes').catch(() => []),
+    api('/api/firmware').catch(() => api('/api/ota/info').catch(() => ({ manifest: null, firmware_size_bytes: 0 })))
   ]);
+  const settingsNodes = Array.isArray(nodesList) ? nodesList : [];
+  const latestFwVersion = otaInfo?.manifest?.version || null;
   authState = authSt;
   syncAuthHeader();
   const updSet = updStatus?.settings || { auto_update_web: false, auto_update_nodes: false, update_check_minutes: 30 };
@@ -4967,6 +4835,73 @@ async function viewSettings() {
         </div>
       </div>
     </div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">Smart Drybox Fleet Config &amp; Local LAN OTA Updates</h2>
+      <span class="pill ${latestFwVersion && otaInfo?.firmware_size_bytes ? 'st-idle' : 'st-offline'}">${latestFwVersion && otaInfo?.firmware_size_bytes ? `Staged v${esc(latestFwVersion)}` : 'No firmware staged'}</span>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <p class="mute" style="margin:0 0 10px">Upload a compiled ESP32-C3 <code>.bin</code> firmware image and roll out OTA updates to a single node or the entire fleet, or update the NDEF storefront redirect URL.</p>
+      <div class="two" style="padding:10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);margin-bottom:12px">
+        <div>
+          <label>Upload Compiled ESP32-C3 Firmware (.bin)</label>
+          <input type="file" id="otaBinFile" accept=".bin">
+          <label>Release Version</label>
+          <input id="otaVersion" placeholder="e.g. 1.2.1" value="${esc(latestFwVersion || '')}">
+        </div>
+        <div>
+          <label>Release Notes (optional)</label>
+          <input id="otaNotes" placeholder="e.g. ESP-NOW onboarding &amp; OLED identify">
+          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+            <button type="button" class="p btn-sm" id="otaUploadBtn">⬆️ Upload .bin</button>
+            <button type="button" class="s btn-sm" id="otaRolloutAllBtn">🚀 Update All Nodes</button>
+          </div>
+          <div class="row" style="margin-top:8px;gap:6px">
+            <select id="otaSingleNode" style="margin:0;flex:1">
+              ${settingsNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name)} (v${esc(p.firmware_version || '1.0')})</option>`).join('') || '<option value="">No nodes registered</option>'}
+            </select>
+            <button type="button" class="s btn-sm" id="otaRolloutOneBtn">Update Node</button>
+          </div>
+        </div>
+      </div>
+      <p id="otaMsg" class="mute" style="margin:0 0 10px"></p>
+      <div class="two">
+        <div>
+          <label>Storefront Redirect URL Template (NDEF URI)</label>
+          <input id="cfgStoreUrl" placeholder="https://mystore.square.site" value="${esc(nodeCfg.target_tag_url || '')}">
+        </div>
+        <div>
+          <label>Target Node</label>
+          <select id="cfgNodeSelect">
+            <option value="all">All reporting nodes</option>
+            ${settingsNodes.map(p => `<option value="${esc(p.node_id)}">${esc(p.bay_name || p.node_id)} (seq ${p.cfg_seq})</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="two" style="margin-top:4px">
+        <div>
+          <label>Settled Consumption Deadband (g)</label>
+          <input id="cfgDeadband" type="number" min="0.1" max="500" step="0.1" value="${Number(nodeCfg.consumption_threshold_g ?? 2).toFixed(1)}">
+        </div>
+        <div class="mute" style="display:flex;align-items:center;font-size:.8rem">Minimum settled weight drop required to log a <code>weight_usage_events</code> consumption row (default 2.0 g).</div>
+      </div>
+      <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <b>Config Sequence:</b> <code id="cfgSeqDisplay">#${nodeCfg.cfg_seq || 1}</code>
+          &nbsp;·&nbsp;
+          <b>Firmware:</b> <code>${esc(latestFwVersion || 'None')}</code> (${otaInfo?.firmware_size_bytes ? `${otaInfo.firmware_size_bytes} B` : 'No bin'})
+          &nbsp;·&nbsp;
+          <a href="/ota/manifest.json" target="_blank" class="lnk">manifest.json</a>
+          &nbsp;·&nbsp;
+          <a href="/ota/firmware.bin" target="_blank" class="lnk">firmware.bin</a>
+          &nbsp;·&nbsp;
+          <b>Spoolman API:</b> <a href="/api/v1/spool" target="_blank" class="lnk">/api/v1/spool</a> · <a href="/api/v1/filament" target="_blank" class="lnk">/api/v1/filament</a>
+        </div>
+        <div style="margin-left:auto">
+          <button type="button" class="p" id="saveNodeConfig">Save &amp; Bump Seq</button>
+        </div>
+      </div>
+      <p id="cfgMsg" class="mute" style="margin-top:6px"></p>
+    </div>
     <div class="row"><h2>Printer settings</h2><button class="p" id="addP">Add printer</button></div>
     <div class="printers">${ps.map(p => `<div class="card"><div class="row"><div><b>${esc(p.name)}</b>${p.model ? `<div class="mute">${esc(p.model)}</div>` : ''}</div>
       <span class="pill st-idle">${p.slot_count || 1} slot${(p.slot_count || 1) > 1 ? 's' : ''}</span></div>
@@ -5164,6 +5099,79 @@ async function viewSettings() {
     const tag = $('#setFwReleaseSel')?.value || null;
     if (tag) triggerFirmwareSyncAndRollout(e.currentTarget, $('#setUpdMsg'), true, tag);
   });
+
+  // Bind Fleet OTA Upload & Rollout controls (Settings tab)
+  const btnOtaUpload = $('#otaUploadBtn');
+  if (btnOtaUpload) {
+    btnOtaUpload.onclick = async () => {
+      const f = $('#otaBinFile')?.files?.[0];
+      const ver = $('#otaVersion')?.value.trim();
+      const notes = $('#otaNotes')?.value.trim() || '';
+      if (!f) { $('#otaMsg').className = 'err'; $('#otaMsg').textContent = 'Select a compiled .bin file first.'; return; }
+      if (!ver) { $('#otaMsg').className = 'err'; $('#otaMsg').textContent = 'Enter a firmware version (e.g. 1.2.1).'; return; }
+      $('#otaMsg').className = 'mute';
+      $('#otaMsg').textContent = `Uploading ${f.name} (${f.size} B)...`;
+      try {
+        const r = await fetch(`/api/firmware/upload?version=${encodeURIComponent(ver)}&notes=${encodeURIComponent(notes)}&filename=${encodeURIComponent(f.name)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: f
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.statusText);
+        $('#otaMsg').className = 'okmsg';
+        $('#otaMsg').textContent = `Uploaded v${j.manifest?.version} (${j.firmware_size_bytes} B, MD5 ${j.firmware_md5?.slice(0, 8)}...). Click "Update Node" or "Update All Nodes" to roll out.`;
+        setTimeout(() => viewSettings(), 600);
+      } catch (e) {
+        $('#otaMsg').className = 'err';
+        $('#otaMsg').textContent = e.message;
+      }
+    };
+  }
+  const triggerOtaRollout = async target => {
+    $('#otaMsg').className = 'mute';
+    $('#otaMsg').textContent = `Triggering OTA rollout (${target})...`;
+    try {
+      const res = await api('/api/firmware/rollout', 'POST', { target });
+      const updCount = res.updated_nodes ?? 0;
+      $('#otaMsg').className = 'okmsg';
+      $('#otaMsg').textContent = `OTA v${res.version} queued for ${updCount} node(s) (cfg_seq #${res.cfg_seq}). Idle nodes will pull /ota/firmware.bin automatically.`;
+      viewSettings();
+    } catch (e) {
+      $('#otaMsg').className = 'err';
+      $('#otaMsg').textContent = e.message;
+    }
+  };
+  $('#otaRolloutAllBtn')?.addEventListener('click', () => triggerOtaRollout('all'));
+  $('#otaRolloutOneBtn')?.addEventListener('click', () => {
+    const nid = $('#otaSingleNode')?.value;
+    if (nid) triggerOtaRollout(nid);
+  });
+
+  const btnSaveCfg = $('#saveNodeConfig');
+  if (btnSaveCfg) {
+    btnSaveCfg.onclick = async () => {
+      const url = $('#cfgStoreUrl').value.trim() || null;
+      const node_id = $('#cfgNodeSelect').value;
+      const deadbandRaw = Number($('#cfgDeadband')?.value);
+      const payload = { target_tag_url: url, node_id };
+      if (Number.isFinite(deadbandRaw) && deadbandRaw >= 0.1) payload.consumption_threshold_g = deadbandRaw;
+      $('#cfgMsg').className = 'mute';
+      $('#cfgMsg').textContent = 'Saving configuration...';
+      try {
+        const res = await api('/api/nodes/config', 'POST', payload);
+        $('#cfgMsg').className = 'okmsg';
+        $('#cfgMsg').textContent = `Configuration saved! Deadband ${Number(res.consumption_threshold_g ?? 2).toFixed(1)}g · Global cfg_seq bumped to #${res.cfg_seq}.`;
+        $('#cfgSeqDisplay').textContent = `#${res.cfg_seq}`;
+        if ($('#setDeadband') && res.consumption_threshold_g != null) {
+          $('#setDeadband').value = Number(res.consumption_threshold_g).toFixed(1);
+        }
+      } catch (e) {
+        $('#cfgMsg').className = 'err';
+        $('#cfgMsg').textContent = e.message;
+      }
+    };
+  }
   $('#addP').onclick = () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewSettings);
   const reloadLogs = async () => {
     const dt = $('#logDateSel')?.value || '';
