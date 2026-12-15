@@ -1,0 +1,225 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { pool } from '../src/db.js';
+import {
+  PRINTER_PROFILES,
+  resolveEnvelope,
+  scanGcode,
+  repairGcode,
+  parseStlTriangles,
+  scanMeshTriangles,
+  repairMeshToBinaryStl,
+  parse3mfBuffer,
+  router as scannerRouter
+} from '../src/motion-scanner.js';
+
+function makeBoxTriangles(x0, x1, y0, y1, z0, z1) {
+  // 12 triangles forming a solid rectangular prism
+  const p = [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]
+  ];
+  return [
+    [p[0], p[2], p[1]], [p[0], p[3], p[2]],
+    [p[4], p[5], p[6]], [p[4], p[6], p[7]],
+    [p[0], p[1], p[5]], [p[0], p[5], p[4]],
+    [p[2], p[3], p[7]], [p[2], p[7], p[6]],
+    [p[1], p[2], p[6]], [p[1], p[6], p[5]],
+    [p[3], p[0], p[4]], [p[3], p[4], p[7]]
+  ];
+}
+
+function makeMinimalZip(files) {
+  // Builds a valid Store (method=0) ZIP buffer in pure JS for 3MF testing
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const [name, content] of Object.entries(files)) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(dataBuf.length, 20);
+    cd.writeUInt32LE(dataBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+
+    localParts.push(local, dataBuf);
+    cdParts.push(cd);
+    offset += local.length + dataBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(cdParts.length, 8);
+  eocd.writeUInt16LE(cdParts.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+test('G-code scanner catches ceiling crash, XY out-of-bounds, Z-stall speed & dangling G91, and Auto-Fix repairs them cleanly', () => {
+  const mk4s = resolveEnvelope('prusa_mk4s');
+  const badGcode = [
+    'G90',
+    'M83',
+    'G28',
+    'G1 Z0.2 F600',
+    'G1 X100 Y100 E1.0 F3000',
+    'G1 X265 Y100 F6000 ; slams X endstop!',
+    'G1 Z219.5 F3600 ; unsafe Z feedrate + tight ceiling!',
+    'G91',
+    'G1 Z5.0 F600 ; relative lift pushes Z to 224.5 mm -> CEILING CRASH!',
+    'G1 X120 Y120 E2.5 F1800 ; dangling G91 during extrusion!'
+  ].join('\n');
+
+  const rep = scanGcode(badGcode, mk4s, 'porch_goose.gcode');
+  assert.equal(rep.status, 'FAIL');
+  assert.ok(rep.counts.by_code.XY_OUT_OF_BOUNDS >= 1);
+  assert.ok(rep.counts.by_code.UNSAFE_Z_FEEDRATE >= 1);
+  assert.ok(rep.counts.by_code.Z_CEILING_EXCEEDED >= 1);
+  assert.ok(rep.counts.by_code.STUCK_RELATIVE_MODE >= 1);
+
+  const repaired = repairGcode(badGcode, mk4s, { preserve_z_margin: true });
+  assert.ok(repaired.stats.clamped_z >= 1);
+  assert.ok(repaired.stats.clamped_xy >= 1);
+  assert.ok(repaired.stats.capped_z_feed >= 1);
+  assert.ok(repaired.stats.fixed_relative_mode >= 1);
+
+  const recheck = scanGcode(repaired.buffer.toString('utf8'), mk4s, 'porch_goose_FIXED.gcode');
+  assert.equal(recheck.counts.critical, 0);
+  assert.ok(recheck.stats.bounds.max_z <= mk4s.z_max - mk4s.z_safe_margin_mm + 0.01);
+});
+
+test('STL mesh scanner catches tall Porch Goose + stray outlier triangles, and Auto-Fix strips outliers & scales to fit', () => {
+  const mk4s = resolveEnvelope('prusa_mk4s');
+  // Main mesh: 100x100x224 mm floating at Z = 5..229 mm (1000 copies to create clean main cluster)
+  const tris = [];
+  for (let i = 0; i < 40; i++) {
+    const z = 5 + (i / 40) * 224;
+    tris.push(...makeBoxTriangles(0, 100, 0, 100, z, z + 5.6));
+  }
+  // Rogue stray floating triangle way up at Z = 320 mm!
+  tris.push([[50, 50, 320], [51, 50, 320], [50, 51, 320]]);
+
+  const rep = scanMeshTriangles(tris, mk4s, 'binary_stl', 'porch_goose.stl');
+  assert.equal(rep.status, 'FAIL');
+  assert.ok(rep.counts.by_code.OUTLIER_STRAY_VERTICES >= 1);
+  assert.ok(rep.counts.by_code.Z_CEILING_EXCEEDED >= 1);
+  assert.ok(rep.counts.by_code.FLOATING_OFF_BED >= 1);
+
+  const repaired = repairMeshToBinaryStl(tris, mk4s, { strip_outliers: true, scale_to_fit: true, drop_to_bed: true, center_bed: true });
+  assert.equal(repaired.stats.removed_outlier_triangles, 1);
+  assert.ok(repaired.stats.applied_scale_pct < 100);
+
+  const parsedFixed = parseStlTriangles(repaired.buffer);
+  const recheck = scanMeshTriangles(parsedFixed.triangles, mk4s, parsedFixed.subtype, 'porch_goose_FIXED.stl');
+  assert.equal(recheck.status, 'PASS');
+  assert.equal(recheck.counts.critical, 0);
+  assert.ok(recheck.stats.bounds.max_z <= 217.5);
+  assert.ok(Math.abs(recheck.stats.bounds.min_z) < 0.05);
+});
+
+test('3MF ZIP archive parsing & HTTP /api/scanner/analyze + /api/scanner/repair end-to-end', async () => {
+  const modelXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <model unit="millimeter">
+    <resources>
+      <object id="1" type="model">
+        <mesh>
+          <vertices>
+            <vertex x="0" y="0" z="0"/>
+            <vertex x="80" y="0" z="0"/>
+            <vertex x="80" y="80" z="0"/>
+            <vertex x="0" y="80" z="0"/>
+            <vertex x="0" y="0" z="230"/>
+            <vertex x="80" y="0" z="230"/>
+            <vertex x="80" y="80" z="230"/>
+            <vertex x="0" y="80" z="230"/>
+          </vertices>
+          <triangles>
+            <triangle v1="0" v2="2" v3="1"/>
+            <triangle v1="0" v2="3" v3="2"/>
+            <triangle v1="4" v2="5" v3="6"/>
+            <triangle v1="4" v2="6" v3="7"/>
+          </triangles>
+        </mesh>
+      </object>
+    </resources>
+    <build>
+      <item objectid="1" transform="1 0 0 0 1 0 0 0 1 50 50 0"/>
+    </build>
+  </model>`;
+
+  const zipBuf = makeMinimalZip({
+    '3D/3dmodel.model': modelXml,
+    'Metadata/plate_1.gcode': 'G90\nG1 Z228 F600\n'
+  });
+
+  const parsed3mf = parse3mfBuffer(zipBuf);
+  assert.equal(parsed3mf.triangles.length, 4);
+  assert.ok(parsed3mf.embeddedGcode);
+
+  const app = express();
+  app.use(scannerRouter);
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const res = await fetch(`${base}/api/scanner/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': 'bookshelf.3mf',
+        'X-Printer-Profile': 'prusa_mk4s'
+      },
+      body: zipBuf
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, 'FAIL');
+    assert.equal(body.stats.bounds.size_z, 230);
+    assert.equal(body.embedded_gcode_report.status, 'FAIL');
+
+    // Now test HTTP /api/scanner/repair scaling it safely down for MK4S
+    const repRes = await fetch(`${base}/api/scanner/repair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': 'bookshelf.3mf',
+        'X-Printer-Profile': 'prusa_mk4s',
+        'X-Scale-To-Fit': 'true'
+      },
+      body: zipBuf
+    });
+    assert.equal(repRes.status, 200);
+    const fixedBuf = Buffer.from(await repRes.arrayBuffer());
+    const parsedOut = parseStlTriangles(fixedBuf);
+    const checkOut = scanMeshTriangles(parsedOut.triangles, PRINTER_PROFILES.prusa_mk4s, 'binary_stl', 'bookshelf_FIXED.stl');
+    assert.equal(checkOut.status, 'PASS');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+after(async () => {
+  await pool.end();
+});
