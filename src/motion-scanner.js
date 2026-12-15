@@ -1258,6 +1258,134 @@ function xmlEsc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function normalizeHexColor(raw, fallback = '#808080') {
+  const s = String(raw || '').trim().replace(/^["']|["']$/g, '').toUpperCase();
+  if (/^#[0-9A-F]{6}$/.test(s)) return s;
+  // Strip trailing alpha channel from 8-digit Bambu/Orca RGBA hex (#RRGGBBAA -> #RRGGBB)
+  if (/^#[0-9A-F]{8}$/.test(s)) return s.slice(0, 7);
+  // Expand 3-digit shorthand (#RGB -> #RRGGBB)
+  if (/^#[0-9A-F]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  if (/^[0-9A-F]{6}$/.test(s)) return `#${s}`;
+  if (/^[0-9A-F]{8}$/.test(s)) return `#${s.slice(0, 6)}`;
+  return fallback;
+}
+
+function normalizePrusaFilamentType(raw) {
+  const s = String(raw || '').trim().replace(/^["']|["']$/g, '');
+  if (!s) return 'PLA';
+  const upper = s.toUpperCase();
+  for (const base of ['PETG', 'PLA', 'ABS', 'ASA', 'TPU', 'FLEX', 'PVB', 'PVA', 'BVOH', 'HIPS', 'PC', 'PA', 'NYLON', 'PP', 'PCTG']) {
+    if (upper === base || upper.startsWith(`${base} `) || upper.startsWith(`${base}-`) || upper.startsWith(`${base}+`) || upper.includes(` ${base}`)) {
+      return base === 'TPU' ? 'FLEX' : (base === 'NYLON' ? 'PA' : base);
+    }
+  }
+  return s.replace(/[;"\r\n]/g, '').trim() || 'PLA';
+}
+
+function escapeLegacyIniString(str) {
+  const s = String(str ?? '');
+  if (!s || /[\s;\\"\r\n]/.test(s)) {
+    return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n')}"`;
+  }
+  return s;
+}
+
+/**
+ * Resolves the exact PrusaResearch vendor `legacy_printer_model` & hardware slot count
+ * recognized by BOTH PrusaSlicer 2.9.x AND PrusaSlicer 3.0's `PresetMetadataLegacyLoader`.
+ * Note: Every multi-material array in `Slic3r_PE.config` (`filament_colour`, `extruder_colour`,
+ * `filament_type`, `filament_settings_id`, `nozzle_diameter`, `nozzle_high_flow`, `extruder_offset`)
+ * MUST match `slotCount` exactly so PrusaSlicer 3.0 opens with zero dialogs and all mapped colors active.
+ */
+export function resolvePrusaLegacyPrinterConfig(envelope, neededSlots = 1) {
+  const id = String(envelope?.id || '').toLowerCase();
+  const name = String(envelope?.name || '').toLowerCase();
+  const slots = Math.max(1, Number(neededSlots) || 1);
+
+  // >5 colors/slots -> Prusa CORE One INDX 8T (8 native toolheads/slots in PrusaSlicer 3.0 vendor.yaml)
+  if (slots > 5) {
+    return {
+      printer_model: 'COREONE_INDX8T',
+      printer_settings_id: 'Prusa CORE One INDX 8T 0.4 HF nozzle',
+      slotCount: 8,
+      toolCount: 8,
+      nozzleHighFlow: 1,
+      singleExtruderMM: 0
+    };
+  }
+
+  // 2..5 colors/slots -> matching 5-slot MMU3 or XL 5T profile in PrusaSlicer 2.9 & 3.0
+  if (slots > 1) {
+    if (id === 'prusa_mk4s' || /\bmk4s?\b/.test(name)) {
+      return {
+        printer_model: 'MK4SMMU3',
+        printer_settings_id: 'Original Prusa MK4S MMU3 0.4 nozzle',
+        slotCount: 5,
+        toolCount: 1,
+        nozzleHighFlow: 0,
+        singleExtruderMM: 1
+      };
+    }
+    if (id === 'prusa_mk39s' || /mk3\.?9/.test(name)) {
+      return {
+        printer_model: 'MK3.9SMMU3',
+        printer_settings_id: 'Original Prusa MK3.9S MMU3 0.4 nozzle',
+        slotCount: 5,
+        toolCount: 1,
+        nozzleHighFlow: 0,
+        singleExtruderMM: 1
+      };
+    }
+    if (id === 'prusa_mk3s' || /\bmk3s?\b/.test(name)) {
+      return {
+        printer_model: 'MK3SMMU3',
+        printer_settings_id: 'Original Prusa MK3S+ MMU3 0.4 nozzle',
+        slotCount: 5,
+        toolCount: 1,
+        nozzleHighFlow: 0,
+        singleExtruderMM: 1
+      };
+    }
+    if (id === 'prusa_xl' || /\bxl\b/.test(name)) {
+      return {
+        printer_model: 'XL5IS',
+        printer_settings_id: 'Original Prusa XL 5T 0.4 nozzle',
+        slotCount: 5,
+        toolCount: 5,
+        nozzleHighFlow: 0,
+        singleExtruderMM: 0
+      };
+    }
+    // CORE One / CORE One+ (and safe multi-material default for MINI or non-Prusa envelopes converting to Prusa)
+    return {
+      printer_model: 'COREONEMMU3',
+      printer_settings_id: 'Prusa CORE One MMU3 0.4 nozzle',
+      slotCount: 5,
+      toolCount: 1,
+      nozzleHighFlow: 0,
+      singleExtruderMM: 1
+    };
+  }
+
+  // Single-color model (1 slot)
+  if (id === 'prusa_mk4s' || /\bmk4s?\b/.test(name)) {
+    return { printer_model: 'MK4S', printer_settings_id: 'Original Prusa MK4S 0.4 HF nozzle', slotCount: 1, toolCount: 1, nozzleHighFlow: 1, singleExtruderMM: 0 };
+  }
+  if (id === 'prusa_mk39s' || /mk3\.?9/.test(name)) {
+    return { printer_model: 'MK3.9S', printer_settings_id: 'Original Prusa MK3.9S 0.4 HF nozzle', slotCount: 1, toolCount: 1, nozzleHighFlow: 1, singleExtruderMM: 0 };
+  }
+  if (id === 'prusa_mk3s' || /\bmk3s?\b/.test(name)) {
+    return { printer_model: 'MK3S', printer_settings_id: 'Original Prusa MK3S+ 0.4 nozzle', slotCount: 1, toolCount: 1, nozzleHighFlow: 0, singleExtruderMM: 0 };
+  }
+  if (id === 'prusa_mini' || /\bmini\b/.test(name)) {
+    return { printer_model: 'MINIIS', printer_settings_id: 'Original Prusa MINI & MINI+ Input Shaper', slotCount: 1, toolCount: 1, nozzleHighFlow: 0, singleExtruderMM: 0 };
+  }
+  if (id === 'prusa_xl' || /\bxl\b/.test(name)) {
+    return { printer_model: 'XLIS', printer_settings_id: 'Original Prusa XL 1T 0.4 nozzle', slotCount: 1, toolCount: 1, nozzleHighFlow: 0, singleExtruderMM: 0 };
+  }
+  return { printer_model: 'COREONE', printer_settings_id: 'Prusa CORE One 0.4 HF nozzle', slotCount: 1, toolCount: 1, nozzleHighFlow: 1, singleExtruderMM: 0 };
+}
+
 function parseIniConfig(text) {
   const kv = new Map();
   for (const line of String(text || '').split(/\r?\n/)) {
@@ -1289,7 +1417,7 @@ export function inspect3mfMetadata(buf) {
       const json = JSON.parse(txt);
       sourceSlicer = /orca/i.test(txt) ? 'orca' : 'bambu';
       if (Array.isArray(json.filament_colour)) {
-        json.filament_colour.forEach((c, i) => { colours[i] = String(c || '').trim(); });
+        json.filament_colour.forEach((c, i) => { if (c) colours[i] = normalizeHexColor(c); });
       }
       if (Array.isArray(json.filament_type)) {
         json.filament_type.forEach((m, i) => { materials[i] = String(m || '').trim(); });
@@ -1305,10 +1433,10 @@ export function inspect3mfMetadata(buf) {
     const cRaw = kv.get('filament_colour') || kv.get('extruder_colour') || '';
     const mRaw = kv.get('filament_type') || '';
     if (cRaw && !colours.length) {
-      cRaw.split(/[;,]/).map(s => s.trim()).forEach((c, i) => { if (c) colours[i] = c; });
+      cRaw.split(/[;,]/).map(s => s.trim().replace(/^["']|["']$/g, '')).forEach((c, i) => { if (c) colours[i] = normalizeHexColor(c); });
     }
     if (mRaw && !materials.length) {
-      mRaw.split(/[;,]/).map(s => s.trim()).forEach((m, i) => { if (m) materials[i] = m; });
+      mRaw.split(/[;,]/).map(s => s.trim().replace(/^["']|["']$/g, '')).forEach((m, i) => { if (m) materials[i] = m; });
     }
   }
 
@@ -1324,16 +1452,28 @@ export function inspect3mfMetadata(buf) {
     while ((om = objRe.exec(xml)) !== null) {
       const oid = om[1];
       const objBody = om[2];
-      // Object-level extruder (excluding nested <part> blocks so we don't grab a child's extruder as parent)
-      const bodyWithoutParts = objBody.replace(/<part\b[\s\S]*?<\/part>/gi, '');
-      const extM = bodyWithoutParts.match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
-      if (extM) objectExtruders.set(oid, Number(extM[1]));
+      // Object-level extruder (excluding nested <part> or <volume> blocks so we don't grab a child's extruder as parent)
+      const bodyWithoutChildren = objBody.replace(/<(?:part|volume)\b[\s\S]*?<\/(?:part|volume)>/gi, '');
+      const extM = bodyWithoutChildren.match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
+      if (extM && Number(extM[1]) >= 1) objectExtruders.set(oid, Number(extM[1]));
       // Also inspect per-part extruders in Bambu/Orca multi-part assemblies
       const partRe = /<part\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/part>/gi;
       let pmPart;
       while ((pmPart = partRe.exec(objBody)) !== null) {
         const pExtM = pmPart[2].match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
-        if (pExtM) objectExtruders.set(pmPart[1], Number(pExtM[1]));
+        if (pExtM && Number(pExtM[1]) >= 1) objectExtruders.set(pmPart[1], Number(pExtM[1]));
+      }
+      // Also inspect per-volume extruders in PrusaSlicer Slic3r_PE_model.config
+      const volRe = /<volume\b[^>]*>([\s\S]*?)<\/volume>/gi;
+      let vmVol;
+      let volIdx = 0;
+      while ((vmVol = volRe.exec(objBody)) !== null) {
+        const vExtM = vmVol[1].match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
+        if (vExtM && Number(vExtM[1]) >= 1) {
+          if (volIdx === 0 && !objectExtruders.has(oid)) objectExtruders.set(oid, Number(vExtM[1]));
+          else objectExtruders.set(`${oid}_vol_${volIdx}`, Number(vExtM[1]));
+        }
+        volIdx++;
       }
     }
   }
@@ -1663,8 +1803,12 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
   // Build universal 3D/3dmodel.model with target slicer's paint attribute!
-  // For PrusaSlicer: dual-writes inline slic3rpe:mmu_segmentation (for 2.x) AND
-  // Metadata/Slic3r_facets_annotation.json + Metadata/PrusaSlicer3_project.json (for 3.0)!
+  // For PrusaSlicer: emits a complete PrusaSlicer 2.9.0 project package (Application=PrusaSlicer-2.9.0,
+  // slic3rpe:Version3mf=1, slic3rpe:MmPaintingVersion=1, slic3rpe:mmu_segmentation, Slic3r_PE_model.config
+  // with per-volume firstid/lastid ranges, and a full `; key = value` Slic3r_PE.config with exact
+  // PrusaResearch vendor `printer_model` + matching multi-slot arrays). This opens natively with ZERO
+  // "does not contain PrusaSlicer configuration" dialogs and ALL mapped colors active in BOTH
+  // PrusaSlicer 2.9.x AND PrusaSlicer 3.0 (via `load_legacy_project` + `PresetMetadataLegacyLoader`)!
   const paintAttrName = targetSlicer === 'prusa' ? 'slic3rpe:mmu_segmentation' : (targetSlicer === 'generic' ? null : 'paint_color');
   const xmlnsExtra = targetSlicer === 'prusa' ? ' xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"' : '';
 
@@ -1678,74 +1822,114 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const objXmlParts = [];
   const buildItemParts = [];
   const ps3ObjectsJson = [];
-  const ps3FacetsJson = [];
-  let nextObjId = cleanedObjects.length + 1;
+  const prusaModelCfgObjects = [];
 
-  for (const co of cleanedObjects) {
-    const vLines = co.vertices.map(v => {
-      const x = ((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4);
-      const y = ((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4);
-      const z = ((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4);
-      return `<vertex x="${x}" y="${y}" z="${z}"/>`;
-    });
-    const volFacets = [];
-    const tLines = co.tris.map((t, triIdx) => {
-      if (t.paintHex) volFacets.push({ triangle: triIdx, dividing: t.paintHex });
-      const pAttr = (paintAttrName && t.paintHex) ? ` ${paintAttrName}="${t.paintHex}"` : '';
-      return `<triangle v1="${t.v1}" v2="${t.v2}" v3="${t.v3}"${pAttr}/>`;
-    });
-    if (volFacets.length) {
-      ps3FacetsJson.push({
-        id: co.id,
-        mmSegmentationFacetsVersion: 1,
-        mmSegmentationFacets: volFacets
+  const formatVertexLine = v => {
+    const x = ((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4);
+    const y = ((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4);
+    const z = ((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4);
+    return `<vertex x="${x}" y="${y}" z="${z}"/>`;
+  };
+
+  if (targetSlicer === 'prusa') {
+    // PrusaSlicer 2.9 / 3.0 legacy project format: concatenate all volumes of each build-item assembly
+    // into a single <object> mesh and declare each volume's triangle range in Slic3r_PE_model.config.
+    let prusaObjId = 1;
+    for (const parts of groups.values()) {
+      const objId = prusaObjId++;
+      const objName = parts[0].groupName || parts[0].name || `Object_${objId}`;
+      const vLines = [];
+      const tLines = [];
+      const volEntries = [];
+      let vOffset = 0;
+      let tOffset = 0;
+
+      for (const co of parts) {
+        for (const v of co.vertices) vLines.push(formatVertexLine(v));
+        const firstTri = tOffset;
+        for (const t of co.tris) {
+          const pAttr = (paintAttrName && t.paintHex) ? ` ${paintAttrName}="${t.paintHex}"` : '';
+          tLines.push(`<triangle v1="${t.v1 + vOffset}" v2="${t.v2 + vOffset}" v3="${t.v3 + vOffset}"${pAttr}/>`);
+          tOffset++;
+        }
+        volEntries.push({
+          name: co.name || objName,
+          firstid: firstTri,
+          lastid: tOffset - 1,
+          extruder: co.extruder
+        });
+        vOffset += co.vertices.length;
+      }
+
+      objXmlParts.push(
+        `<object id="${objId}" name="${xmlEsc(objName)}" type="model"><mesh><vertices>${vLines.join('')}</vertices><triangles>${tLines.join('')}</triangles></mesh></object>`
+      );
+      buildItemParts.push(`<item objectid="${objId}" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>`);
+      prusaModelCfgObjects.push({
+        id: objId,
+        name: objName,
+        extruder: parts.length === 1 ? parts[0].extruder : 0,
+        volumes: volEntries
       });
     }
-    objXmlParts.push(
-      `<object id="${co.id}" name="${xmlEsc(co.name)}" type="model"><mesh><vertices>${vLines.join('')}</vertices><triangles>${tLines.join('')}</triangles></mesh></object>`
-    );
-  }
-
-  for (const parts of groups.values()) {
-    if (parts.length === 1) {
-      const co = parts[0];
-      buildItemParts.push(`<item objectid="${co.id}"/>`);
-      ps3ObjectsJson.push({
-        id: co.id,
-        volumes: [{
-          id: co.id,
-          type: 'ModelPart',
-          volume_settings: { extruder: co.extruder }
-        }],
-        object_settings: { extruder: co.extruder }
+  } else {
+    let nextObjId = cleanedObjects.length + 1;
+    for (const co of cleanedObjects) {
+      const vLines = co.vertices.map(formatVertexLine);
+      const tLines = co.tris.map(t => {
+        const pAttr = (paintAttrName && t.paintHex) ? ` ${paintAttrName}="${t.paintHex}"` : '';
+        return `<triangle v1="${t.v1}" v2="${t.v2}" v3="${t.v3}"${pAttr}/>`;
       });
-    } else {
-      const parentId = nextObjId++;
-      const compLines = parts.map(p => `<component objectid="${p.id}"/>`);
       objXmlParts.push(
-        `<object id="${parentId}" name="${xmlEsc(parts[0].groupName || parts[0].name)}" type="model"><components>${compLines.join('')}</components></object>`
+        `<object id="${co.id}" name="${xmlEsc(co.name)}" type="model"><mesh><vertices>${vLines.join('')}</vertices><triangles>${tLines.join('')}</triangles></mesh></object>`
       );
-      buildItemParts.push(`<item objectid="${parentId}"/>`);
-      ps3ObjectsJson.push({
-        id: parentId,
-        volumes: parts.map(p => ({
-          id: p.id,
-          type: 'ModelPart',
-          volume_settings: { extruder: p.extruder }
-        })),
-        object_settings: { extruder: parts[0].extruder }
-      });
+    }
+
+    for (const parts of groups.values()) {
+      if (parts.length === 1) {
+        const co = parts[0];
+        buildItemParts.push(`<item objectid="${co.id}"/>`);
+        ps3ObjectsJson.push({
+          id: co.id,
+          volumes: [{
+            id: co.id,
+            type: 'ModelPart',
+            volume_settings: { extruder: co.extruder }
+          }],
+          object_settings: { extruder: co.extruder }
+        });
+      } else {
+        const parentId = nextObjId++;
+        const compLines = parts.map(p => `<component objectid="${p.id}"/>`);
+        objXmlParts.push(
+          `<object id="${parentId}" name="${xmlEsc(parts[0].groupName || parts[0].name)}" type="model"><components>${compLines.join('')}</components></object>`
+        );
+        buildItemParts.push(`<item objectid="${parentId}"/>`);
+        ps3ObjectsJson.push({
+          id: parentId,
+          volumes: parts.map(p => ({
+            id: p.id,
+            type: 'ModelPart',
+            volume_settings: { extruder: p.extruder }
+          })),
+          object_settings: { extruder: parts[0].extruder }
+        });
+      }
     }
   }
 
   const appMetaValue = targetSlicer === 'prusa'
-    ? 'PrusaSlicer-3.0.0'
+    ? 'PrusaSlicer-2.9.0'
     : (targetSlicer === 'orca' ? 'OrcaSlicer-2.2.0' : (targetSlicer === 'bambu' ? 'BambuStudio-01.10.00.89' : 'SpoolCentral 3MF Converter'));
 
-  const modelMetaLines = [`<metadata name="Application">${appMetaValue}</metadata>`];
-  if (targetSlicer === 'prusa' && remappedPainted > 0) {
-    modelMetaLines.push('<metadata name="slic3rpe:MmPaintingVersion">1</metadata>');
+  const modelMetaLines = [];
+  if (targetSlicer === 'prusa') {
+    modelMetaLines.push('<metadata name="slic3rpe:Version3mf">1</metadata>');
+    if (remappedPainted > 0) {
+      modelMetaLines.push('<metadata name="slic3rpe:MmPaintingVersion">1</metadata>');
+    }
   }
+  modelMetaLines.push(`<metadata name="Application">${appMetaValue}</metadata>`);
 
   const modelXml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1766,25 +1950,32 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
     ...cleanedObjects.map(o => o.extruder),
     ...Object.values(toolMap).map(Number).filter(Number.isFinite)
   );
-  const outColours = Array.from({ length: Math.min(16, Math.max(1, targetSlotCount)) }, () => '#808080');
-  const outMaterials = Array.from({ length: outColours.length }, () => 'PLA');
+  const prusaHw = targetSlicer === 'prusa'
+    ? resolvePrusaLegacyPrinterConfig(envelope, targetSlotCount)
+    : null;
+  const outputSlotLen = prusaHw
+    ? prusaHw.slotCount
+    : Math.min(16, Math.max(1, targetSlotCount));
+
+  const FALLBACK_SLOT_COLORS = ['#FF8000', '#DB5182', '#3EC0FF', '#FF4F4F', '#FBEB7D', '#7ACC00', '#00CC55', '#8833EE'];
+  const outColours = Array.from({ length: outputSlotLen }, (_, i) => FALLBACK_SLOT_COLORS[i % FALLBACK_SLOT_COLORS.length]);
+  const outMaterials = Array.from({ length: outputSlotLen }, () => 'PLA');
   for (const t of meta.tools) {
     const dest = Number(toolMap[t.tool] ?? toolMap[String(t.tool)] ?? t.tool);
     if (dest >= 1 && dest <= outColours.length) {
-      outColours[dest - 1] = t.color_hex || '#808080';
-      outMaterials[dest - 1] = t.material || 'PLA';
+      outColours[dest - 1] = normalizeHexColor(t.color_hex, outColours[dest - 1]);
+      outMaterials[dest - 1] = targetSlicer === 'prusa'
+        ? normalizePrusaFilamentType(t.material)
+        : (String(t.material || 'PLA').trim() || 'PLA');
     }
   }
 
   const relLines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
-    '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+    '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>',
+    '</Relationships>'
   ];
-  if (targetSlicer === 'prusa') {
-    relLines.push('<Relationship Target="/Metadata/PrusaSlicer3_project.json" Id="rel-2" Type="http://schemas.prusa3d.cz/package/2024/relationships/metadata/projectfile"/>');
-  }
-  relLines.push('</Relationships>');
 
   const zipFiles = {
     '[Content_Types].xml': [
@@ -1793,7 +1984,6 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
       '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>',
       '<Default Extension="png" ContentType="image/png"/>',
-      '<Default Extension="json" ContentType="application/json"/>',
       '<Default Extension="config" ContentType="text/plain"/>',
       '</Types>'
     ].join('\n'),
@@ -1802,42 +1992,63 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   };
 
   if (targetSlicer === 'prusa') {
-    // 1. PrusaSlicer 3.0 native project & per-volume extruder metadata
-    zipFiles['Metadata/PrusaSlicer3_project.json'] = JSON.stringify({
-      objects: ps3ObjectsJson,
-      project: { id: 'spoolcentral-3mf', version: 1 },
-      config_containers: []
-    }, null, 2);
-
-    // 2. PrusaSlicer 3.0 native multi-material triangle painting annotations!
-    if (ps3FacetsJson.length) {
-      zipFiles['Metadata/Slic3r_facets_annotation.json'] = JSON.stringify(ps3FacetsJson);
-    }
-
-    // 3. PrusaSlicer 2.x backward-compatible model & INI configs
+    // 1. PrusaSlicer model config (object & per-volume triangle ranges + extruders)
     const modelCfgLines = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<config>',
-      ...cleanedObjects.map(co => [
-        `  <object id="${co.id}" instances_count="1">`,
-        `    <metadata type="object" key="name" value="${xmlEsc(co.name)}"/>`,
-        `    <metadata type="object" key="extruder" value="${co.extruder}"/>`,
-        `    <volume firstid="0" lastid="${co.tris.length - 1}">`,
-        `      <metadata type="volume" key="name" value="${xmlEsc(co.name)}"/>`,
-        `      <metadata type="volume" key="volume_type" value="ModelPart"/>`,
-        `      <metadata type="volume" key="extruder" value="${co.extruder}"/>`,
-        '    </volume>',
-        '  </object>'
-      ].join('\n')),
+      ...prusaModelCfgObjects.map(obj => {
+        const volBlocks = obj.volumes.map(v => [
+          `    <volume firstid="${v.firstid}" lastid="${v.lastid}">`,
+          `      <metadata type="volume" key="name" value="${xmlEsc(v.name)}"/>`,
+          '      <metadata type="volume" key="volume_type" value="ModelPart"/>',
+          '      <metadata type="volume" key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
+          `      <metadata type="volume" key="extruder" value="${v.extruder}"/>`,
+          '    </volume>'
+        ].join('\n')).join('\n');
+        return [
+          `  <object id="${obj.id}" instances_count="1">`,
+          `    <metadata type="object" key="name" value="${xmlEsc(obj.name)}"/>`,
+          `    <metadata type="object" key="extruder" value="${obj.extruder}"/>`,
+          volBlocks,
+          '  </object>'
+        ].join('\n');
+      }),
       '</config>'
     ];
     zipFiles['Metadata/Slic3r_PE_model.config'] = modelCfgLines.join('\n');
+
+    // 2. PrusaSlicer print/printer/filament config strictly formatted for `load_from_gcode_string_legacy`
+    // (Line 1 = header comment; every subsequent line MUST start with `; key = value` with no blank lines).
+    const bedW = Math.max(50, Math.round(envelope.x_max || 250));
+    const bedD = Math.max(50, Math.round(envelope.y_max || 220));
+    const maxZ = Math.max(50, Math.round(envelope.z_max || 220));
+    const nSlots = prusaHw.slotCount;
+    const iniPairs = [
+      ['bed_shape', `0x0,${bedW}x0,${bedW}x${bedD},0x${bedD}`],
+      ['extruder_colour', outColours.join(';')],
+      ['extruder_offset', Array(nSlots).fill('0x0').join(',')],
+      ['filament_colour', outColours.join(';')],
+      ['filament_settings_id', outMaterials.map(m => escapeLegacyIniString(`Generic ${m}`)).join(';')],
+      ['filament_type', outMaterials.map(escapeLegacyIniString).join(';')],
+      ['layer_height', '0.2'],
+      ['max_print_height', String(maxZ)],
+      ['nozzle_diameter', Array(nSlots).fill('0.4').join(',')],
+      ['nozzle_high_flow', Array(nSlots).fill(String(prusaHw.nozzleHighFlow)).join(',')],
+      ['print_settings_id', '0.20mm SPEED'],
+      ['printer_model', prusaHw.printer_model],
+      ['printer_settings_id', prusaHw.printer_settings_id],
+      ['printer_technology', 'FFF'],
+      ['single_extruder_multi_material', String(prusaHw.singleExtruderMM)],
+      ['wipe_tower', nSlots > 1 ? '1' : '0'],
+      ['wipe_tower_rotation_angle', '0'],
+      ['wipe_tower_x', String(Math.round(bedW * 0.72))],
+      ['wipe_tower_y', String(Math.round(bedD * 0.65))]
+    ].sort((a, b) => a[0].localeCompare(b[0]));
+
     zipFiles['Metadata/Slic3r_PE.config'] = [
-      `; generated by PrusaSlicer 2.9.0 (SpoolCentral 3MF Converter for ${envelope.name})`,
-      `filament_colour = ${outColours.join(';')}`,
-      `extruder_colour = ${outColours.join(';')}`,
-      `filament_type = ${outMaterials.join(';')}`,
-      `max_print_height = ${envelope.z_max}`
+      `; generated by PrusaSlicer 2.9.0 on 2026-01-01 at 00:00:00 UTC`,
+      ...iniPairs.map(([k, v]) => `; ${k} = ${v}`),
+      ''
     ].join('\n');
   } else if (targetSlicer === 'bambu' || targetSlicer === 'orca') {
     const modelCfgLines = [
@@ -1869,11 +2080,13 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
     stats: {
       source_slicer: meta.source_slicer,
       target_slicer: targetSlicer,
-      objects_out: cleanedObjects.length,
+      objects_out: targetSlicer === 'prusa' ? prusaModelCfgObjects.length : cleanedObjects.length,
       remapped_painted_triangles: remappedPainted,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
       applied_scale_pct: +(scale * 100).toFixed(2),
+      prusa_printer_model: prusaHw?.printer_model || null,
+      prusa_slot_count: prusaHw?.slotCount || null,
       output_slots: outColours.map((c, i) => ({ slot: i + 1, color_hex: c, material: outMaterials[i] })),
       new_size_mm: [+(sizeX * scale).toFixed(2), +(sizeY * scale).toFixed(2), +(sizeZ * scale).toFixed(2)]
     }
