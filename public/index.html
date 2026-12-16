@@ -272,8 +272,11 @@ function show(t) {
   if ($('#mobileTabLabel')) $('#mobileTabLabel').textContent = tabLabels[t] || t;
   views[t]();
 }
+let dashSyncingJobs = false;
+let dashSyncJobsMsg = '';
+let dashSyncJobsTimer = null;
 setInterval(() => {
-  if (tab === 'dash' && !$('#dlg').open && !document.hidden && !openAlertEditorNodeId && !openRhEditorNodeId && !swapSourceSlot && !document.activeElement?.closest('.alert-editor')) {
+  if (tab === 'dash' && !$('#dlg').open && !document.hidden && !openAlertEditorNodeId && !openRhEditorNodeId && !swapSourceSlot && !dashSyncingJobs && !document.activeElement?.closest('.alert-editor')) {
     viewDash();
   }
 }, 5000);
@@ -340,14 +343,15 @@ async function triggerFirmwareSyncAndRollout(btn, msgEl, fromRelease = true, tag
 }
 
 async function viewDash() {
-  let d, nodeCfg, otaInfo, discovered, updStatus;
+  let d, nodeCfg, otaInfo, discovered, updStatus, jobsHist;
   try {
-    [d, nodeCfg, otaInfo, discovered, updStatus] = await Promise.all([
+    [d, nodeCfg, otaInfo, discovered, updStatus, jobsHist] = await Promise.all([
       api('/api/dashboard'),
       api('/api/nodes/config').catch(() => ({ cfg_seq: 1, target_tag_url: '' })),
       api('/api/firmware').catch(() => api('/api/ota/info').catch(() => ({ manifest: null, firmware_size_bytes: 0 }))),
       api('/api/nodes/discovered').catch(() => []),
       api('/api/updater/status').catch(() => null),
+      api('/api/jobs/history?days=30&limit=20').catch(() => ({ jobs: [], summary: { total_jobs: 0, completed_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, total_measured_g: 0, total_material_cost: 0, scrap_grams: 0, scrap_cost: 0, scrap_rate_pct: 0 } })),
       loadTareProfiles(true)
     ]);
   } catch (e) { $('#dash').innerHTML = `<p class="err">Cannot reach server: ${esc(e.message)}</p>`; return; }
@@ -888,11 +892,33 @@ async function viewDash() {
     </div>`;
   }).join('') || '<p class="mute">No printers configured yet. Click "+ Add Printer" to create your first printer and slot bar.</p>';
 
-  const usageRows = d.usage_events || [];
-  const usageTable = usageRows.length ? `<table><tr><th>Event</th><th>Spool</th><th>Node / Printer</th><th>Delta (g)</th><th>Net After</th><th>When</th></tr>${usageRows.map(ev =>
-    `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.node_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>';
+  const js = jobsHist?.summary || {};
+  const jobsList = jobsHist?.jobs || [];
+  const recentJobsBody = jobsList.length ? `
+    <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:10px;font-size:.86rem">
+      <span><b>${js.total_jobs || 0}</b> print job(s)</span>
+      <span><b>${Number(js.total_measured_g || 0).toFixed(1)} g</b> measured</span>
+      <span style="color:${Number(js.scrap_grams || 0) > 0 ? 'var(--warn)' : 'var(--mute)'}"><b>${Number(js.scrap_grams || 0).toFixed(1)} g</b> wasted/scrap ($${Number(js.scrap_cost || 0).toFixed(2)} · ${Number(js.scrap_rate_pct || 0).toFixed(1)}%)</span>
+    </div>
+    <table><tr><th>Job</th><th>Printer / Source</th><th>Status &amp; Yield</th><th>Measured / Wasted</th><th>Actions</th></tr>${jobsList.map(j => {
+      const pillCls = j.status === 'completed' ? 'st-idle' : (j.is_scrap ? 'st-attention' : 'st-offline');
+      const yieldBits = [];
+      if (j.good_units > 0) yieldBits.push(`<span class="okmsg">+${j.good_units} good${j.square_synced_qty > 0 ? ' (Square ✓)' : ''}</span>`);
+      if (j.full_sheet_failed) yieldBits.push('<span class="err">Full sheet failed</span>');
+      else if (j.failed_units > 0) yieldBits.push(`<span class="err">${j.failed_units} failed</span>`);
+      return `<tr>
+        <td><b>${esc(j.filename)}</b><div class="mute">${ago(j.ended_at || j.started_at)}</div></td>
+        <td>${esc(j.printer_name || j.printer_id || '—')}<div class="mute">${esc(j.source || 'generic')}</div></td>
+        <td><span class="pill ${pillCls}">${esc(j.status)}</span>${yieldBits.length ? `<div style="font-size:.8rem;margin-top:3px">${yieldBits.join(' · ')}</div>` : ''}</td>
+        <td><b>${Number(j.measured_grams_used || 0).toFixed(1)} g</b>${j.wasted_grams > 0 ? `<div class="err" style="font-size:.8rem">Wasted: ${Number(j.wasted_grams).toFixed(1)} g ($${Number(j.scrap_cost || 0).toFixed(2)})</div>` : `<div class="mute" style="font-size:.8rem">${j.slicer_estimated_g != null ? `Est: ${Number(j.slicer_estimated_g).toFixed(1)} g` : `$${Number(j.measured_material_cost || 0).toFixed(2)}`}</div>`}</td>
+        <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="p btn-sm" data-job-outcome="${j.id}">📦 Yield / Fail</button>
+          <button type="button" class="s btn-sm" data-job-link="${j.id}">🔗 Link to Square</button>
+        </div></td>
+      </tr>`;
+    }).join('')}</table>` : '<p class="mute">No print jobs recorded yet. Add your printer IP + API key under <b>Printers → Edit</b> and click <b>Sync Recent Jobs from Printers</b> (or send webhooks to <code>POST /api/jobs/event</code>).</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><h2>Recent Weight Usage Events</h2><div class="card" style="overflow-x:auto">${usageTable}</div>`;
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px"><h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="syncJobsMsg" class="mute">${esc(dashSyncJobsMsg)}</span><button type="button" class="s btn-sm" id="syncJobsBtn"${dashSyncingJobs ? ' disabled' : ''}>🔄 Sync Recent Jobs from Printers</button></div></div><div class="card" style="overflow-x:auto;margin-top:8px">${recentJobsBody}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
@@ -937,6 +963,131 @@ async function viewDash() {
     e.currentTarget.disabled = true;
     try { await api('/api/updater/dismiss-notice', 'POST'); await viewDash(); }
     catch (err) { alert(err.message); e.currentTarget.disabled = false; }
+  });
+
+  // Sync recent print jobs from configured printers
+  if ($('#syncJobsBtn')) {
+    $('#syncJobsBtn').onclick = async () => {
+      const btn = $('#syncJobsBtn');
+      btn.disabled = true;
+      dashSyncingJobs = true;
+      dashSyncJobsMsg = 'Polling configured printers...';
+      $('#syncJobsMsg').textContent = dashSyncJobsMsg;
+      try {
+        const res = await api('/api/jobs/sync-printers', 'POST', {});
+        const okCount = (res.results || []).filter(r => r.ok).length;
+        const impCount = (res.results || []).reduce((s, r) => s + Number(r.imported || 0), 0);
+        dashSyncJobsMsg = `Polled ${res.results?.length || 0} printer(s): ${okCount} reachable, ${impCount} job(s) synced.`;
+        clearTimeout(dashSyncJobsTimer);
+        dashSyncJobsTimer = setTimeout(() => { dashSyncJobsMsg = ''; }, 15000);
+        dashSyncingJobs = false;
+        viewDash();
+      } catch (e) {
+        dashSyncJobsMsg = `Sync error: ${e.message}`;
+        $('#syncJobsMsg').textContent = dashSyncJobsMsg;
+        dashSyncingJobs = false;
+        btn.disabled = false;
+      }
+    };
+  }
+
+  // Log completed stock yield (-> auto-increment Square) or failed objects / full sheet failure
+  document.querySelectorAll('[data-job-outcome]').forEach(btn => {
+    btn.onclick = async () => {
+      const jobId = Number(btn.dataset.jobOutcome);
+      const job = jobsList.find(x => x.id === jobId);
+      if (!job) return;
+      const sqCat = await api('/api/recipes/square-catalog').catch(() => ({ configured: false, items: [] }));
+      const sqOpts = [];
+      for (const it of (sqCat.items || [])) {
+        for (const v of (it.variations || [])) {
+          sqOpts.push({ varId: v.id, label: `${it.name}${v.name && v.name !== 'Regular' ? ` (${v.name})` : ''} · Stock: ${v.stock?.quantity ?? 0}` });
+        }
+      }
+      openDlg(`📦 Print Outcome — ${job.filename}`);
+      $('#m').innerHTML = `
+        <p class="mute" style="margin-top:0">Enter good stock received to automatically increment Square POS inventory, and/or mark failed objects to track wasted filament.</p>
+        <label>Square Product (auto-increments IN_STOCK by good units)</label>
+        <select id="joSqVar">
+          <option value="">— Don't sync to Square (track locally only) —</option>
+          ${sqOpts.map(o => `<option value="${esc(o.varId)}"${job.square_variation_id === o.varId ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
+        </select>
+        <div class="two">
+          <div><label>Good Units Produced</label><input id="joGood" type="number" min="0" value="${job.good_units || 1}"></div>
+          <div><label>Failed Objects on Plate</label><input id="joFail" type="number" min="0" value="${job.failed_units || 0}"></div>
+        </div>
+        <label style="display:flex;align-items:center;margin:6px 0 12px;color:var(--bad);font-weight:600">
+          <input id="joFullFail" type="checkbox"${job.full_sheet_failed ? ' checked' : ''}> Entire Build Sheet Failed (100% wasted filament)
+        </label>
+        <p id="joErr" class="err"></p>
+        <div class="row" style="justify-content:flex-end;gap:8px">
+          <button type="button" class="s" id="joCancel">Cancel</button>
+          <button type="button" class="p" id="joSave">Save Outcome &amp; Sync Square</button>
+        </div>`;
+      $('#joCancel').onclick = () => $('#dlg').close();
+      $('#joSave').onclick = async () => {
+        $('#joErr').textContent = '';
+        try {
+          await api(`/api/jobs/${jobId}/outcome`, 'POST', {
+            square_variation_id: $('#joSqVar').value || null,
+            good_units: Number($('#joGood').value || 0),
+            failed_units: Number($('#joFail').value || 0),
+            full_sheet_failed: $('#joFullFail').checked
+          });
+          $('#dlg').close();
+          viewDash();
+        } catch (e) { $('#joErr').textContent = e.message; }
+      };
+    };
+  });
+
+  // Download G-code from printer (if reachable) and link as Square Print Recipe
+  document.querySelectorAll('[data-job-link]').forEach(btn => {
+    btn.onclick = async () => {
+      const jobId = Number(btn.dataset.jobLink);
+      const job = jobsList.find(x => x.id === jobId);
+      if (!job) return;
+      const sqCat = await api('/api/recipes/square-catalog').catch(() => ({ configured: false, items: [] }));
+      const sqOpts = [];
+      for (const it of (sqCat.items || [])) {
+        for (const v of (it.variations || [])) {
+          sqOpts.push({ itemId: it.id, itemName: it.name, varId: v.id, label: `${it.name}${v.name && v.name !== 'Regular' ? ` (${v.name})` : ''}` });
+        }
+      }
+      openDlg(`🔗 Link G-code to Square Recipe`);
+      $('#m').innerHTML = `
+        <p class="mute" style="margin-top:0">Downloads <code>${esc(job.filename)}</code> directly from <b>${esc(job.printer_name || 'your printer')}</b> (if reachable), parses slot colors, and links it for 1-click low-stock reprinting.</p>
+        <label>Square Product</label>
+        <select id="jlSq">
+          <option value="">— Select Square product —</option>
+          ${sqOpts.map(o => `<option value="${esc(o.varId)}" data-item-id="${esc(o.itemId)}" data-item-name="${esc(o.itemName)}">${esc(o.label)}</option>`).join('')}
+        </select>
+        <div class="two">
+          <div><label>Low-Stock Threshold</label><input id="jlMin" type="number" min="0" value="3"></div>
+          <div><label>Units per Print</label><input id="jlYield" type="number" min="1" value="1"></div>
+        </div>
+        <p id="jlErr" class="err"></p>
+        <div class="row" style="justify-content:flex-end;gap:8px">
+          <button type="button" class="s" id="jlCancel">Cancel</button>
+          <button type="button" class="p" id="jlSave">Download &amp; Link Recipe</button>
+        </div>`;
+      $('#jlCancel').onclick = () => $('#dlg').close();
+      $('#jlSave').onclick = async () => {
+        $('#jlErr').textContent = '';
+        const opt = $('#jlSq').selectedOptions[0];
+        try {
+          const r = await api(`/api/jobs/${jobId}/link-recipe`, 'POST', {
+            square_variation_id: opt?.value || null,
+            square_item_id: opt?.dataset?.itemId || null,
+            square_item_name: opt?.dataset?.itemName || null,
+            low_stock_threshold: Number($('#jlMin').value || 3),
+            batch_yield: Number($('#jlYield').value || 1)
+          });
+          $('#m').innerHTML = `<p class="okmsg" style="margin-top:0">Linked <code>${esc(r.filename)}</code> to Square Recipes!${r.downloaded_gcode ? ` Downloaded G-code from printer and auto-parsed ${r.parsed_slots} slot(s).` : ' (Printer offline/file unavailable — linked by filename; you can add slots on the Square tab.)'}</p><div class="row" style="justify-content:flex-end"><button type="button" class="p" id="jlDone">Done</button></div>`;
+          $('#jlDone').onclick = () => { $('#dlg').close(); viewDash(); };
+        } catch (e) { $('#jlErr').textContent = e.message; }
+      };
+    };
   });
 
   // Automatically open the 1-click swap modal when a node reports swap_pending
@@ -3245,14 +3396,14 @@ function renderTrendChartSvg({ series, valueFn, unit, colorPalette, thresholdVal
 }
 
 async function viewAnalytics() {
-  let data, reorder, envData, jobsHist, savedQuotes, invData, batchesData;
+  let data, reorder, envData, usageEvents, savedQuotes, invData, batchesData;
   try {
     const nodeQ = analyticsEnvNode && analyticsEnvNode !== 'all' ? `&node_id=${encodeURIComponent(analyticsEnvNode)}` : '';
-    [data, reorder, envData, jobsHist, savedQuotes, invData, batchesData] = await Promise.all([
+    [data, reorder, envData, usageEvents, savedQuotes, invData, batchesData] = await Promise.all([
       api(`/api/analytics/consumption?timeframe=${encodeURIComponent(analyticsTimeframe)}`),
       api('/api/analytics/reorder-list?threshold_g=500&days=30').catch(() => ({ items: [], reorder_count: 0, threshold_g: 500 })),
       api(`/api/analytics/environment?timeframe=${encodeURIComponent(analyticsTimeframe)}${nodeQ}`).catch(() => ({ timeframe: analyticsTimeframe, total_readings: 0, nodes: [], series: [] })),
-      api('/api/jobs/history?days=30&limit=20').catch(() => ({ jobs: [], summary: { total_jobs: 0, completed_jobs: 0, failed_jobs: 0, cancelled_jobs: 0, total_measured_g: 0, total_material_cost: 0, scrap_grams: 0, scrap_cost: 0, scrap_rate_pct: 0 } })),
+      api('/api/usage-events?limit=50').catch(() => []),
       api('/api/quotes').catch(() => []),
       api('/api/inventory').catch(() => ({ spools: [] })),
       api('/api/batches').catch(() => [])
@@ -3395,41 +3546,11 @@ async function viewAnalytics() {
         `<tr><td>${ago(l.ended_at)}</td><td><b>${esc(l.brand)} ${esc(l.color_name)} ${esc(l.material)}</b><div class="mute">${esc(l.qr_code_id)}${l.lot_batch_number ? ` · Lot ${esc(l.lot_batch_number)}` : ''}</div></td><td>${esc(l.printer_name || '—')}<div class="mute">${esc(l.node_bay_name || l.node_id || '')}</div></td><td><b>${Number(l.grams_used).toFixed(1)} g</b></td><td>$${Number(l.estimated_cost).toFixed(4)}</td><td class="mute">${esc(l.notes || '')}</td></tr>`
       ).join('')}</table>` : '<p class="mute">No settled consumption cycles logged yet. Entries are recorded automatically whenever a smart drybox node settles after printing.</p>'}
     </div>
-    <div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px">
-      <h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <span id="syncJobsMsg" class="mute"></span>
-        <button type="button" class="s btn-sm" id="syncJobsBtn">🔄 Sync Recent Jobs from Printers</button>
-      </div>
-    </div>
-    <div class="card" style="overflow-x:auto;margin-top:8px">
-      ${(() => {
-        const js = jobsHist?.summary || {};
-        const jobsList = jobsHist?.jobs || [];
-        return jobsList.length ? `
-          <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:10px;font-size:.86rem">
-            <span><b>${js.total_jobs || 0}</b> print job(s)</span>
-            <span><b>${Number(js.total_measured_g || 0).toFixed(1)} g</b> measured</span>
-            <span style="color:${Number(js.scrap_grams || 0) > 0 ? 'var(--warn)' : 'var(--mute)'}"><b>${Number(js.scrap_grams || 0).toFixed(1)} g</b> wasted/scrap ($${Number(js.scrap_cost || 0).toFixed(2)} · ${Number(js.scrap_rate_pct || 0).toFixed(1)}%)</span>
-          </div>
-          <table><tr><th>Job</th><th>Printer / Source</th><th>Status &amp; Yield</th><th>Measured / Wasted</th><th>Actions</th></tr>${jobsList.map(j => {
-            const pillCls = j.status === 'completed' ? 'st-idle' : (j.is_scrap ? 'st-attention' : 'st-offline');
-            const yieldBits = [];
-            if (j.good_units > 0) yieldBits.push(`<span class="okmsg">+${j.good_units} good${j.square_synced_qty > 0 ? ' (Square ✓)' : ''}</span>`);
-            if (j.full_sheet_failed) yieldBits.push('<span class="err">Full sheet failed</span>');
-            else if (j.failed_units > 0) yieldBits.push(`<span class="err">${j.failed_units} failed</span>`);
-            return `<tr>
-              <td><b>${esc(j.filename)}</b><div class="mute">${ago(j.ended_at || j.started_at)}</div></td>
-              <td>${esc(j.printer_name || j.printer_id || '—')}<div class="mute">${esc(j.source || 'generic')}</div></td>
-              <td><span class="pill ${pillCls}">${esc(j.status)}</span>${yieldBits.length ? `<div style="font-size:.8rem;margin-top:3px">${yieldBits.join(' · ')}</div>` : ''}</td>
-              <td><b>${Number(j.measured_grams_used || 0).toFixed(1)} g</b>${j.wasted_grams > 0 ? `<div class="err" style="font-size:.8rem">Wasted: ${Number(j.wasted_grams).toFixed(1)} g ($${Number(j.scrap_cost || 0).toFixed(2)})</div>` : `<div class="mute" style="font-size:.8rem">${j.slicer_estimated_g != null ? `Est: ${Number(j.slicer_estimated_g).toFixed(1)} g` : `$${Number(j.measured_material_cost || 0).toFixed(2)}`}</div>`}</td>
-              <td><div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button type="button" class="p btn-sm" data-job-outcome="${j.id}">📦 Yield / Fail</button>
-                <button type="button" class="s btn-sm" data-job-link="${j.id}">🔗 Link to Square</button>
-              </div></td>
-            </tr>`;
-          }).join('')}</table>` : '<p class="mute">No print jobs recorded yet. Add your printer IP + API key under <b>Printers → Edit</b> and click <b>Sync Recent Jobs from Printers</b> (or send webhooks to <code>POST /api/jobs/event</code>).</p>';
-      })()}
+    <h2 style="margin-top:22px">⚖️ Recent Weight Usage Events</h2>
+    <div class="card" style="overflow-x:auto">
+      ${(Array.isArray(usageEvents) && usageEvents.length) ? `<table><tr><th>Event</th><th>Spool</th><th>Node / Printer</th><th>Delta (g)</th><th>Net After</th><th>When</th></tr>${usageEvents.map(ev =>
+        `<tr><td><code>${esc(ev.event_type)}</code></td><td>${ev.brand ? `${esc(ev.brand)} ${esc(ev.color_name)} ${esc(ev.material)}` : `Spool #${ev.spool_id}`}${ev.qr_code_id ? `<div class="mute">${esc(ev.qr_code_id)}</div>` : ''}</td><td>${esc(ev.printer_name || ev.node_bay_name || ev.node_id || '—')}</td><td><b>${Number(ev.delta_g) >= 0 ? `-${Number(ev.delta_g).toFixed(2)} g` : `+${Math.abs(Number(ev.delta_g)).toFixed(2)} g`}</b></td><td>${Number(ev.net_after_g).toFixed(1)} g</td><td class="mute">${ago(ev.created_at)}</td></tr>`
+      ).join('')}</table>` : '<p class="mute">No weight usage events recorded yet. Events log automatically from settled node scale readings and manual weight adjustments.</p>'}
     </div>
     <div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px">
       <h2 style="margin:0">💰 Print Farm Quote &amp; Profit / COGS Calculator</h2>
@@ -3569,123 +3690,6 @@ async function viewAnalytics() {
       await api('/api/quotes/' + b.dataset.qdel, 'DELETE');
       viewAnalytics();
     }
-  });
-
-  // Sync recent print jobs from configured printers
-  if ($('#syncJobsBtn')) {
-    $('#syncJobsBtn').onclick = async () => {
-      const btn = $('#syncJobsBtn');
-      btn.disabled = true;
-      $('#syncJobsMsg').textContent = 'Polling configured printers...';
-      try {
-        const res = await api('/api/jobs/sync-printers', 'POST', {});
-        const okCount = (res.results || []).filter(r => r.ok).length;
-        const impCount = (res.results || []).reduce((s, r) => s + Number(r.imported || 0), 0);
-        $('#syncJobsMsg').textContent = `Polled ${res.results?.length || 0} printer(s): ${okCount} reachable, ${impCount} job(s) synced.`;
-        viewAnalytics();
-      } catch (e) {
-        $('#syncJobsMsg').textContent = `Sync error: ${e.message}`;
-        btn.disabled = false;
-      }
-    };
-  }
-
-  // Log completed stock yield (-> auto-increment Square) or failed objects / full sheet failure
-  document.querySelectorAll('[data-job-outcome]').forEach(btn => {
-    btn.onclick = async () => {
-      const jobId = Number(btn.dataset.jobOutcome);
-      const job = (jobsHist?.jobs || []).find(x => x.id === jobId);
-      if (!job) return;
-      const sqCat = await api('/api/recipes/square-catalog').catch(() => ({ configured: false, items: [] }));
-      const sqOpts = [];
-      for (const it of (sqCat.items || [])) {
-        for (const v of (it.variations || [])) {
-          sqOpts.push({ varId: v.id, label: `${it.name}${v.name && v.name !== 'Regular' ? ` (${v.name})` : ''} · Stock: ${v.stock?.quantity ?? 0}` });
-        }
-      }
-      openDlg(`📦 Print Outcome — ${job.filename}`);
-      $('#m').innerHTML = `
-        <p class="mute" style="margin-top:0">Enter good stock received to automatically increment Square POS inventory, and/or mark failed objects to track wasted filament.</p>
-        <label>Square Product (auto-increments IN_STOCK by good units)</label>
-        <select id="joSqVar">
-          <option value="">— Don't sync to Square (track locally only) —</option>
-          ${sqOpts.map(o => `<option value="${esc(o.varId)}"${job.square_variation_id === o.varId ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
-        </select>
-        <div class="two">
-          <div><label>Good Units Produced</label><input id="joGood" type="number" min="0" value="${job.good_units || 1}"></div>
-          <div><label>Failed Objects on Plate</label><input id="joFail" type="number" min="0" value="${job.failed_units || 0}"></div>
-        </div>
-        <label style="display:flex;align-items:center;margin:6px 0 12px;color:var(--bad);font-weight:600">
-          <input id="joFullFail" type="checkbox"${job.full_sheet_failed ? ' checked' : ''}> Entire Build Sheet Failed (100% wasted filament)
-        </label>
-        <p id="joErr" class="err"></p>
-        <div class="row" style="justify-content:flex-end;gap:8px">
-          <button type="button" class="s" id="joCancel">Cancel</button>
-          <button type="button" class="p" id="joSave">Save Outcome &amp; Sync Square</button>
-        </div>`;
-      $('#joCancel').onclick = () => $('#dlg').close();
-      $('#joSave').onclick = async () => {
-        $('#joErr').textContent = '';
-        try {
-          await api(`/api/jobs/${jobId}/outcome`, 'POST', {
-            square_variation_id: $('#joSqVar').value || null,
-            good_units: Number($('#joGood').value || 0),
-            failed_units: Number($('#joFail').value || 0),
-            full_sheet_failed: $('#joFullFail').checked
-          });
-          $('#dlg').close();
-          viewAnalytics();
-        } catch (e) { $('#joErr').textContent = e.message; }
-      };
-    };
-  });
-
-  // Download G-code from printer (if reachable) and link as Square Print Recipe
-  document.querySelectorAll('[data-job-link]').forEach(btn => {
-    btn.onclick = async () => {
-      const jobId = Number(btn.dataset.jobLink);
-      const job = (jobsHist?.jobs || []).find(x => x.id === jobId);
-      if (!job) return;
-      const sqCat = await api('/api/recipes/square-catalog').catch(() => ({ configured: false, items: [] }));
-      const sqOpts = [];
-      for (const it of (sqCat.items || [])) {
-        for (const v of (it.variations || [])) {
-          sqOpts.push({ itemId: it.id, itemName: it.name, varId: v.id, label: `${it.name}${v.name && v.name !== 'Regular' ? ` (${v.name})` : ''}` });
-        }
-      }
-      openDlg(`🔗 Link G-code to Square Recipe`);
-      $('#m').innerHTML = `
-        <p class="mute" style="margin-top:0">Downloads <code>${esc(job.filename)}</code> directly from <b>${esc(job.printer_name || 'your printer')}</b> (if reachable), parses slot colors, and links it for 1-click low-stock reprinting.</p>
-        <label>Square Product</label>
-        <select id="jlSq">
-          <option value="">— Select Square product —</option>
-          ${sqOpts.map(o => `<option value="${esc(o.varId)}" data-item-id="${esc(o.itemId)}" data-item-name="${esc(o.itemName)}">${esc(o.label)}</option>`).join('')}
-        </select>
-        <div class="two">
-          <div><label>Low-Stock Threshold</label><input id="jlMin" type="number" min="0" value="3"></div>
-          <div><label>Units per Print</label><input id="jlYield" type="number" min="1" value="1"></div>
-        </div>
-        <p id="jlErr" class="err"></p>
-        <div class="row" style="justify-content:flex-end;gap:8px">
-          <button type="button" class="s" id="jlCancel">Cancel</button>
-          <button type="button" class="p" id="jlSave">Download &amp; Link Recipe</button>
-        </div>`;
-      $('#jlCancel').onclick = () => $('#dlg').close();
-      $('#jlSave').onclick = async () => {
-        $('#jlErr').textContent = '';
-        const opt = $('#jlSq').selectedOptions[0];
-        try {
-          const r = await api(`/api/jobs/${jobId}/link-recipe`, 'POST', {
-            square_variation_id: opt?.value || null,
-            square_item_id: opt?.dataset?.itemId || null,
-            square_item_name: opt?.dataset?.itemName || null,
-            low_stock_threshold: Number($('#jlMin').value || 3),
-            batch_yield: Number($('#jlYield').value || 1)
-          });
-          $('#m').innerHTML = `<p class="okmsg" style="margin-top:0">Linked <code>${esc(r.filename)}</code> to Square Recipes!${r.downloaded_gcode ? ` Downloaded G-code from printer and auto-parsed ${r.parsed_slots} slot(s).` : ' (Printer offline/file unavailable — linked by filename; you can add slots on the Square tab.)'}</p>`;
-        } catch (e) { $('#jlErr').textContent = e.message; }
-      };
-    };
   });
 }
 
