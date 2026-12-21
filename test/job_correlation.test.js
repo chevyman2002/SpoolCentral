@@ -7,7 +7,9 @@ import { migrate } from '../src/migrate.js';
 import {
   router as jobCorrelationRouter,
   migrateJobCorrelation,
-  normalizeJobEvent
+  normalizeJobEvent,
+  eventStatusToDbStatus,
+  parseDurationFromFilename
 } from '../src/job-correlation.js';
 
 async function withApiServer(run) {
@@ -202,6 +204,10 @@ test('Empty state returns zeroed summary and empty arrays with zero fake data', 
       cancelled_jobs: 0,
       total_measured_g: 0,
       total_material_cost: 0,
+      total_estimated_g: 0,
+      total_estimated_cost: 0,
+      untagged_jobs: 0,
+      manual_jobs: 0,
       scrap_grams: 0,
       scrap_cost: 0,
       scrap_rate_pct: 0
@@ -592,6 +598,160 @@ test('End-to-end passive correlation: completed job variance, scrap cost trackin
 
       const delAgainRes = await fetch(`${baseUrl}/api/jobs/${staleJob.id}`, { method: 'DELETE' });
       assert.equal(delAgainRes.status, 404);
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('eventStatusToDbStatus and parseDurationFromFilename handle Prusa/Orca/Bambu formats', () => {
+  assert.equal(eventStatusToDbStatus('started'), 'printing');
+  assert.equal(eventStatusToDbStatus('completed'), 'completed');
+  assert.equal(eventStatusToDbStatus('failed'), 'failed');
+  assert.equal(eventStatusToDbStatus(null), 'printing');
+
+  assert.equal(parseDurationFromFilename('Magnetic+Holder_0.2mm_PLA_MK4S_6h15m.gcode'), 6 * 3600 + 15 * 60);
+  assert.equal(parseDurationFromFilename('SpoolCentral-NtagClip_v1.0_0.2mm_PLA_MK4S_12m[1].gcode'), 12 * 60);
+  assert.equal(parseDurationFromFilename('BigPrint_1d2h5m30s.bgcode'), 86400 + 2 * 3600 + 5 * 60 + 30);
+  assert.equal(parseDurationFromFilename('no_duration_here.gcode'), null);
+});
+
+test('Exact per-spool tracking, PATCH edit/tag spools (multi-spool MMU3), and historical recalculate without mutating spool weights', async () => {
+  const printerId = 'jc_spool_tag_printer';
+  const spQr1 = 'SPOOL-JC-TAG-1';
+  const spQr2 = 'SPOOL-JC-TAG-2';
+  let sp1Id = null;
+  let sp2Id = null;
+  const createdJobIds = [];
+
+  const cleanup = async () => {
+    if (createdJobIds.length) {
+      await pool.query(
+        `DELETE FROM correlated_print_jobs WHERE id IN (${createdJobIds.map(() => '?').join(',')})`,
+        createdJobIds
+      );
+    }
+    await pool.query('DELETE FROM correlated_print_jobs WHERE printer_id = ?', [printerId]);
+    if (sp1Id || sp2Id) {
+      const ids = [sp1Id, sp2Id].filter(Boolean);
+      const ph = ids.map(() => '?').join(',');
+      await pool.query(`DELETE FROM weight_usage_events WHERE spool_id IN (${ph})`, ids);
+      await pool.query(`DELETE FROM consumption_logs WHERE spool_id IN (${ph})`, ids);
+    }
+    await pool.query('DELETE FROM printers WHERE id = ?', [printerId]);
+    await pool.query('DELETE FROM spools WHERE qr_code_id IN (?, ?)', [spQr1, spQr2]);
+  };
+
+  await cleanup();
+  try {
+    await pool.query(
+      'INSERT INTO printers (id, name, model, slot_count) VALUES (?, ?, ?, ?)',
+      [printerId, 'JC Spool Tag MK3.9S', 'Prusa MK3.9S MMU3', 5]
+    );
+    const [s1] = await pool.query(
+      `INSERT INTO spools (qr_code_id, brand, material, color_name, color_hex, initial_weight_g, remaining_weight_g, purchase_cost, purchase_price, cost_per_gram, status)
+       VALUES (?, 'Prusa', 'PLA+', 'Orange', '#F28A1A', 1000, 800, 20, 20, 0.020000, 'active')`,
+      [spQr1]
+    );
+    const [s2] = await pool.query(
+      `INSERT INTO spools (qr_code_id, brand, material, color_name, color_hex, initial_weight_g, remaining_weight_g, purchase_cost, purchase_price, cost_per_gram, status)
+       VALUES (?, 'Overture', 'PLA', 'Black', '#1A1A1A', 1000, 600, 0, NULL, NULL, 'shelved')`,
+      [spQr2]
+    );
+    sp1Id = s1.insertId;
+    sp2Id = s2.insertId;
+
+    await withApiServer(async baseUrl => {
+      // 1. Insert a legacy stuck 'started' job with 0g measured and an overlapping historical scale event
+      const oldEnd = new Date(Date.now() - 48 * 3600_000);
+      const [stuckIns] = await pool.query(
+        `INSERT INTO correlated_print_jobs (printer_id, printer_name, source, filename, status, measured_grams_used, measured_material_cost, started_at, ended_at)
+         VALUES (?, 'JC Spool Tag MK3.9S', 'prusalink', 'Legacy_Part_0.2mm_PLA_MK3.9SMMU3_2h0m.gcode', 'started', 0, 0, ?, ?)`,
+        [printerId, oldEnd, oldEnd]
+      );
+      const stuckJobId = stuckIns.insertId;
+      createdJobIds.push(stuckJobId);
+
+      // Scale event 30 minutes before oldEnd (inside the 2h filename duration window!)
+      const evTime = new Date(oldEnd.getTime() - 30 * 60_000);
+      await pool.query(
+        `INSERT INTO weight_usage_events (spool_id, printer_id, printer_label, delta_g, gross_before_g, gross_after_g, net_after_g, event_type, created_at)
+         VALUES (?, ?, 'JC Spool Tag MK3.9S', 50.00, 1000, 950, 750, 'consumption', ?)`,
+        [sp1Id, printerId, evTime]
+      );
+
+      // 2. Run recalculate (no remote fetch) -> fixes stuck 'started' status & links sp1 automatically!
+      const recRes = await fetch(`${baseUrl}/api/jobs/recalculate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fetch_remote: false })
+      });
+      assert.equal(recRes.status, 200);
+      const stuckAfterRes = await fetch(`${baseUrl}/api/jobs/${stuckJobId}`);
+      assert.equal(stuckAfterRes.status, 200);
+      const stuckJob = (await stuckAfterRes.json()).job;
+      assert.equal(stuckJob.status, 'completed');
+      assert.equal(stuckJob.measured_grams_used, 50);
+      assert.equal(stuckJob.measured_material_cost, 1);
+      assert.equal(stuckJob.grams_source, 'measured');
+      assert.equal(stuckJob.spools.length, 1);
+      assert.equal(stuckJob.spools[0].spool_id, sp1Id);
+      assert.equal(stuckJob.spools[0].source, 'measured');
+
+      // 3. Multi-spool manual tag via PATCH /api/jobs/:id (including unpriced spool #2 with $15/kg override + saving back to spool!)
+      const [blankIns] = await pool.query(
+        `INSERT INTO correlated_print_jobs (printer_id, printer_name, source, filename, status, slicer_estimated_g, measured_grams_used, measured_material_cost, started_at, ended_at)
+         VALUES (?, 'JC Spool Tag MK3.9S', 'prusalink', 'MMU3_MultiColor_0.2mm_PLA,PLA.gcode', 'failed', 100, 0, 0, NOW(), NOW())`,
+        [printerId]
+      );
+      const multiJobId = blankIns.insertId;
+      createdJobIds.push(multiJobId);
+
+      const patchRes = await fetch(`${baseUrl}/api/jobs/${multiJobId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notes: 'Tagged both MMU3 spools manually',
+          update_spool_prices: true,
+          spools: [
+            { spool_id: sp1Id, slot_number: 1, grams_used: 40 },                  // $0.02/g = $0.80
+            { spool_id: sp2Id, slot_number: 3, grams_used: 60, cost_per_kg: 15 }  // $0.015/g = $0.90
+          ]
+        })
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()).job;
+      assert.equal(patched.grams_source, 'manual');
+      assert.equal(patched.measured_grams_used, 100);
+      assert.equal(patched.measured_material_cost, 1.7);
+      assert.equal(patched.variance_g, 0);
+      assert.equal(patched.is_scrap, 1);
+      assert.equal(patched.scrap_cost, 1.7);
+      assert.equal(patched.spools.length, 2);
+      assert.equal(patched.spools[0].slot_number, 1);
+      assert.equal(patched.spools[1].slot_number, 3);
+      assert.equal(patched.spools[1].material_cost, 0.9);
+
+      // Verify spool #2 purchase price updated ONLY because update_spool_prices=true, while remaining_weight_g UNTOUCHED!
+      const [[sp2Check]] = await pool.query('SELECT remaining_weight_g, purchase_price, cost_per_gram FROM spools WHERE id = ?', [sp2Id]);
+      assert.equal(Number(sp2Check.remaining_weight_g), 600);
+      assert.equal(Number(sp2Check.purchase_price), 15);
+      assert.equal(Number(sp2Check.cost_per_gram), 0.015);
+
+      // Verify subsequent recalculate respects manual tags and does NOT overwrite multiJobId
+      await fetch(`${baseUrl}/api/jobs/recalculate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fetch_remote: false })
+      });
+      const multiAfter = (await (await fetch(`${baseUrl}/api/jobs/${multiJobId}`)).json()).job;
+      assert.equal(multiAfter.grams_source, 'manual');
+      assert.equal(multiAfter.spools.length, 2);
+      assert.equal(multiAfter.measured_material_cost, 1.7);
+
+      // 4. GET /api/jobs/:id error handling
+      assert.equal((await fetch(`${baseUrl}/api/jobs/99999999`)).status, 404);
+      assert.equal((await fetch(`${baseUrl}/api/jobs/abc`)).status, 400);
     });
   } finally {
     await cleanup();

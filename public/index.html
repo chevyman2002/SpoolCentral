@@ -894,31 +894,65 @@ async function viewDash() {
 
   const js = jobsHist?.summary || {};
   const jobsList = jobsHist?.jobs || [];
+  const fmtJobDur = sec => {
+    const s = Number(sec || 0);
+    if (!(s > 0)) return '';
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m` : `${Math.max(1, m)}m`;
+  };
   const recentJobsBody = jobsList.length ? `
     <div class="row" style="gap:16px;flex-wrap:wrap;margin-bottom:10px;font-size:.86rem">
       <span><b>${js.total_jobs || 0}</b> print job(s)</span>
-      <span><b>${Number(js.total_measured_g || 0).toFixed(1)} g</b> measured</span>
+      <span><b>${Number(js.total_measured_g || 0).toFixed(1)} g</b> tracked${Number(js.total_estimated_g || 0) > 0 ? ` <span class="mute">(+~${Number(js.total_estimated_g).toFixed(1)} g est.)</span>` : ''}</span>
+      <span><b>$${Number(js.total_estimated_cost || js.total_material_cost || 0).toFixed(2)}</b> est. material cost</span>
       <span style="color:${Number(js.scrap_grams || 0) > 0 ? 'var(--warn)' : 'var(--mute)'}"><b>${Number(js.scrap_grams || 0).toFixed(1)} g</b> wasted/scrap ($${Number(js.scrap_cost || 0).toFixed(2)} · ${Number(js.scrap_rate_pct || 0).toFixed(1)}%)</span>
+      ${Number(js.untagged_jobs || 0) > 0 ? `<span style="color:var(--warn)"><b>${js.untagged_jobs}</b> untagged</span>` : ''}
     </div>
-    <table><tr><th>Job</th><th>Printer / Source</th><th>Status &amp; Yield</th><th>Measured / Wasted</th><th>Actions</th></tr>${jobsList.map(j => {
+    <table><tr><th>Job</th><th>Printer / Source</th><th>Filament / Spool(s)</th><th>Status &amp; Yield</th><th>Used / Cost</th><th>Actions</th></tr>${jobsList.map(j => {
       const pillCls = j.status === 'completed' ? 'st-idle' : (j.is_scrap ? 'st-attention' : 'st-offline');
       const yieldBits = [];
       if (j.good_units > 0) yieldBits.push(`<span class="okmsg">+${j.good_units} good${j.square_synced_qty > 0 ? ' (Square ✓)' : ''}</span>`);
       if (j.full_sheet_failed) yieldBits.push('<span class="err">Full sheet failed</span>');
       else if (j.failed_units > 0) yieldBits.push(`<span class="err">${j.failed_units} failed</span>`);
+      const spList = Array.isArray(j.spools) ? j.spools : [];
+      const spoolHtml = spList.length
+        ? spList.map(sp => `<div style="display:flex;align-items:center;gap:5px;font-size:.82rem;line-height:1.35">${sw(sp.color_hex, sp.color_name || sp.spool_label)}<span><b>${esc(sp.brand ? `${sp.brand} ${sp.color_name} ${sp.material}` : (sp.spool_label || `Spool #${sp.spool_id}`))}</b>${sp.slot_number ? ` <span class="mute">T${sp.slot_number}</span>` : ''}${Number(sp.grams_used || 0) > 0 ? ` · ${Number(sp.grams_used).toFixed(1)}g` : ''}${sp.cost_per_gram > 0 ? '' : ' <span style="color:var(--warn)" title="No purchase price set on this spool">($0)</span>'}</span></div>`).join('')
+        : `<button type="button" class="s btn-sm" style="padding:2px 7px;font-size:.76rem" data-job-edit="${j.id}">+ Tag spool</button>`;
+      const effG = Number(j.effective_grams || j.measured_grams_used || 0);
+      const effCost = Number(j.effective_material_cost ?? j.measured_material_cost ?? 0);
+      const srcLabel = j.grams_source === 'manual' ? 'manual' : (j.grams_source === 'measured' ? 'scale' : (j.grams_source === 'estimated' ? 'est.' : ''));
+      const durText = fmtJobDur(j.duration_sec);
+      let usedCell;
+      if (Number(j.measured_grams_used || 0) > 0) {
+        usedCell = `<b>${Number(j.measured_grams_used).toFixed(1)} g</b>${srcLabel ? ` <span class="mute" style="font-size:.74rem">(${srcLabel})</span>` : ''}`;
+      } else if (j.slicer_estimated_g != null && Number(j.slicer_estimated_g) > 0) {
+        usedCell = `<b>~${Number(j.slicer_estimated_g).toFixed(1)} g</b> <span class="mute" style="font-size:.74rem">(est.)</span>`;
+      } else {
+        usedCell = `<span class="mute">— (0g tracked)</span>`;
+      }
+      const costLine = j.wasted_grams > 0
+        ? `<div class="err" style="font-size:.8rem">Wasted: ${Number(j.wasted_grams).toFixed(1)} g ($${Number(j.scrap_cost || 0).toFixed(2)})</div>`
+        : (effG > 0
+          ? (effCost > 0
+            ? `<div style="font-size:.8rem"><b>$${effCost.toFixed(2)}</b>${j.variance_g != null ? ` <span class="mute">(Δ ${j.variance_g >= 0 ? '+' : ''}${Number(j.variance_g).toFixed(1)}g)</span>` : ''}</div>`
+            : `<div style="font-size:.76rem;color:var(--warn)">${spList.length ? 'No price on spool' : 'Tag spool for cost'}</div>`)
+          : `<div class="mute" style="font-size:.76rem">Edit to add g / spool</div>`);
       return `<tr>
-        <td><b>${esc(j.filename)}</b><div class="mute">${ago(j.ended_at || j.started_at)}</div></td>
+        <td><b>${esc(j.filename)}</b><div class="mute">${ago(j.ended_at || j.started_at)}${durText ? ` · ${durText}` : ''}</div></td>
         <td>${esc(j.printer_name || j.printer_id || '—')}<div class="mute">${esc(j.source || 'generic')}</div></td>
+        <td>${spoolHtml}</td>
         <td><span class="pill ${pillCls}">${esc(j.status)}</span>${yieldBits.length ? `<div style="font-size:.8rem;margin-top:3px">${yieldBits.join(' · ')}</div>` : ''}</td>
-        <td><b>${Number(j.measured_grams_used || 0).toFixed(1)} g</b>${j.wasted_grams > 0 ? `<div class="err" style="font-size:.8rem">Wasted: ${Number(j.wasted_grams).toFixed(1)} g ($${Number(j.scrap_cost || 0).toFixed(2)})</div>` : `<div class="mute" style="font-size:.8rem">${j.slicer_estimated_g != null ? `Est: ${Number(j.slicer_estimated_g).toFixed(1)} g` : `$${Number(j.measured_material_cost || 0).toFixed(2)}`}</div>`}</td>
+        <td>${usedCell}${costLine}</td>
         <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="s btn-sm" data-job-edit="${j.id}">✏️ Edit / Spool</button>
           <button type="button" class="p btn-sm" data-job-outcome="${j.id}">📦 Yield / Fail</button>
           <button type="button" class="s btn-sm" data-job-link="${j.id}">🔗 Link to Square</button>
         </div></td>
       </tr>`;
     }).join('')}</table>` : '<p class="mute">No print jobs recorded yet. Add your printer IP + API key under <b>Printers → Edit</b> and click <b>Sync Recent Jobs from Printers</b> (or send webhooks to <code>POST /api/jobs/event</code>).</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px"><h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="syncJobsMsg" class="mute">${esc(dashSyncJobsMsg)}</span><button type="button" class="s btn-sm" id="syncJobsBtn"${dashSyncingJobs ? ' disabled' : ''}>🔄 Sync Recent Jobs from Printers</button></div></div><div class="card" style="overflow-x:auto;margin-top:8px">${recentJobsBody}</div>`;
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px"><h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="syncJobsMsg" class="mute">${esc(dashSyncJobsMsg)}</span><button type="button" class="s btn-sm" id="syncJobsBtn"${dashSyncingJobs ? ' disabled' : ''}>🔄 Sync &amp; Recalculate Jobs</button></div></div><div class="card" style="overflow-x:auto;margin-top:8px">${recentJobsBody}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));
@@ -977,7 +1011,12 @@ async function viewDash() {
         const res = await api('/api/jobs/sync-printers', 'POST', {});
         const okCount = (res.results || []).filter(r => r.ok).length;
         const impCount = (res.results || []).reduce((s, r) => s + Number(r.imported || 0), 0);
-        dashSyncJobsMsg = `Polled ${res.results?.length || 0} printer(s): ${okCount} reachable, ${impCount} job(s) synced.`;
+        const rec = res.recalculated || {};
+        const extra = [];
+        if (rec.fixed_statuses > 0) extra.push(`${rec.fixed_statuses} status fixed`);
+        if (rec.fetched_metadata > 0) extra.push(`${rec.fetched_metadata} est. fetched`);
+        if (rec.matched_measured > 0) extra.push(`${rec.matched_measured} matched scale`);
+        dashSyncJobsMsg = `Polled ${res.results?.length || 0} printer(s): ${okCount} reachable, ${impCount} synced${extra.length ? ` (${extra.join(', ')})` : ''}.`;
         clearTimeout(dashSyncJobsTimer);
         dashSyncJobsTimer = setTimeout(() => { dashSyncJobsMsg = ''; }, 15000);
         dashSyncingJobs = false;
@@ -990,6 +1029,199 @@ async function viewDash() {
       }
     };
   }
+
+  // Edit historical print job & tag exact filament spool(s) from inventory for cost attribution
+  document.querySelectorAll('[data-job-edit]').forEach(btn => {
+    btn.onclick = async () => {
+      const jobId = Number(btn.dataset.jobEdit);
+      const job = jobsList.find(x => x.id === jobId);
+      if (!job) return;
+      const allSpools = await api('/api/spools').catch(() => []);
+      const statusRank = { active: 0, shelved: 1, unopened: 2, sealed: 2, empty: 3, depleted: 3, archived: 4 };
+      const sortedSpools = [...(Array.isArray(allSpools) ? allSpools : [])].sort((a, b) =>
+        (statusRank[a.status] ?? 5) - (statusRank[b.status] ?? 5) || Number(b.id) - Number(a.id)
+      );
+      const spoolMap = new Map(sortedSpools.map(sp => [String(sp.id), sp]));
+
+      const initialRows = (job.spools && job.spools.length)
+        ? job.spools.map(sp => ({
+            spool_id: sp.spool_id != null ? String(sp.spool_id) : '',
+            slot_number: sp.slot_number != null ? String(sp.slot_number) : '',
+            grams_used: Number(sp.grams_used || 0) > 0 ? String(sp.grams_used) : '',
+            cost_per_kg: Number(sp.cost_per_gram || 0) > 0 ? (Number(sp.cost_per_gram) * 1000).toFixed(2) : ''
+          }))
+        : [{
+            spool_id: '',
+            slot_number: '',
+            grams_used: job.slicer_estimated_g != null && Number(job.slicer_estimated_g) > 0 ? String(job.slicer_estimated_g) : '',
+            cost_per_kg: ''
+          }];
+
+      const rowsState = initialRows;
+      openDlg(`✏️ Edit Job & Tag Filament — ${job.filename}`);
+      $('#m').innerHTML = `
+        <p class="mute" style="margin-top:0">Tag exact spool(s) from inventory and grams used to compute print cost. Does <b>not</b> alter spool scale weights.</p>
+        <div class="two">
+          <div><label>Status</label>
+            <select id="jeStatus">
+              ${['completed','printing','failed','cancelled','interrupted'].map(st => `<option value="${st}"${job.status === st ? ' selected' : ''}>${st}</option>`).join('')}
+            </select>
+          </div>
+          <div><label>Slicer Est. Total (g)</label><input id="jeEst" type="number" min="0" step="0.1" value="${job.slicer_estimated_g != null ? esc(job.slicer_estimated_g) : ''}" placeholder="e.g. 42.5"></div>
+        </div>
+        <div class="two">
+          <div><label>Duration (minutes)</label><input id="jeDurMin" type="number" min="0" step="1" value="${job.duration_sec ? Math.round(job.duration_sec / 60) : ''}" placeholder="optional"></div>
+          <div><label>Notes</label><input id="jeNotes" value="${esc(job.notes || '')}" placeholder="e.g. Used Orange PLA+"></div>
+        </div>
+        <div class="row" style="margin:10px 0 6px;flex-wrap:wrap;gap:6px">
+          <b>Filament Spool(s) Used</b>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="s btn-sm" id="jeSplitEst" title="Split Slicer Est. (g) evenly across spool rows">⇄ Fill from Est.</button>
+            <button type="button" class="s btn-sm" id="jeRecalc" title="Clear manual tags and re-match against scale events">🔄 Re-check Scale</button>
+            <button type="button" class="p btn-sm" id="jeAddRow">+ Add Spool</button>
+          </div>
+        </div>
+        <div id="jeSpoolRows" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:.83rem;margin:4px 0 10px">
+          <input id="jeUpdatePrices" type="checkbox"> Also save edited $/kg back to inventory spool purchase price
+        </label>
+        <div id="jeSummary" class="card" style="padding:8px 12px;margin-bottom:10px;background:var(--bg);font-size:.86rem"></div>
+        <p id="jeErr" class="err"></p>
+        <div class="row" style="justify-content:flex-end;gap:8px">
+          <button type="button" class="s" id="jeCancel">Cancel</button>
+          <button type="button" class="p" id="jeSave">Save Job &amp; Cost</button>
+        </div>`;
+
+      const updateSummary = () => {
+        let totalG = 0, totalCost = 0;
+        for (const r of rowsState) {
+          const g = Number(r.grams_used || 0);
+          const perKg = Number(r.cost_per_kg || 0);
+          if (g > 0) totalG += g;
+          if (g > 0 && perKg > 0) totalCost += g * (perKg / 1000);
+        }
+        const est = $('#jeEst').value !== '' ? Number($('#jeEst').value) : null;
+        const variance = (est != null && totalG > 0) ? (totalG - est) : null;
+        $('#jeSummary').innerHTML = `<b>Total:</b> ${totalG.toFixed(1)} g &nbsp;·&nbsp; <b>Material Cost:</b> $${totalCost.toFixed(2)}${variance != null ? ` &nbsp;·&nbsp; <span class="mute">Variance vs est.: ${variance >= 0 ? '+' : ''}${variance.toFixed(1)} g</span>` : ''}${totalG > 0 && totalCost === 0 ? ' &nbsp;·&nbsp; <span style="color:var(--warn)">Enter $/kg for cost</span>' : ''}`;
+      };
+
+      const renderRows = () => {
+        const host = $('#jeSpoolRows');
+        host.innerHTML = rowsState.map((r, idx) => {
+          const lineCost = (Number(r.grams_used || 0) * (Number(r.cost_per_kg || 0) / 1000));
+          return `<div class="card" style="padding:8px;margin:0;display:grid;grid-template-columns:56px 1fr 78px 78px 66px 28px;gap:6px;align-items:end" data-je-row="${idx}">
+            <div><label style="font-size:.7rem;margin:0">Slot</label><input type="number" min="1" max="32" data-je-slot="${idx}" value="${esc(r.slot_number)}" placeholder="T1" style="margin:0;padding:5px"></div>
+            <div><label style="font-size:.7rem;margin:0">Inventory Spool</label>
+              <select data-je-spool="${idx}" style="margin:0;padding:5px">
+                <option value="">— Select spool —</option>
+                ${sortedSpools.map(sp => {
+                  const perKg = sp.cost_per_gram > 0 ? `$${(Number(sp.cost_per_gram) * 1000).toFixed(2)}/kg` : 'no price';
+                  return `<option value="${sp.id}"${String(sp.id) === r.spool_id ? ' selected' : ''}>#${sp.id} ${esc(sp.brand)} ${esc(sp.color_name)} ${esc(sp.material)} [${esc(sp.status)}] · ${perKg}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div><label style="font-size:.7rem;margin:0">Grams</label><input type="number" min="0" step="0.1" data-je-g="${idx}" value="${esc(r.grams_used)}" placeholder="0.0" style="margin:0;padding:5px"></div>
+            <div><label style="font-size:.7rem;margin:0">$/kg</label><input type="number" min="0" step="0.01" data-je-pkg="${idx}" value="${esc(r.cost_per_kg)}" placeholder="0.00" style="margin:0;padding:5px"></div>
+            <div style="font-size:.82rem;text-align:right;padding-bottom:6px"><b>$${lineCost.toFixed(2)}</b></div>
+            <button type="button" class="s btn-sm" data-je-rm="${idx}" style="padding:4px 6px" title="Remove spool">×</button>
+          </div>`;
+        }).join('') || '<p class="mute" style="margin:0">No spools tagged yet. Click "+ Add Spool" to link filament from inventory.</p>';
+
+        host.querySelectorAll('[data-je-slot]').forEach(el => {
+          el.oninput = () => { rowsState[Number(el.dataset.jeSlot)].slot_number = el.value; };
+        });
+        host.querySelectorAll('[data-je-spool]').forEach(el => {
+          el.onchange = () => {
+            const idx = Number(el.dataset.jeSpool);
+            rowsState[idx].spool_id = el.value;
+            const sp = spoolMap.get(el.value);
+            if (sp && sp.cost_per_gram > 0) {
+              rowsState[idx].cost_per_kg = (Number(sp.cost_per_gram) * 1000).toFixed(2);
+            } else {
+              rowsState[idx].cost_per_kg = '';
+            }
+            renderRows();
+          };
+        });
+        host.querySelectorAll('[data-je-g]').forEach(el => {
+          el.oninput = () => {
+            const idx = Number(el.dataset.jeG);
+            rowsState[idx].grams_used = el.value;
+            const rowEl = el.closest('[data-je-row]');
+            if (rowEl) {
+              const cost = Number(rowsState[idx].grams_used || 0) * (Number(rowsState[idx].cost_per_kg || 0) / 1000);
+              const bEl = rowEl.querySelector('b');
+              if (bEl) bEl.textContent = `$${cost.toFixed(2)}`;
+            }
+            updateSummary();
+          };
+        });
+        host.querySelectorAll('[data-je-pkg]').forEach(el => {
+          el.oninput = () => {
+            const idx = Number(el.dataset.jePkg);
+            rowsState[idx].cost_per_kg = el.value;
+            const rowEl = el.closest('[data-je-row]');
+            if (rowEl) {
+              const cost = Number(rowsState[idx].grams_used || 0) * (Number(rowsState[idx].cost_per_kg || 0) / 1000);
+              const bEl = rowEl.querySelector('b');
+              if (bEl) bEl.textContent = `$${cost.toFixed(2)}`;
+            }
+            updateSummary();
+          };
+        });
+        host.querySelectorAll('[data-je-rm]').forEach(el => {
+          el.onclick = () => { rowsState.splice(Number(el.dataset.jeRm), 1); renderRows(); };
+        });
+        updateSummary();
+      };
+
+      renderRows();
+      $('#jeEst').oninput = updateSummary;
+      $('#jeAddRow').onclick = () => { rowsState.push({ spool_id: '', slot_number: '', grams_used: '', cost_per_kg: '' }); renderRows(); };
+      $('#jeSplitEst').onclick = () => {
+        const est = Number($('#jeEst').value || 0);
+        if (!(est > 0)) { $('#jeErr').textContent = 'Enter a Slicer Est. (g) value first to split across rows.'; return; }
+        if (!rowsState.length) rowsState.push({ spool_id: '', slot_number: '', grams_used: '', cost_per_kg: '' });
+        const each = (est / rowsState.length).toFixed(1);
+        rowsState.forEach(r => { r.grams_used = each; });
+        $('#jeErr').textContent = '';
+        renderRows();
+      };
+      $('#jeRecalc').onclick = async () => {
+        $('#jeErr').textContent = '';
+        try {
+          await api(`/api/jobs/${jobId}`, 'PATCH', { recalculate_from_events: true });
+          $('#dlg').close();
+          viewDash();
+        } catch (e) { $('#jeErr').textContent = e.message; }
+      };
+      $('#jeCancel').onclick = () => $('#dlg').close();
+      $('#jeSave').onclick = async () => {
+        $('#jeErr').textContent = '';
+        try {
+          const spoolsPayload = rowsState
+            .filter(r => r.spool_id || Number(r.grams_used || 0) > 0)
+            .map(r => ({
+              spool_id: r.spool_id ? Number(r.spool_id) : null,
+              slot_number: r.slot_number ? Number(r.slot_number) : null,
+              grams_used: r.grams_used === '' ? 0 : Number(r.grams_used),
+              cost_per_kg: r.cost_per_kg === '' ? null : Number(r.cost_per_kg),
+              source: 'manual'
+            }));
+          await api(`/api/jobs/${jobId}`, 'PATCH', {
+            status: $('#jeStatus').value,
+            slicer_estimated_g: $('#jeEst').value === '' ? null : Number($('#jeEst').value),
+            duration_sec: $('#jeDurMin').value === '' ? null : Math.round(Number($('#jeDurMin').value) * 60),
+            notes: $('#jeNotes').value || null,
+            spools: spoolsPayload,
+            update_spool_prices: $('#jeUpdatePrices').checked
+          });
+          $('#dlg').close();
+          viewDash();
+        } catch (e) { $('#jeErr').textContent = e.message; }
+      };
+    };
+  });
 
   // Log completed stock yield (-> auto-increment Square) or failed objects / full sheet failure
   document.querySelectorAll('[data-job-outcome]').forEach(btn => {
