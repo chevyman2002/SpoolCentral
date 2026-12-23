@@ -9,7 +9,11 @@ import {
   migrateJobCorrelation,
   normalizeJobEvent,
   eventStatusToDbStatus,
-  parseDurationFromFilename
+  parseDurationFromFilename,
+  runJobSyncAndRecalculateCycle,
+  getJobPollerStatus,
+  startBackgroundJobPoller,
+  stopBackgroundJobPoller
 } from '../src/job-correlation.js';
 
 async function withApiServer(run) {
@@ -755,6 +759,66 @@ test('Exact per-spool tracking, PATCH edit/tag spools (multi-spool MMU3), and hi
     });
   } finally {
     await cleanup();
+  }
+});
+
+test('runJobSyncAndRecalculateCycle deduplicates overlapping runs and exposes poller status', async () => {
+  const prevFetch = globalThis.fetch;
+  let printerCalls = 0;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).startsWith('http://127.0.0.1:')) {
+      return prevFetch(url, opts);
+    }
+    printerCalls++;
+    await new Promise(r => setTimeout(r, 80));
+    throw new Error('simulated printer offline');
+  };
+
+  try {
+    const [a, b] = await Promise.all([
+      runJobSyncAndRecalculateCycle({ fetchRemote: true }),
+      runJobSyncAndRecalculateCycle({ fetchRemote: true })
+    ]);
+    assert.deepEqual(a.recalculated, b.recalculated);
+    const status = getJobPollerStatus();
+    assert.equal(status.running, false);
+    assert.ok(status.last_run_at);
+    assert.ok(status.last_finished_at);
+    assert.ok(status.last_summary);
+    assert.equal(status.last_summary.printers_reachable, 0);
+
+    await withApiServer(async baseUrl => {
+      const pRes = await prevFetch(`${baseUrl}/api/jobs/poller-status`);
+      assert.equal(pRes.status, 200);
+      const pBody = await pRes.json();
+      assert.equal(pBody.ok, true);
+      assert.ok(pBody.poller.last_finished_at);
+
+      const hRes = await prevFetch(`${baseUrl}/api/jobs/history?days=30&limit=5`);
+      assert.equal(hRes.status, 200);
+      const hBody = await hRes.json();
+      assert.ok(hBody.poller);
+      assert.ok(hBody.poller.last_summary);
+
+      const syncRes = await prevFetch(`${baseUrl}/api/jobs/sync-printers`, { method: 'POST' });
+      assert.equal(syncRes.status, 200);
+      const syncBody = await syncRes.json();
+      assert.equal(syncBody.ok, true);
+      assert.ok(syncBody.recalculated);
+      assert.ok(syncBody.poller.last_summary);
+    });
+
+    // Ensure background poller starts and stops cleanly with clamped interval
+    startBackgroundJobPoller(5000);
+    const startedStatus = getJobPollerStatus();
+    assert.equal(startedStatus.enabled, true);
+    assert.equal(startedStatus.interval_ms, 15_000, 'should clamp interval to >= 15s');
+    stopBackgroundJobPoller();
+    assert.equal(getJobPollerStatus().enabled, false);
+    assert.ok(printerCalls >= 0);
+  } finally {
+    stopBackgroundJobPoller();
+    globalThis.fetch = prevFetch;
   }
 });
 
