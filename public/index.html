@@ -952,7 +952,28 @@ async function viewDash() {
       </tr>`;
     }).join('')}</table>` : '<p class="mute">No print jobs recorded yet. Add your printer IP + API key under <b>Printers → Edit</b> and click <b>Sync Recent Jobs from Printers</b> (or send webhooks to <code>POST /api/jobs/event</code>).</p>';
 
-  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px"><h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="syncJobsMsg" class="mute">${esc(dashSyncJobsMsg)}</span><button type="button" class="s btn-sm" id="syncJobsBtn"${dashSyncingJobs ? ' disabled' : ''}>🔄 Sync &amp; Recalculate Jobs</button></div></div><div class="card" style="overflow-x:auto;margin-top:8px">${recentJobsBody}</div>`;
+  const poller = jobsHist?.poller || null;
+  const pollerIntervalSec = poller?.interval_ms ? Math.round(poller.interval_ms / 1000) : 60;
+  let autoPollStatusText = '';
+  if (poller?.enabled) {
+    if (poller.running) {
+      autoPollStatusText = `Auto-sync every ${pollerIntervalSec}s · polling printers...`;
+    } else if (poller.last_error) {
+      autoPollStatusText = `Auto-sync every ${pollerIntervalSec}s · last error: ${poller.last_error}`;
+    } else if (poller.last_finished_at && poller.last_summary) {
+      const sum = poller.last_summary;
+      const parts = [`${sum.printers_reachable}/${sum.printers_polled} reachable`];
+      if (sum.imported > 0) parts.push(`${sum.imported} synced`);
+      if (sum.fetched_metadata > 0) parts.push(`${sum.fetched_metadata} est. fetched`);
+      if (sum.matched_measured > 0) parts.push(`${sum.matched_measured} matched scale`);
+      autoPollStatusText = `Auto-sync every ${pollerIntervalSec}s · last ${ago(poller.last_finished_at)} (${parts.join(', ')})`;
+    } else {
+      autoPollStatusText = `Auto-sync every ${pollerIntervalSec}s · waiting for first poll`;
+    }
+  }
+  const syncJobsStatusLabel = dashSyncJobsMsg || autoPollStatusText;
+
+  $('#dash').innerHTML = `${banner}${globalBatchBanner}<h2>Smart Drybox Nodes</h2>${zoneFilterBar}<div class="nodes-grid">${nodeCards}</div><div class="row" style="margin-top:18px"><h2 style="margin:0">3D Printers &amp; Slot Assignments</h2><div style="display:flex;gap:6px"><button type="button" class="s btn-sm" data-start-batch="" data-printer-name="All Nodes">▶ Start Global Batch</button><button type="button" class="p btn-sm" id="dashAddPrinter">+ Add Printer</button></div></div>${swapModeBanner}<div class="printers" style="margin-top:10px">${cards}</div><div class="row" style="margin-top:22px;flex-wrap:wrap;gap:8px"><h2 style="margin:0">🖨️ Recent Print Jobs, Stock Yield &amp; Scrap Waste (30d)</h2><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="syncJobsMsg" class="mute" style="font-size:.82rem">${esc(syncJobsStatusLabel)}</span><button type="button" class="s btn-sm" id="syncJobsBtn"${dashSyncingJobs || poller?.running ? ' disabled' : ''}>🔄 Sync &amp; Recalculate Jobs</button></div></div><div class="card" style="overflow-x:auto;margin-top:8px">${recentJobsBody}</div>`;
 
   $('#dashAddPrinter')?.addEventListener('click', () => editPrinter({ slot_count: 1, low_filament_threshold_g: 50 }, viewDash));
   $('#dashApplyWebUpd')?.addEventListener('click', e => triggerWebUpdate(e.currentTarget, $('#dashUpdMsg')));

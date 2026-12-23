@@ -1169,6 +1169,7 @@ router.get('/api/jobs/history', wrap(async (req, res) => {
   res.json({
     days,
     jobs: hydratedJobs,
+    poller: getJobPollerStatus(),
     summary: {
       total_jobs: totalJobs,
       completed_jobs: completedJobs,
@@ -1268,6 +1269,10 @@ router.get('/api/jobs/waste-summary', wrap(async (req, res) => {
     }))
   });
 }));
+
+router.get('/api/jobs/poller-status', (_req, res) => {
+  res.json({ ok: true, poller: getJobPollerStatus() });
+});
 
 router.get('/api/jobs/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
@@ -1964,17 +1969,25 @@ export async function recalculateHistoricalJobs({ fetchRemote = false, reachable
       if (p) {
         const check = validatePingTarget(p.ip_address);
         if (check.ok) {
-          const apiKey = p.api_key_enc ? decryptAtRest(p.api_key_enc) : '';
-          const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
-          parsedMeta = await fetchRemoteGcodeMetadata(check.host, job.remote_file_path, job.filename, headers);
-          if (parsedMeta?.total_filament_g > 0) {
-            fetchedMeta++;
-          } else {
-            // Avoid stalling on repeated timeouts if printer went offline or doesn't expose file bytes
-            const probeOk = await fetch(`http://${check.host}/api/v1/job`, { headers, signal: AbortSignal.timeout(1500) })
-              .then(() => true)
-              .catch(() => false);
-            if (!probeOk) failedPrinterIds.add(pid);
+          let apiKey = '';
+          try {
+            apiKey = p.api_key_enc ? decryptAtRest(p.api_key_enc) : '';
+          } catch {
+            failedPrinterIds.add(pid);
+            apiKey = null;
+          }
+          if (apiKey !== null) {
+            const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
+            parsedMeta = await fetchRemoteGcodeMetadata(check.host, job.remote_file_path, job.filename, headers);
+            if (parsedMeta?.total_filament_g > 0) {
+              fetchedMeta++;
+            } else {
+              // Avoid stalling on repeated timeouts if printer went offline or doesn't expose file bytes
+              const probeOk = await fetch(`http://${check.host}/api/v1/job`, { headers, signal: AbortSignal.timeout(1500) })
+                .then(() => true)
+                .catch(() => false);
+              if (!probeOk) failedPrinterIds.add(pid);
+            }
           }
         }
       }
@@ -2003,10 +2016,10 @@ export async function syncRecentJobsFromPrinters() {
     }
     const host = check.host;
     const apiType = String(p.api_type || 'prusalink').toLowerCase();
-    const apiKey = p.api_key_enc ? decryptAtRest(p.api_key_enc) : '';
-    const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
 
     try {
+      const apiKey = p.api_key_enc ? decryptAtRest(p.api_key_enc) : '';
+      const headers = apiKey ? { 'X-Api-Key': apiKey } : {};
       let imported = 0;
       if (apiType === 'prusalink') {
         // 1. Check active/current job
@@ -2154,11 +2167,78 @@ export async function syncRecentJobsFromPrinters() {
   return summary;
 }
 
+const DEFAULT_JOB_POLL_INTERVAL_MS = 60_000;
+const MIN_JOB_POLL_INTERVAL_MS = 15_000;
+
+let _activeSyncPromise = null;
+let _pollerTimer = null;
+let _pollerInitTimer = null;
+const _pollerState = {
+  enabled: false,
+  interval_ms: DEFAULT_JOB_POLL_INTERVAL_MS,
+  running: false,
+  last_run_at: null,
+  last_finished_at: null,
+  last_duration_ms: null,
+  last_error: null,
+  last_summary: null
+};
+
+export function getJobPollerStatus() {
+  return {
+    ..._pollerState,
+    last_summary: _pollerState.last_summary ? { ..._pollerState.last_summary } : null
+  };
+}
+
+/**
+ * Runs a single serialized sync + recalculate cycle across all configured printers.
+ * Concurrent callers (background timer + manual UI clicks) share the in-flight promise
+ * so printers are never hammered with overlapping HTTP requests.
+ */
+export async function runJobSyncAndRecalculateCycle({ fetchRemote = true } = {}) {
+  if (_activeSyncPromise) return _activeSyncPromise;
+
+  _pollerState.running = true;
+  _pollerState.last_run_at = new Date().toISOString();
+  _pollerState.last_error = null;
+  const startedMs = Date.now();
+
+  _activeSyncPromise = (async () => {
+    try {
+      const results = await syncRecentJobsFromPrinters();
+      const reachablePrinterIds = results.filter(r => r.ok).map(r => r.printer_id);
+      const recalculated = await recalculateHistoricalJobs({
+        fetchRemote: fetchRemote && reachablePrinterIds.length > 0,
+        reachablePrinterIds
+      });
+      _pollerState.last_summary = {
+        printers_polled: results.length,
+        printers_reachable: reachablePrinterIds.length,
+        imported: results.reduce((s, r) => s + Number(r.imported || 0), 0),
+        fixed_statuses: Number(recalculated.fixed_statuses || 0),
+        fetched_metadata: Number(recalculated.fetched_metadata || 0),
+        matched_measured: Number(recalculated.matched_measured || 0),
+        matched_estimated: Number(recalculated.matched_estimated || 0)
+      };
+      return { results, recalculated };
+    } catch (e) {
+      _pollerState.last_error = e?.message || String(e);
+      throw e;
+    } finally {
+      _pollerState.running = false;
+      _pollerState.last_finished_at = new Date().toISOString();
+      _pollerState.last_duration_ms = Math.max(0, Date.now() - startedMs);
+      _activeSyncPromise = null;
+    }
+  })();
+
+  return _activeSyncPromise;
+}
+
 router.post('/api/jobs/sync-printers', wrap(async (_req, res) => {
-  const results = await syncRecentJobsFromPrinters();
-  const reachablePrinterIds = results.filter(r => r.ok).map(r => r.printer_id);
-  const recalculated = await recalculateHistoricalJobs({ fetchRemote: reachablePrinterIds.length > 0, reachablePrinterIds });
-  res.json({ ok: true, results, recalculated });
+  const { results, recalculated } = await runJobSyncAndRecalculateCycle({ fetchRemote: true });
+  res.json({ ok: true, results, recalculated, poller: getJobPollerStatus() });
 }));
 
 router.post('/api/jobs/recalculate', wrap(async (req, res) => {
@@ -2246,8 +2326,49 @@ router.post('/api/jobs/:id/link-recipe', wrap(async (req, res) => {
   });
 }));
 
-export function startBackgroundJobPoller(intervalMs = 60_000) {
-  setInterval(() => {
-    syncRecentJobsFromPrinters().catch(() => {});
-  }, intervalMs).unref();
+export function stopBackgroundJobPoller() {
+  if (_pollerInitTimer) {
+    clearTimeout(_pollerInitTimer);
+    _pollerInitTimer = null;
+  }
+  if (_pollerTimer) {
+    clearInterval(_pollerTimer);
+    _pollerTimer = null;
+  }
+  _pollerState.enabled = false;
+}
+
+export function startBackgroundJobPoller(intervalMs = null) {
+  stopBackgroundJobPoller();
+
+  const envSec = Number(process.env.JOB_POLL_INTERVAL_SEC);
+  const resolvedMs = intervalMs != null
+    ? Number(intervalMs)
+    : (Number.isFinite(envSec) && envSec >= 0 ? envSec * 1000 : DEFAULT_JOB_POLL_INTERVAL_MS);
+
+  if (!(resolvedMs > 0)) {
+    _pollerState.enabled = false;
+    _pollerState.interval_ms = 0;
+    return;
+  }
+
+  const effectiveMs = Math.max(MIN_JOB_POLL_INTERVAL_MS, Math.round(resolvedMs));
+  _pollerState.enabled = true;
+  _pollerState.interval_ms = effectiveMs;
+
+  const runSafe = () => {
+    runJobSyncAndRecalculateCycle({ fetchRemote: true }).catch(e => {
+      console.warn('[job-poller] Periodic sync error:', e?.message || e);
+    });
+  };
+
+  // Run an initial pass shortly after startup so fresh boots sync & recalculate immediately
+  _pollerInitTimer = setTimeout(() => {
+    _pollerInitTimer = null;
+    runSafe();
+  }, 5_000);
+  _pollerInitTimer.unref();
+
+  _pollerTimer = setInterval(runSafe, effectiveMs);
+  _pollerTimer.unref();
 }
