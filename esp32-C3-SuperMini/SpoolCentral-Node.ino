@@ -243,6 +243,9 @@ void triggerIdentify(uint8_t seconds) {
   NET_LOG("IDENTIFY triggered for %u seconds", dur);
 }
 
+void scanWifiNetworks();
+void saveConfig();
+
 void performTare() {
   scale.tare(10);
   cfg.scaleOffset = scale.get_offset();
@@ -313,9 +316,6 @@ static const uint8_t IMPROV_CMD_GET_INFO       = 0x03;
 static const uint8_t IMPROV_CMD_GET_NETWORKS   = 0x04;
 
 unsigned long improvRebootAtMs = 0;
-
-void scanWifiNetworks();
-void saveConfig();
 
 void improvSendPacket(uint8_t type, const uint8_t *payload, uint8_t len) {
   uint8_t sum = 0;
