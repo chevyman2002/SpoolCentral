@@ -56,10 +56,39 @@ jobs:
             --output-dir /tmp/ota-out \
             /tmp/SpoolCentral-Node
           cp /tmp/ota-out/SpoolCentral-Node.ino.bin /tmp/ota-out/firmware.bin
+          if [ -f /tmp/ota-out/SpoolCentral-Node.ino.merged.bin ]; then
+            echo "Using Arduino Core generated merged factory binary..."
+            cp /tmp/ota-out/SpoolCentral-Node.ino.merged.bin /tmp/ota-out/factory.bin
+          else
+            echo "Merging bootloader + partitions + boot_app0 + app into factory.bin via esptool..."
+            BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -name boot_app0.bin 2>/dev/null | head -n1)
+            ESPTOOL=$(find "$HOME/.arduino15/packages/esp32" -name esptool -o -name esptool.py 2>/dev/null | head -n1)
+            test -n "$BOOT_APP0" && test -n "$ESPTOOL"
+            if [[ "$ESPTOOL" == *.py ]]; then
+              python3 "$ESPTOOL" --chip esp32c3 merge_bin -o /tmp/ota-out/factory.bin \
+                --flash_mode dio --flash_freq 80m --flash_size 4MB \
+                0x0 /tmp/ota-out/SpoolCentral-Node.ino.bootloader.bin \
+                0x8000 /tmp/ota-out/SpoolCentral-Node.ino.partitions.bin \
+                0xe000 "$BOOT_APP0" \
+                0x10000 /tmp/ota-out/SpoolCentral-Node.ino.bin
+            else
+              "$ESPTOOL" --chip esp32c3 merge-bin -o /tmp/ota-out/factory.bin \
+                --flash-mode dio --flash-freq 80m --flash-size 4MB \
+                0x0 /tmp/ota-out/SpoolCentral-Node.ino.bootloader.bin \
+                0x8000 /tmp/ota-out/SpoolCentral-Node.ino.partitions.bin \
+                0xe000 "$BOOT_APP0" \
+                0x10000 /tmp/ota-out/SpoolCentral-Node.ino.bin
+            fi
+          fi
           MD5=$(md5sum /tmp/ota-out/firmware.bin | awk '{print $1}')
           SIZE=$(stat -c%s /tmp/ota-out/firmware.bin)
+          FACTORY_MD5=$(md5sum /tmp/ota-out/factory.bin | awk '{print $1}')
+          FACTORY_SIZE=$(stat -c%s /tmp/ota-out/factory.bin)
+          test "$FACTORY_SIZE" -gt 100000
           echo "md5=${MD5}" >> "$GITHUB_OUTPUT"
           echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "factory_md5=${FACTORY_MD5}" >> "$GITHUB_OUTPUT"
+          echo "factory_size=${FACTORY_SIZE}" >> "$GITHUB_OUTPUT"
           cat <<EOF > /tmp/ota-out/manifest.json
           {
             "version": "${FW_VER}",
@@ -67,6 +96,10 @@ jobs:
             "filename": "firmware.bin",
             "md5": "${MD5}",
             "size_bytes": ${SIZE},
+            "factory_filename": "factory.bin",
+            "factory_md5": "${FACTORY_MD5}",
+            "factory_size_bytes": ${FACTORY_SIZE},
+            "improv": true,
             "commit": "${GITHUB_SHA}",
             "release_notes": "Automated GitHub build from commit ${GITHUB_SHA::7}",
             "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -80,6 +113,7 @@ jobs:
           name: spoolcentral-esp32c3-v${{ steps.compile.outputs.fw_version }}
           path: |
             /tmp/ota-out/firmware.bin
+            /tmp/ota-out/factory.bin
             /tmp/ota-out/manifest.json
 
       - name: Publish GitHub Firmware Release (on main)
@@ -90,14 +124,15 @@ jobs:
           TAG="fw-v${{ steps.compile.outputs.fw_version }}"
           NOTES="Automated ESP32-C3 SpoolCentral Node firmware build **v${{ steps.compile.outputs.fw_version }}** from commit \`${GITHUB_SHA::7}\`.
 
-          - **Binary:** \`firmware.bin\` (${{ steps.compile.outputs.size }} bytes)
-          - **MD5:** \`${{ steps.compile.outputs.md5 }}\`
+          - **Factory Binary (blank chip USB flash @ \`0x0\`):** \`factory.bin\` (${{ steps.compile.outputs.factory_size }} bytes, MD5 \`${{ steps.compile.outputs.factory_md5 }}\`)
+          - **App Binary (LAN OTA @ \`0x10000\`):** \`firmware.bin\` (${{ steps.compile.outputs.size }} bytes, MD5 \`${{ steps.compile.outputs.md5 }}\`)
+          - **Improv Wi-Fi Serial:** Enabled — configure Wi-Fi directly inside Chrome/Edge after flashing via \`/flash.html\`.
           - SpoolCentral servers pull this release into local \`/ota\` and roll it out to ESP32-C3 nodes over local LAN."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json --clobber
+            gh release upload "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/factory.bin /tmp/ota-out/manifest.json --clobber
             gh release edit "$TAG" --title "SpoolCentral Node Firmware v${{ steps.compile.outputs.fw_version }}" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/manifest.json \
+            gh release create "$TAG" /tmp/ota-out/firmware.bin /tmp/ota-out/factory.bin /tmp/ota-out/manifest.json \
               --title "SpoolCentral Node Firmware v${{ steps.compile.outputs.fw_version }}" \
               --notes "$NOTES" \
               --latest

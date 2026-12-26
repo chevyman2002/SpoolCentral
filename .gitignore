@@ -29,3 +29,5 @@ desktop.ini
 *.swo
 .vscode/
 .idea/
+
+ota/factory.bin

@@ -40,7 +40,7 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-const RUNTIME_OTA_FILES = new Set(['ota/firmware.bin', 'ota/manifest.json']);
+const RUNTIME_OTA_FILES = new Set(['ota/firmware.bin', 'ota/manifest.json', 'ota/factory.bin']);
 
 /**
  * Returns true if git status --porcelain reports modified tracked files
@@ -298,6 +298,7 @@ function githubHeaders(accept = 'application/vnd.github+json') {
 function parseReleaseEntry(rel) {
   const assets = Array.isArray(rel?.assets) ? rel.assets : [];
   const binAsset = assets.find(a => a.name === 'firmware.bin');
+  const factoryAsset = assets.find(a => a.name === 'factory.bin');
   const manAsset = assets.find(a => a.name === 'manifest.json');
   const tagVer = String(rel?.tag_name || '').replace(/^(fw-)?v/i, '').trim() || null;
   if (!binAsset || !tagVer) return null;
@@ -310,6 +311,10 @@ function parseReleaseEntry(rel) {
     bin_url: binAsset.browser_download_url || null,
     bin_api_url: binAsset.url || null,
     bin_size_bytes: binAsset.size || null,
+    factory_url: factoryAsset?.browser_download_url || null,
+    factory_api_url: factoryAsset?.url || null,
+    factory_size_bytes: factoryAsset?.size || null,
+    has_factory: Boolean(factoryAsset),
     manifest_url: manAsset?.browser_download_url || null,
     manifest_api_url: manAsset?.url || null
   };
@@ -511,6 +516,37 @@ export async function syncFirmwareFromRelease({
 
   const finalVersion = remoteManifest?.version || chosen.version;
   const isRollback = Boolean(tag && fw.local_is_real_binary && fw.local_version && compareVersions(finalVersion, fw.local_version) < 0);
+
+  // Also download & verify merged factory.bin (0x0 full-chip flash image for blank ESP32-C3 chips)
+  let factoryMd5 = null;
+  let factorySize = 0;
+  const factoryDest = path.join(otaDir, 'factory.bin');
+  if (chosen.factory_url || chosen.factory_api_url) {
+    try {
+      const fr = await fetchAsset(chosen.factory_api_url, chosen.factory_url, 45000);
+      if (fr.ok) {
+        const fBuf = Buffer.from(await fr.arrayBuffer());
+        if (fBuf.length > 10000) {
+          const fMd5 = crypto.createHash('md5').update(fBuf).digest('hex');
+          if (!remoteManifest?.factory_md5 || remoteManifest.factory_md5.toLowerCase() === fMd5.toLowerCase()) {
+            const tmpFactory = path.join(otaDir, 'factory.bin.tmp');
+            await fs.promises.writeFile(tmpFactory, fBuf);
+            await fs.promises.rename(tmpFactory, factoryDest);
+            factoryMd5 = fMd5;
+            factorySize = fBuf.length;
+          } else {
+            console.warn(`[updater] factory.bin MD5 mismatch (expected ${remoteManifest.factory_md5}, got ${fMd5}) — skipping factory.bin`);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[updater] factory.bin download skipped:', e.message);
+    }
+  } else if (fs.existsSync(factoryDest) && fw.local_version && compareVersions(finalVersion, fw.local_version) !== 0) {
+    // Avoid serving a stale factory.bin from a different firmware version on /flash.html
+    await fs.promises.unlink(factoryDest).catch(() => {});
+  }
+
   const finalManifest = {
     version: finalVersion,
     target_hardware: 'esp32-c3',
@@ -518,6 +554,12 @@ export async function syncFirmwareFromRelease({
     firmware_file: 'firmware.bin',
     md5: actualMd5,
     size_bytes: binBuf.length,
+    ...(factorySize > 0 ? {
+      factory_filename: 'factory.bin',
+      factory_md5: factoryMd5,
+      factory_size_bytes: factorySize
+    } : {}),
+    improv: remoteManifest?.improv ?? Boolean(factorySize > 0),
     release_notes: remoteManifest?.release_notes || chosen.notes || `GitHub Release ${chosen.tag}`,
     published_at: remoteManifest?.published_at || chosen.published_at || new Date().toISOString()
   };
@@ -569,6 +611,8 @@ export async function syncFirmwareFromRelease({
     rollback: isRollback,
     size_bytes: binBuf.length,
     md5: actualMd5,
+    factory_staged: factorySize > 0,
+    factory_size_bytes: factorySize,
     cfg_seq: nextSeq,
     queued_nodes: queuedNodes
   };

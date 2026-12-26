@@ -59,6 +59,8 @@ test('Web Flasher: GET /api/ota/web-manifest.json serves valid ESP32-C3 manifest
       assert.equal(body.name, 'SpoolCentral Smart Drybox Node');
       assert.equal(body.version, '2.4.1');
       assert.equal(body.home_assistant_domain, 'spoolcentral');
+      assert.equal(body.improv, true);
+      assert.equal(body.new_install_improv_wait_time, 15);
       assert.equal(body.new_install_prompt_erase, true);
       assert.equal(body.binary_type, 'app');
       assert.ok(Array.isArray(body.builds) && body.builds.length === 1);
@@ -193,6 +195,66 @@ test('Web Flasher: public/flash.html exists and wires up ESP Web Tools + SpoolCe
   assert.match(html, /\/api\/nodes\/telemetry/);
   assert.match(html, /SpoolCentral-Setup/);
   assert.match(html, /href="\/"/);
+  assert.match(html, /Improv Wi-Fi/i);
+  assert.match(html, /\/api\/updater\/sync-firmware/);
+});
+
+test('Updater: hasNonOtaDirtyFiles ignores ota/factory.bin and syncFirmwareFromRelease stages factory.bin', async () => {
+  const { hasNonOtaDirtyFiles, syncFirmwareFromRelease } = await import('../src/updater.js');
+  assert.equal(hasNonOtaDirtyFiles(' M ota/factory.bin\n M ota/firmware.bin\n M ota/manifest.json\n'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spoolcentral-updater-factory-'));
+  try {
+    const fwBuf = Buffer.concat([Buffer.from([0xE9, 0x00]), Buffer.alloc(12000, 0x11)]);
+    const factoryBuf = Buffer.concat([Buffer.from([0xE9, 0x02]), Buffer.alloc(16000, 0x22)]);
+    const fwMd5 = crypto.createHash('md5').update(fwBuf).digest('hex');
+    const factoryMd5 = crypto.createHash('md5').update(factoryBuf).digest('hex');
+
+    const mockFetch = async url => {
+      const s = String(url);
+      if (s.includes('/releases?')) {
+        return new Response(JSON.stringify([{
+          tag_name: 'fw-v8.9',
+          name: 'SpoolCentral Node Firmware v8.9',
+          draft: false,
+          published_at: '2026-12-26T20:00:00Z',
+          body: 'Factory + Improv test',
+          assets: [
+            { name: 'firmware.bin', browser_download_url: 'https://example.test/firmware.bin', size: fwBuf.length },
+            { name: 'factory.bin', browser_download_url: 'https://example.test/factory.bin', size: factoryBuf.length },
+            { name: 'manifest.json', browser_download_url: 'https://example.test/manifest.json', size: 200 }
+          ]
+        }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (s.endsWith('/manifest.json')) {
+        return new Response(JSON.stringify({
+          version: '8.9',
+          md5: fwMd5,
+          size_bytes: fwBuf.length,
+          factory_md5: factoryMd5,
+          factory_size_bytes: factoryBuf.length,
+          improv: true
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (s.endsWith('/firmware.bin')) return new Response(fwBuf, { status: 200 });
+      if (s.endsWith('/factory.bin')) return new Response(factoryBuf, { status: 200 });
+      return new Response('not found', { status: 404 });
+    };
+
+    const res = await syncFirmwareFromRelease({ tag: 'fw-v8.9', rollout: false, otaDir: tmpDir, fetchImpl: mockFetch });
+    assert.equal(res.ok, true);
+    assert.equal(res.version, '8.9');
+    assert.equal(res.factory_staged, true);
+    assert.equal(res.factory_size_bytes, factoryBuf.length);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'factory.bin')).length, factoryBuf.length);
+
+    const savedManifest = JSON.parse(fs.readFileSync(path.join(tmpDir, 'manifest.json'), 'utf8'));
+    assert.equal(savedManifest.factory_filename, 'factory.bin');
+    assert.equal(savedManifest.factory_md5, factoryMd5);
+    assert.equal(savedManifest.improv, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test.after(async () => {

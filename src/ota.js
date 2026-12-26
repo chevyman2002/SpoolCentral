@@ -128,6 +128,8 @@ export async function buildWebFlasherManifest(otaDir = OTA_DIR) {
     name: 'SpoolCentral Smart Drybox Node',
     version,
     home_assistant_domain: 'spoolcentral',
+    improv: true,
+    new_install_improv_wait_time: 15,
     new_install_prompt_erase: true,
     binary_type: isFactory ? 'factory' : 'app',
     binary_note: isFactory
