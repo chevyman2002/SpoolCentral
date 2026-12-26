@@ -225,7 +225,7 @@ const COLORS = { black:'#1a1a1a', white:'#f2f2f2', red:'#d32f2f', blue:'#1e66d0'
 const hexFor = (hex, name) => hex || COLORS[Object.keys(COLORS).find(k => (name || '').toLowerCase().includes(k))] || '#9aa0a4';
 const sw = (h, n) => `<span class="sw" style="display:inline-block;background:${hexFor(h, n)}"></span>`;
 const fmtTime = s => s == null ? '' : s >= 3600 ? `${Math.floor(s/3600)}h ${String(Math.floor(s%3600/60)).padStart(2,'0')}m` : `${Math.max(1, Math.round(s/60))}m`;
-const ago = iso => { if (!iso) return 'never'; const s = Math.round((Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`; };
+const ago = iso => { if (!iso) return 'never'; const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)); if (s < 60) return `${s}s ago`; if (s < 3600) return `${Math.round(s/60)}m ago`; const h = Math.round(s/3600); if (h < 24) return `${h}h ago`; const d = Math.floor(h/24), remH = h % 24; return remH ? `${d}d${remH}h ago` : `${d}d ago`; };
 let tab = 'dash', timer, tempUnit = 'F', rfidEnabled = true, lastDashNodes = [], lastDashPrinters = [], lastDiscoveredNodes = [], tareProfiles = [], openAlertEditorNodeId = null, openRhEditorNodeId = null, swapSourceSlot = null, spoolFilter = 'all', locationFilter = 'all', zoneFilter = 'all', analyticsTimeframe = '7d', analyticsEnvNode = 'all', lastPreflightResult = null;
 const isStandardNodeRole = role => role === 'node';
 const isHubRole = role => !role || role === 'hub';
