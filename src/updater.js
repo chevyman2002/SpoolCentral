@@ -575,9 +575,11 @@ export async function syncFirmwareFromRelease({
   let nextSeq = 1;
   if (rollout) {
     const [[cur]] = await pool.query('SELECT cfg_seq FROM pod_config WHERE id = 1').catch(() => [[null]]);
-    nextSeq = (cur?.cfg_seq || 1) + 1;
+    const [nodes] = await pool.query('SELECT pod_id, firmware_version, cfg_seq FROM pods');
+    const maxPodSeq = nodes.reduce((m, n) => Math.max(m, Number(n.cfg_seq) || 0), 0);
+    nextSeq = Math.max(Number(cur?.cfg_seq) || 1, maxPodSeq) + 1;
+    await pool.query('INSERT IGNORE INTO pod_config (id, target_tag_url, cfg_seq) VALUES (1, NULL, 1)');
     await pool.query('UPDATE pod_config SET cfg_seq = ? WHERE id = 1', [nextSeq]);
-    const [nodes] = await pool.query('SELECT pod_id, firmware_version FROM pods');
     for (const p of nodes) {
       // Explicit tag selection allows both upgrades AND rollbacks (any version != target);
       // automatic/latest mode only upgrades strictly older nodes.
@@ -616,6 +618,69 @@ export async function syncFirmwareFromRelease({
     cfg_seq: nextSeq,
     queued_nodes: queuedNodes
   };
+}
+
+/**
+ * Queues any nodes running firmware strictly older than the currently staged local
+ * /ota/firmware.bin (e.g. when a release was staged with rollout=false, or a node
+ * reconnects on older firmware while auto-update is enabled). Never downgrades nodes.
+ */
+export async function queueOutdatedNodesForLocalOta({
+  otaDir = OTA_DIR,
+  dbPool = pool,
+  automatic = true
+} = {}) {
+  const localOta = readLocalOtaManifest(otaDir);
+  if (!localOta.is_real_binary || !localOta.version) {
+    return { ok: true, version: null, queued_nodes: 0, cfg_seq: null };
+  }
+  const [nodes] = await dbPool.query(
+    'SELECT pod_id, firmware_version, pending_ota_version, cfg_seq FROM pods ORDER BY pod_id'
+  );
+  const toQueue = nodes.filter(p => {
+    const olderThanLocal = !p.firmware_version || compareVersions(localOta.version, p.firmware_version) > 0;
+    const notAlreadyQueued = !p.pending_ota_version || compareVersions(p.pending_ota_version, localOta.version) < 0;
+    return olderThanLocal && notAlreadyQueued;
+  });
+  if (!toQueue.length) {
+    return { ok: true, version: localOta.version, queued_nodes: 0, cfg_seq: null };
+  }
+  const [[cur]] = await dbPool.query('SELECT cfg_seq, last_applied_update_json FROM pod_config WHERE id = 1').catch(() => [[null]]);
+  const maxPodSeq = nodes.reduce((m, n) => Math.max(m, Number(n.cfg_seq) || 0), 0);
+  const nextSeq = Math.max(Number(cur?.cfg_seq) || 1, maxPodSeq) + 1;
+  await dbPool.query('INSERT IGNORE INTO pod_config (id, target_tag_url, cfg_seq) VALUES (1, NULL, 1)');
+  await dbPool.query('UPDATE pod_config SET cfg_seq = ? WHERE id = 1', [nextSeq]);
+  for (const p of toQueue) {
+    await dbPool.query(
+      'UPDATE pods SET pending_ota_version = ?, cfg_seq = ? WHERE pod_id = ?',
+      [localOta.version, nextSeq, p.pod_id]
+    );
+  }
+  if (cur?.last_applied_update_json) {
+    try {
+      const parsed = JSON.parse(cur.last_applied_update_json);
+      if (
+        parsed &&
+        !parsed.dismissed &&
+        parsed.firmware?.version &&
+        compareVersions(parsed.firmware.version, localOta.version) === 0 &&
+        !parsed.firmware.queued_nodes
+      ) {
+        parsed.firmware.queued_nodes = toQueue.length;
+        if (automatic) parsed.firmware.automatic = true;
+        await dbPool.query('UPDATE pod_config SET last_applied_update_json = ? WHERE id = 1', [JSON.stringify(parsed)]);
+      }
+    } catch { /* ignore */ }
+  }
+  writeLogEntry({
+    level: 'info',
+    event: 'ota_outdated_nodes_queued',
+    version: localOta.version,
+    queued_nodes: toQueue.length,
+    cfg_seq: nextSeq,
+    automatic: Boolean(automatic)
+  });
+  return { ok: true, version: localOta.version, queued_nodes: toQueue.length, cfg_seq: nextSeq };
 }
 
 /**
@@ -699,9 +764,19 @@ export async function applyWebUpdate({
 async function runScheduledCheckAndAutoApply() {
   try {
     const status = await checkForUpdates();
-    if (status.settings.auto_update_nodes && status.firmware.release_update_available) {
-      console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing node rollout...`);
-      await syncFirmwareFromRelease({ rollout: true, automatic: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+    if (status.settings.auto_update_nodes) {
+      if (status.firmware.release_update_available) {
+        console.log(`[updater] Auto-syncing ESP32 firmware v${status.firmware.remote_version} to /ota and queuing node rollout...`);
+        await syncFirmwareFromRelease({ rollout: true, automatic: true }).catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+      } else if (status.firmware.local_is_real_binary && status.firmware.local_version) {
+        await queueOutdatedNodesForLocalOta({ automatic: true })
+          .then(r => {
+            if (r.queued_nodes > 0) {
+              console.log(`[updater] Auto-queued ${r.queued_nodes} outdated node(s) for staged local firmware v${r.version}`);
+            }
+          })
+          .catch(e => console.error('[updater] Auto local OTA queue failed:', e.message));
+      }
     }
     if (status.settings.auto_update_web && status.web.can_auto_apply) {
       console.log(`[updater] Auto-applying SpoolCentral web update (${status.web.local_commit} -> ${status.web.remote_commit})...`);
@@ -780,10 +855,23 @@ router.get('/api/updater/status', wrap(async (req, res) => {
 router.post('/api/updater/check', wrap(async (req, res) => {
   const status = await checkForUpdates();
   const autoTriggered = { web: false, firmware: false };
-  if (status.settings.auto_update_nodes && status.firmware.release_update_available) {
-    autoTriggered.firmware = true;
-    syncFirmwareFromRelease({ rollout: true, automatic: true })
-      .catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+  if (status.settings.auto_update_nodes) {
+    if (status.firmware.release_update_available) {
+      autoTriggered.firmware = true;
+      syncFirmwareFromRelease({ rollout: true, automatic: true })
+        .catch(e => console.error('[updater] Auto firmware sync failed:', e.message));
+    } else if (status.firmware.local_is_real_binary && status.firmware.local_version) {
+      const qRes = await queueOutdatedNodesForLocalOta({ automatic: true })
+        .catch(e => { console.error('[updater] Auto local OTA queue failed:', e.message); return { queued_nodes: 0 }; });
+      if (qRes.queued_nodes > 0) {
+        autoTriggered.firmware = true;
+        const liveRollout = await computeLiveFirmwareRollout(status.firmware.local_version);
+        status.firmware.outdated_nodes = liveRollout.outdated;
+        status.firmware.nodes_needing_update = liveRollout.outdated.length;
+        status.firmware.total_nodes = liveRollout.total_nodes;
+        status.firmware.upgraded_nodes = liveRollout.upgraded_nodes;
+      }
+    }
   }
   if (status.settings.auto_update_web && status.web.can_auto_apply) {
     autoTriggered.web = true;

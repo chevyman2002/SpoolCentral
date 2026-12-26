@@ -10,6 +10,7 @@ import {
   compareVersions,
   checkForUpdates,
   syncFirmwareFromRelease,
+  queueOutdatedNodesForLocalOta,
   applyWebUpdate,
   router as updaterRouter
 } from '../src/updater.js';
@@ -139,6 +140,38 @@ test('Updater: checkForUpdates, MD5-verified syncFirmwareFromRelease, applyWebUp
     const [[podRb]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
     assert.equal(podRb.pending_ota_version, '9.8');
     // Re-sync v9.9 so subsequent notice assertions verify v9.9
+    await syncFirmwareFromRelease({ tag: 'fw-v9.9', rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
+
+    // 2c. Outdated node with pending_ota_version=NULL when firmware is already staged locally (rollout=false)
+    //     gets auto-queued and cfg_seq advances past any higher per-node cfg_seq without downgrading newer nodes.
+    await pool.query("UPDATE pods SET firmware_version = '8.8', pending_ota_version = NULL, cfg_seq = 12 WHERE pod_id = ?", [testPod]);
+    await pool.query('UPDATE pod_config SET cfg_seq = 6, last_applied_update_json = ? WHERE id = 1', [
+      JSON.stringify({ firmware: { version: '9.9', queued_nodes: 0, automatic: false }, dismissed: false })
+    ]);
+    const qRes = await queueOutdatedNodesForLocalOta({ otaDir: tmpOta, automatic: true });
+    assert.equal(qRes.ok, true);
+    assert.equal(qRes.version, '9.9');
+    assert.ok(qRes.queued_nodes >= 1, 'Expected outdated node to be queued for local staged firmware');
+    assert.ok(qRes.cfg_seq >= 13, `Expected cfg_seq >= 13 (past node cfg_seq=12), got ${qRes.cfg_seq}`);
+    const [[podQueued]] = await pool.query('SELECT pending_ota_version, cfg_seq FROM pods WHERE pod_id = ?', [testPod]);
+    assert.equal(podQueued.pending_ota_version, '9.9');
+    assert.equal(Number(podQueued.cfg_seq), qRes.cfg_seq);
+    const [[cfgAfterQ]] = await pool.query('SELECT cfg_seq, last_applied_update_json FROM pod_config WHERE id = 1');
+    assert.equal(Number(cfgAfterQ.cfg_seq), qRes.cfg_seq);
+    const updatedNotice = JSON.parse(cfgAfterQ.last_applied_update_json);
+    assert.equal(updatedNotice.firmware.queued_nodes, qRes.queued_nodes);
+    assert.equal(updatedNotice.firmware.automatic, true);
+    // Calling again is idempotent (no duplicate queue)
+    const qRes2 = await queueOutdatedNodesForLocalOta({ otaDir: tmpOta, automatic: true });
+    assert.equal(qRes2.queued_nodes, 0);
+    // Node running newer firmware (10.0 > 9.9) is NEVER downgraded by queueOutdatedNodesForLocalOta
+    await pool.query("UPDATE pods SET firmware_version = '10.0', pending_ota_version = NULL WHERE pod_id = ?", [testPod]);
+    const qRes3 = await queueOutdatedNodesForLocalOta({ otaDir: tmpOta, automatic: true });
+    assert.equal(qRes3.queued_nodes, 0);
+    const [[podNewer]] = await pool.query('SELECT pending_ota_version FROM pods WHERE pod_id = ?', [testPod]);
+    assert.equal(podNewer.pending_ota_version, null);
+    // Restore testPod to v9.9 and re-sync notice for step 4 assertions
+    await pool.query("UPDATE pods SET firmware_version = '9.9', pending_ota_version = NULL WHERE pod_id = ?", [testPod]);
     await syncFirmwareFromRelease({ tag: 'fw-v9.9', rollout: true, automatic: true, otaDir: tmpOta, fetchImpl: mockFetch });
 
     // 3. Apply web update (automatic, fast-forward + npm install + exit callback + changelog notice)
