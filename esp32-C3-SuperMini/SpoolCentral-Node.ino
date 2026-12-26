@@ -1,9 +1,10 @@
 // ============================================================================
-// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.8)
+// SPOOLCENTRAL SMART PASSIVE DESICCANT DRYBOX - UNIFIED FIRMWARE (v8.9)
 // Single Binary for Hub Bridge + Nodes | ESP-NOW + SpoolCentral HTTP
 // Dual-RFID Auto-Detect: PN532 (I2C) + PN5180 (SPI, ISO15693 OpenPrintTag & ISO14443A)
+// Improv Wi-Fi Serial Provisioning (1-Click Web Flasher / install.wled.me UX)
 // ============================================================================
-#define FW_VERSION "8.8"
+#define FW_VERSION "8.9"
 
 #include <WiFi.h>
 #include <esp_now.h>
@@ -286,12 +287,277 @@ void printNetDiagnostics() {
   Serial.println("========================================");
 }
 
+// ============================================================================
+// IMPROV WI-FI SERIAL v1 PROVISIONING (WLED / ESP Web Tools Native Setup)
+// Enables configuring Wi-Fi directly inside Chrome/Edge right after USB flash.
+// ============================================================================
+static const uint8_t IMPROV_HEADER[6] = {'I', 'M', 'P', 'R', 'O', 'V'};
+static const uint8_t IMPROV_VERSION = 0x01;
+static const uint8_t IMPROV_TYPE_CURRENT_STATE = 0x01;
+static const uint8_t IMPROV_TYPE_ERROR_STATE   = 0x02;
+static const uint8_t IMPROV_TYPE_RPC_CMD       = 0x03;
+static const uint8_t IMPROV_TYPE_RPC_RESULT    = 0x04;
+
+static const uint8_t IMPROV_STATE_READY        = 0x02;
+static const uint8_t IMPROV_STATE_PROVISIONING = 0x03;
+static const uint8_t IMPROV_STATE_PROVISIONED  = 0x04;
+
+static const uint8_t IMPROV_ERR_NONE           = 0x00;
+static const uint8_t IMPROV_ERR_INVALID_RPC    = 0x01;
+static const uint8_t IMPROV_ERR_UNKNOWN_RPC    = 0x02;
+static const uint8_t IMPROV_ERR_UNABLE_CONNECT = 0x03;
+
+static const uint8_t IMPROV_CMD_WIFI_SETTINGS  = 0x01;
+static const uint8_t IMPROV_CMD_GET_STATE      = 0x02;
+static const uint8_t IMPROV_CMD_GET_INFO       = 0x03;
+static const uint8_t IMPROV_CMD_GET_NETWORKS   = 0x04;
+
+unsigned long improvRebootAtMs = 0;
+
+void scanWifiNetworks();
+void saveConfig();
+
+void improvSendPacket(uint8_t type, const uint8_t *payload, uint8_t len) {
+  uint8_t sum = 0;
+  uint8_t hdr[9];
+  memcpy(hdr, IMPROV_HEADER, 6);
+  hdr[6] = IMPROV_VERSION;
+  hdr[7] = type;
+  hdr[8] = len;
+  for (int i = 0; i < 9; i++) sum += hdr[i];
+  for (uint8_t i = 0; i < len; i++) sum += payload[i];
+  Serial.write(hdr, 9);
+  if (len > 0 && payload) Serial.write(payload, len);
+  Serial.write(sum);
+  Serial.write((uint8_t)'\n');
+}
+
+void improvSendState(uint8_t state) {
+  improvSendPacket(IMPROV_TYPE_CURRENT_STATE, &state, 1);
+}
+
+void improvSendError(uint8_t err) {
+  improvSendPacket(IMPROV_TYPE_ERROR_STATE, &err, 1);
+}
+
+void improvSendRpcResult(uint8_t cmd, const std::vector<String> &items) {
+  uint8_t buf[240];
+  uint8_t dataLen = 0;
+  for (const auto &s : items) {
+    size_t sl = s.length();
+    if (sl > 64) sl = 64;
+    if ((size_t)(2 + dataLen + 1 + sl) > sizeof(buf)) break;
+    buf[2 + dataLen] = (uint8_t)sl;
+    if (sl > 0) memcpy(&buf[2 + dataLen + 1], s.c_str(), sl);
+    dataLen += (uint8_t)(1 + sl);
+  }
+  buf[0] = cmd;
+  buf[1] = dataLen;
+  improvSendPacket(IMPROV_TYPE_RPC_RESULT, buf, (uint8_t)(2 + dataLen));
+}
+
+bool improvIsProvisioned() {
+  return (WiFi.status() == WL_CONNECTED && strlen(cfg.wifiSsid) > 0);
+}
+
+String improvDeviceUrl() {
+  return "http://" + WiFi.localIP().toString() + "/";
+}
+
+void improvHandleRpc(const uint8_t *data, uint8_t len) {
+  if (len < 2) {
+    improvSendError(IMPROV_ERR_INVALID_RPC);
+    return;
+  }
+  uint8_t cmd = data[0];
+  uint8_t argsLen = data[1];
+  if ((size_t)(2 + argsLen) > len) {
+    improvSendError(IMPROV_ERR_INVALID_RPC);
+    return;
+  }
+
+  if (cmd == IMPROV_CMD_GET_STATE) {
+    improvSendError(IMPROV_ERR_NONE);
+    if (improvIsProvisioned()) {
+      improvSendState(IMPROV_STATE_PROVISIONED);
+      improvSendRpcResult(cmd, { improvDeviceUrl() });
+    } else {
+      improvSendState(IMPROV_STATE_READY);
+    }
+    return;
+  }
+
+  if (cmd == IMPROV_CMD_GET_INFO) {
+    improvSendError(IMPROV_ERR_NONE);
+    improvSendRpcResult(cmd, {
+      "SpoolCentral",
+      FW_VERSION,
+      "ESP32-C3",
+      cfg.displayName[0] ? String(cfg.displayName) : String(cfg.nodeName)
+    });
+    return;
+  }
+
+  if (cmd == IMPROV_CMD_GET_NETWORKS) {
+    improvSendError(IMPROV_ERR_NONE);
+    if (setupPortalActive) {
+      WiFi.mode(WIFI_AP_STA);
+      delay(80);
+      WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    }
+    scanWifiNetworks();
+    size_t sent = 0;
+    for (const auto &net : scannedNets) {
+      if (sent >= 15) break;
+      improvSendRpcResult(cmd, {
+        String(net.ssid),
+        String(net.rssi),
+        net.encrypted ? "YES" : "NO"
+      });
+      sent++;
+    }
+    improvSendRpcResult(cmd, {}); // Empty terminator ends scan list
+    return;
+  }
+
+  if (cmd == IMPROV_CMD_WIFI_SETTINGS) {
+    if (argsLen < 2) {
+      improvSendError(IMPROV_ERR_INVALID_RPC);
+      return;
+    }
+    uint8_t ssidLen = data[2];
+    if (ssidLen == 0 || ssidLen > 32 || (size_t)(1 + ssidLen + 1) > argsLen) {
+      improvSendError(IMPROV_ERR_INVALID_RPC);
+      return;
+    }
+    uint8_t passLen = data[3 + ssidLen];
+    if (passLen > 64 || (size_t)(1 + ssidLen + 1 + passLen) > argsLen) {
+      improvSendError(IMPROV_ERR_INVALID_RPC);
+      return;
+    }
+    char ssid[33] = {0};
+    char pass[65] = {0};
+    memcpy(ssid, &data[3], ssidLen);
+    if (passLen > 0) memcpy(pass, &data[4 + ssidLen], passLen);
+
+    improvSendError(IMPROV_ERR_NONE);
+    improvSendState(IMPROV_STATE_PROVISIONING);
+
+    WiFi.mode(setupPortalActive ? WIFI_AP_STA : WIFI_STA);
+    delay(50);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    esp_wifi_set_max_tx_power(34);
+    WiFi.disconnect(false, false);
+    delay(100);
+    WiFi.begin(ssid, pass);
+
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 15000UL) {
+      delay(100);
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(false);
+      esp_wifi_set_ps(WIFI_PS_NONE);
+      cfg.isHub = true;
+      strlcpy(cfg.wifiSsid, ssid, sizeof(cfg.wifiSsid));
+      strlcpy(cfg.wifiPass, pass, sizeof(cfg.wifiPass));
+      saveConfig();
+
+      improvSendState(IMPROV_STATE_PROVISIONED);
+      improvSendRpcResult(cmd, { improvDeviceUrl() });
+      // Allow browser to click "Visit Device", then reboot cleanly into full Hub mode
+      if (setupPortalActive) {
+        improvRebootAtMs = millis() + 4000UL;
+      }
+    } else {
+      WiFi.disconnect(false, false);
+      improvSendError(IMPROV_ERR_UNABLE_CONNECT);
+      improvSendState(IMPROV_STATE_READY);
+    }
+    return;
+  }
+
+  improvSendError(IMPROV_ERR_UNKNOWN_RPC);
+}
+
 void handleSerialCommands() {
   static char cmdBuf[64];
   static size_t cmdIdx = 0;
 
+  // Binary Improv Serial frame parser state
+  static uint8_t impPos = 0;      // 0..5 header, 6 ver, 7 type, 8 len, 9.. payload, checksum
+  static uint8_t impType = 0;
+  static uint8_t impLen = 0;
+  static uint8_t impSum = 0;
+  static uint8_t impPayload[140];
+  static unsigned long impLastByteMs = 0;
+
+  if (impPos > 0 && (millis() - impLastByteMs) > 1000UL) {
+    impPos = 0;
+  }
+
   while (Serial.available() > 0) {
-    char c = (char)Serial.read();
+    uint8_t b = (uint8_t)Serial.read();
+    impLastByteMs = millis();
+
+    // Advance Improv binary frame parser
+    if (impPos < 6) {
+      if (b == IMPROV_HEADER[impPos]) {
+        if (impPos == 0) impSum = 0;
+        impSum += b;
+        impPos++;
+        continue;
+      }
+      if (impPos > 0) {
+        // Replay false prefix mismatch safely into CLI parser
+        impPos = 0;
+        if (b == IMPROV_HEADER[0]) {
+          impSum = b;
+          impPos = 1;
+          continue;
+        }
+      }
+    } else if (impPos == 6) {
+      if (b == IMPROV_VERSION) {
+        impSum += b;
+        impPos = 7;
+      } else {
+        impPos = 0;
+      }
+      continue;
+    } else if (impPos == 7) {
+      impType = b;
+      impSum += b;
+      impPos = 8;
+      continue;
+    } else if (impPos == 8) {
+      impLen = b;
+      impSum += b;
+      if (impLen > sizeof(impPayload)) {
+        impPos = 0;
+      } else {
+        impPos = 9;
+      }
+      continue;
+    } else if (impPos >= 9 && impPos < (9 + impLen)) {
+      impPayload[impPos - 9] = b;
+      impSum += b;
+      impPos++;
+      continue;
+    } else if (impPos == (9 + impLen)) {
+      uint8_t expected = impSum;
+      impPos = 0;
+      if (b == expected && impType == IMPROV_TYPE_RPC_CMD) {
+        improvHandleRpc(impPayload, impLen);
+      }
+      continue;
+    }
+
+    // Standard printable ASCII serial commands (debug / status)
+    char c = (char)b;
     if (c == '\r' || c == '\n') {
       cmdBuf[cmdIdx] = '\0';
       String cmd = String(cmdBuf);
@@ -308,7 +574,7 @@ void handleSerialCommands() {
       } else if (cmd.length() > 0) {
         Serial.printf("Unknown command '%s'. Commands: debug (d), status\n", cmd.c_str());
       }
-    } else if (cmdIdx < sizeof(cmdBuf) - 1) {
+    } else if (c >= 0x20 && c < 0x7F && cmdIdx < sizeof(cmdBuf) - 1) {
       cmdBuf[cmdIdx++] = c;
     }
   }
@@ -2178,6 +2444,14 @@ void setup() {
 
 void loop() {
   handleSerialCommands();
+
+  if (improvRebootAtMs > 0 && (long)(millis() - improvRebootAtMs) >= 0) {
+    improvRebootAtMs = 0;
+    dnsServer.stop();
+    WiFi.softAPdisconnect(true);
+    delay(150);
+    ESP.restart();
+  }
 
   if (setupPortalActive) {
     static unsigned long lastPortalOledMs = 0;

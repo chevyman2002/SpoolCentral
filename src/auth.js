@@ -480,6 +480,8 @@ const PUBLIC_API_PATHS = new Set([
   '/api/auth/logout',
   '/api/auth/mfa/verify',
   '/api/v1/health',
+  '/api/ota/info',
+  '/api/ota/web-manifest.json',
   '/api/nodes/telemetry',
   '/api/nodes/heartbeat'
 ]);
