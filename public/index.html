@@ -4286,15 +4286,22 @@ async function viewPrePrint() {
       ${embHtml}
       ${converter3mfHtml}
       ${rep.format !== 'bgcode' ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
-        <b>🛠️ Auto-Fix &amp; Download Repaired ${isMesh ? 'STL' : 'G-code'}</b>
+        <b>🛠️ Auto-Fix &amp; Download Repaired ${isMesh ? 'Model (.3mf / .stl)' : 'G-code'}</b>
         ${isMesh ? `
           <label style="display:flex;align-items:center;margin-top:6px"><input type="checkbox" id="scnOptOutliers" checked> Strip stray floating outlier vertices &amp; bad triangles</label>
           <label style="display:flex;align-items:center;margin-top:4px"><input type="checkbox" id="scnOptScale"${isFail || isWarn ? ' checked' : ''}> Uniformly scale down to fit ${esc(pr.name)} (with 3 mm Z-ceiling margin)</label>
+          ${is3mf ? `<div class="mute" style="font-size:.8rem;margin-top:5px">Export as <b>.3mf</b> to keep painted colors, per-part extruders, and slicer settings, or <b>.stl</b> for geometry only.</div>` : ''}
         ` : `
           <label style="display:flex;align-items:center;margin-top:6px"><input type="checkbox" id="scnOptMargin" checked> Clamp Z lifts safely below ceiling (with ${pr.z_safe_margin_mm ?? 2} mm margin), clamp X/Y bounds &amp; cap Z feedrate</label>
         `}
         <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
-          <button type="button" class="${is3mf ? 's' : 'p'}" id="scnRepairBtn">⬇️ Auto-Fix &amp; Download ${isMesh ? '_FIXED.stl' : '_FIXED.gcode'}</button>
+          ${isMesh
+            ? (is3mf
+              ? `<button type="button" class="p" id="scnRepair3mfBtn">⬇️ Auto-Fix &amp; Download _FIXED.3mf (Keep Colors)</button>
+                 <button type="button" class="s" id="scnRepairStlBtn">⬇️ Auto-Fix &amp; Download _FIXED.stl</button>`
+              : `<button type="button" class="p" id="scnRepairStlBtn">⬇️ Auto-Fix &amp; Download _FIXED.stl</button>
+                 <button type="button" class="s" id="scnRepair3mfBtn">⬇️ Auto-Fix &amp; Download _FIXED.3mf</button>`)
+            : `<button type="button" class="p" id="scnRepairBtn">⬇️ Auto-Fix &amp; Download _FIXED.gcode</button>`}
           <span id="scnRepairMsg" class="okmsg" style="font-size:.84rem"></span>
         </div>
       </div>` : ''}`;
@@ -4345,46 +4352,67 @@ async function viewPrePrint() {
       };
     }
 
-    if ($('#scnRepairBtn')) {
-      $('#scnRepairBtn').onclick = async () => {
-        const btn = $('#scnRepairBtn');
-        btn.disabled = true;
-        $('#scnRepairMsg').textContent = 'Repairing file...';
-        try {
-          const hdrs = getScannerHeaders();
-          if (isMesh) {
-            hdrs['X-Strip-Outliers'] = $('#scnOptOutliers')?.checked ? 'true' : 'false';
-            hdrs['X-Scale-To-Fit'] = $('#scnOptScale')?.checked ? 'true' : 'false';
-          } else {
-            hdrs['X-Preserve-Z-Margin'] = $('#scnOptMargin')?.checked ? 'true' : 'false';
-          }
-          const resp = await fetch('/api/scanner/repair', {
-            method: 'POST',
-            headers: hdrs,
-            body: await scannerSelectedFile.arrayBuffer()
-          });
-          if (!resp.ok) {
-            const errJ = await resp.json().catch(() => ({}));
-            throw new Error(errJ.error || `HTTP ${resp.status}`);
-          }
-          const blob = await resp.blob();
-          const disp = resp.headers.get('Content-Disposition') || '';
-          const dlName = disp.match(/filename="([^"]+)"/)?.[1] || (isMesh ? 'repaired_FIXED.stl' : 'repaired_FIXED.gcode');
-          const sumRaw = resp.headers.get('X-Repair-Summary');
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = dlName;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-          $('#scnRepairMsg').textContent = sumRaw ? `Downloaded ${dlName} (${sumRaw})` : `Downloaded ${dlName}`;
-        } catch (e) {
-          $('#scnErr').textContent = `Repair failed: ${e.message}`;
-          $('#scnRepairMsg').textContent = '';
-        } finally {
-          btn.disabled = false;
+    const runRepairDownload = async (outputFormat, activeBtn) => {
+      const btns = ['#scnRepairBtn', '#scnRepair3mfBtn', '#scnRepairStlBtn'].map(s => $(s)).filter(Boolean);
+      btns.forEach(b => { b.disabled = true; });
+      $('#scnErr').textContent = '';
+      $('#scnRepairMsg').textContent = outputFormat === '3mf'
+        ? 'Repairing 3MF & preserving colors...'
+        : (outputFormat === 'stl' ? 'Repairing STL...' : 'Repairing file...');
+      try {
+        const hdrs = getScannerHeaders();
+        if (isMesh) {
+          hdrs['X-Strip-Outliers'] = $('#scnOptOutliers')?.checked ? 'true' : 'false';
+          hdrs['X-Scale-To-Fit'] = $('#scnOptScale')?.checked ? 'true' : 'false';
+          if (outputFormat) hdrs['X-Output-Format'] = outputFormat;
+        } else {
+          hdrs['X-Preserve-Z-Margin'] = $('#scnOptMargin')?.checked ? 'true' : 'false';
         }
-      };
-    }
+        const resp = await fetch('/api/scanner/repair', {
+          method: 'POST',
+          headers: hdrs,
+          body: await scannerSelectedFile.arrayBuffer()
+        });
+        if (!resp.ok) {
+          const errJ = await resp.json().catch(() => ({}));
+          throw new Error(errJ.error || `HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const disp = resp.headers.get('Content-Disposition') || '';
+        const fallbackName = outputFormat === '3mf' ? 'repaired_FIXED.3mf' : (isMesh ? 'repaired_FIXED.stl' : 'repaired_FIXED.gcode');
+        const dlName = disp.match(/filename="([^"]+)"/)?.[1] || fallbackName;
+        const sumRaw = resp.headers.get('X-Repair-Summary');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = dlName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        if (sumRaw) {
+          try {
+            const sum = JSON.parse(sumRaw);
+            const parts = [];
+            if (sum.removed_bad_triangles != null) parts.push(`${sum.removed_bad_triangles} bad removed`);
+            if (sum.removed_outlier_triangles != null) parts.push(`${sum.removed_outlier_triangles} outlier removed`);
+            if (sum.remapped_painted_triangles) parts.push(`${sum.remapped_painted_triangles} painted faces kept`);
+            if (sum.applied_scale_pct != null) parts.push(`scale ${sum.applied_scale_pct}%`);
+            $('#scnRepairMsg').textContent = `Downloaded ${dlName}${parts.length ? ` (${parts.join(', ')})` : ''}`;
+          } catch {
+            $('#scnRepairMsg').textContent = `Downloaded ${dlName} (${sumRaw})`;
+          }
+        } else {
+          $('#scnRepairMsg').textContent = `Downloaded ${dlName}`;
+        }
+      } catch (e) {
+        $('#scnErr').textContent = `Repair failed: ${e.message}`;
+        $('#scnRepairMsg').textContent = '';
+      } finally {
+        btns.forEach(b => { b.disabled = false; });
+        if (activeBtn) activeBtn.focus();
+      }
+    };
+    if ($('#scnRepairBtn')) $('#scnRepairBtn').onclick = () => runRepairDownload(null, $('#scnRepairBtn'));
+    if ($('#scnRepair3mfBtn')) $('#scnRepair3mfBtn').onclick = () => runRepairDownload('3mf', $('#scnRepair3mfBtn'));
+    if ($('#scnRepairStlBtn')) $('#scnRepairStlBtn').onclick = () => runRepairDownload('stl', $('#scnRepairStlBtn'));
   };
 
   if (scannerSelectedFile) setPickedFile(scannerSelectedFile);

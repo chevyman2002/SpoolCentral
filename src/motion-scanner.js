@@ -883,18 +883,35 @@ export function repairMeshToBinaryStl(triangles, envelope, options = {}) {
   const bedCenterX = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
   const bedCenterY = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
-  const outBuf = Buffer.alloc(84 + clean.length * 50);
-  outBuf.write(`SpoolCentral Repaired STL (${envelope.id})`.slice(0, 80), 0, 'ascii');
-  outBuf.writeUInt32LE(clean.length, 80);
-
-  let off = 84;
+  // Transform and snap to exact IEEE-754 float32 BEFORE final degenerate check so
+  // slivers that collapse during float32 serialization are dropped instead of exported.
+  const kept = [];
   for (const [v0, v1, v2] of clean) {
     const tx = v => [
-      (v[0] - midX) * scale + (centerBed ? bedCenterX : midX),
-      (v[1] - midY) * scale + (centerBed ? bedCenterY : midY),
-      (v[2] - (dropToBed ? minZ : 0)) * scale
+      Math.fround((v[0] - midX) * scale + (centerBed ? bedCenterX : midX)),
+      Math.fround((v[1] - midY) * scale + (centerBed ? bedCenterY : midY)),
+      Math.fround((v[2] - (dropToBed ? minZ : 0)) * scale)
     ];
     const p0 = tx(v0), p1 = tx(v1), p2 = tx(v2);
+    if (
+      !Number.isFinite(p0[0]) || !Number.isFinite(p0[1]) || !Number.isFinite(p0[2]) ||
+      !Number.isFinite(p1[0]) || !Number.isFinite(p1[1]) || !Number.isFinite(p1[2]) ||
+      !Number.isFinite(p2[0]) || !Number.isFinite(p2[1]) || !Number.isFinite(p2[2]) ||
+      triangleAreaSq(p0, p1, p2) < 1e-12
+    ) {
+      removedBad++;
+      continue;
+    }
+    kept.push([p0, p1, p2]);
+  }
+  if (!kept.length) throw httpError(400, 'No valid triangles remained after float32 mesh repair.');
+
+  const outBuf = Buffer.alloc(84 + kept.length * 50);
+  outBuf.write(`SpoolCentral Repaired STL (${envelope.id})`.slice(0, 80), 0, 'ascii');
+  outBuf.writeUInt32LE(kept.length, 80);
+
+  let off = 84;
+  for (const [p0, p1, p2] of kept) {
     const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
     const bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2];
     let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
@@ -920,7 +937,134 @@ export function repairMeshToBinaryStl(triangles, envelope, options = {}) {
   return {
     buffer: outBuf,
     stats: {
-      triangles_out: clean.length,
+      output_format: 'stl',
+      triangles_out: kept.length,
+      removed_bad_triangles: removedBad,
+      removed_outlier_triangles: removedOutliers,
+      applied_scale_pct: +(scale * 100).toFixed(2),
+      dropped_to_bed: dropToBed,
+      centered_on_bed: centerBed,
+      new_size_mm: [+(sizeX * scale).toFixed(2), +(sizeY * scale).toFixed(2), +(sizeZ * scale).toFixed(2)]
+    }
+  };
+}
+
+export function repairMeshTo3mf(triangles, envelope, options = {}) {
+  const scan = scanMeshTriangles(triangles, envelope, 'stl', 'repair.stl');
+  const stripOutliers = options.strip_outliers !== false && Boolean(scan.outlier_bounds);
+  const dropToBed = options.drop_to_bed !== false;
+  const centerBed = options.center_bed !== false;
+  const scaleToFit = Boolean(options.scale_to_fit);
+  const ob = scan.outlier_bounds;
+
+  let removedBad = 0;
+  let removedOutliers = 0;
+  const clean = [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+
+  for (const tri of triangles) {
+    const [v0, v1, v2] = tri;
+    const finite =
+      Number.isFinite(v0[0]) && Number.isFinite(v0[1]) && Number.isFinite(v0[2]) &&
+      Number.isFinite(v1[0]) && Number.isFinite(v1[1]) && Number.isFinite(v1[2]) &&
+      Number.isFinite(v2[0]) && Number.isFinite(v2[1]) && Number.isFinite(v2[2]);
+    if (!finite || triangleAreaSq(v0, v1, v2) < 1e-12) {
+      removedBad++;
+      continue;
+    }
+    if (stripOutliers && ob) {
+      const outside = [v0, v1, v2].some(v =>
+        v[0] < ob.min_x || v[0] > ob.max_x ||
+        v[1] < ob.min_y || v[1] > ob.max_y ||
+        v[2] < ob.min_z || v[2] > ob.max_z
+      );
+      if (outside) {
+        removedOutliers++;
+        continue;
+      }
+    }
+    clean.push(tri);
+    for (const v of tri) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+  }
+  if (!clean.length) throw httpError(400, 'No valid triangles remained after cleaning mesh.');
+
+  const sizeX = maxX - minX, sizeY = maxY - minY, sizeZ = maxZ - minZ;
+  let scale = 1.0;
+  if (scaleToFit) {
+    const safeW = Math.max(10, (envelope.x_max - Math.max(0, envelope.x_min)) - 2.0);
+    const safeD = Math.max(10, (envelope.y_max - Math.max(0, envelope.y_min)) - 2.0);
+    const safeH = Math.max(10, envelope.z_max - Math.max(3.0, envelope.z_safe_margin_mm + 1.0));
+    scale = Math.min(1.0, sizeX > safeW ? safeW / sizeX : 1.0, sizeY > safeD ? safeD / sizeY : 1.0, sizeZ > safeH ? safeH / sizeZ : 1.0);
+  }
+  const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
+  const bedCx = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
+  const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
+
+  const vertMap = new Map();
+  const vLines = [];
+  const tLines = [];
+  const addRoundedVert = p => {
+    const key = `${p[0].toFixed(4)}|${p[1].toFixed(4)}|${p[2].toFixed(4)}`;
+    if (vertMap.has(key)) return vertMap.get(key);
+    const idx = vLines.length;
+    vertMap.set(key, idx);
+    vLines.push(`<vertex x="${p[0].toFixed(4)}" y="${p[1].toFixed(4)}" z="${p[2].toFixed(4)}"/>`);
+    return idx;
+  };
+  const roundPt = v => [
+    Number(((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4)),
+    Number(((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4)),
+    Number(((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4))
+  ];
+  for (const [v0, v1, v2] of clean) {
+    const p0 = roundPt(v0), p1 = roundPt(v1), p2 = roundPt(v2);
+    if (triangleAreaSq(p0, p1, p2) < 1e-12) {
+      removedBad++;
+      continue;
+    }
+    const i0 = addRoundedVert(p0), i1 = addRoundedVert(p1), i2 = addRoundedVert(p2);
+    tLines.push(`<triangle v1="${i0}" v2="${i1}" v3="${i2}"/>`);
+  }
+  if (!tLines.length) throw httpError(400, 'No valid triangles remained after 3MF mesh repair.');
+
+  const modelName = xmlEsc(options.name || 'RepairedModel');
+  const modelXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+    '<metadata name="Application">SpoolCentral 3MF Repair</metadata>',
+    '<resources>',
+    `<object id="1" name="${modelName}" type="model"><mesh><vertices>${vLines.join('')}</vertices><triangles>${tLines.join('')}</triangles></mesh></object>`,
+    '</resources>',
+    '<build><item objectid="1"/></build>',
+    '</model>'
+  ].join('\n');
+
+  const zipFiles = {
+    '[Content_Types].xml': [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+      '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>',
+      '</Types>'
+    ].join('\n'),
+    '_rels/.rels': [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+      '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>',
+      '</Relationships>'
+    ].join('\n'),
+    '3D/3dmodel.model': modelXml
+  };
+
+  return {
+    buffer: buildZipBuffer(zipFiles),
+    stats: {
+      output_format: '3mf',
+      triangles_out: tLines.length,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
       applied_scale_pct: +(scale * 100).toFixed(2),
@@ -1769,7 +1913,6 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       let nextPaint = t.paintHex;
       if (nextPaint) {
         nextPaint = remapPaintColorHex(nextPaint, toolMap).hex;
-        remappedPainted++;
       }
       newTris.push({ v1: addVert(t.v1), v2: addVert(t.v2), v3: addVert(t.v3), paintHex: nextPaint });
     }
@@ -1802,6 +1945,45 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const bedCx = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
   const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
+  // Apply final transform + .toFixed(4) rounding BEFORE exporting, and drop any sliver
+  // triangles that collapse to zero-area after decimal serialization.
+  const finalObjects = [];
+  for (const co of cleanedObjects) {
+    const roundedVerts = co.vertices.map(v => [
+      Number(((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4)),
+      Number(((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4)),
+      Number(((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4))
+    ]);
+    const keptTris = [];
+    const usedVertMap = new Map();
+    const compactVerts = [];
+    const mapVert = idx => {
+      if (usedVertMap.has(idx)) return usedVertMap.get(idx);
+      const ni = compactVerts.length;
+      compactVerts.push(roundedVerts[idx]);
+      usedVertMap.set(idx, ni);
+      return ni;
+    };
+    for (const t of co.tris) {
+      const p0 = roundedVerts[t.v1], p1 = roundedVerts[t.v2], p2 = roundedVerts[t.v3];
+      if (!p0 || !p1 || !p2 || triangleAreaSq(p0, p1, p2) < 1e-12) {
+        removedBad++;
+        continue;
+      }
+      if (t.paintHex) remappedPainted++;
+      keptTris.push({ v1: mapVert(t.v1), v2: mapVert(t.v2), v3: mapVert(t.v3), paintHex: t.paintHex });
+    }
+    if (keptTris.length) {
+      finalObjects.push({
+        ...co,
+        id: finalObjects.length + 1,
+        vertices: compactVerts,
+        tris: keptTris
+      });
+    }
+  }
+  if (!finalObjects.length) throw httpError(400, 'No valid geometry remained after rounding 3MF coordinates.');
+
   // Build universal 3D/3dmodel.model with target slicer's paint attribute!
   // For PrusaSlicer: emits a complete PrusaSlicer 2.9.0 project package (Application=PrusaSlicer-2.9.0,
   // slic3rpe:Version3mf=1, slic3rpe:MmPaintingVersion=1, slic3rpe:mmu_segmentation, Slic3r_PE_model.config
@@ -1812,9 +1994,9 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const paintAttrName = targetSlicer === 'prusa' ? 'slic3rpe:mmu_segmentation' : (targetSlicer === 'generic' ? null : 'paint_color');
   const xmlnsExtra = targetSlicer === 'prusa' ? ' xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"' : '';
 
-  // Group cleanedObjects by root build item so multi-part assemblies keep locked 3D alignment
+  // Group finalObjects by root build item so multi-part assemblies keep locked 3D alignment
   const groups = new Map();
-  for (const co of cleanedObjects) {
+  for (const co of finalObjects) {
     if (!groups.has(co.groupIdx)) groups.set(co.groupIdx, []);
     groups.get(co.groupIdx).push(co);
   }
@@ -1824,12 +2006,7 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const ps3ObjectsJson = [];
   const prusaModelCfgObjects = [];
 
-  const formatVertexLine = v => {
-    const x = ((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4);
-    const y = ((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4);
-    const z = ((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4);
-    return `<vertex x="${x}" y="${y}" z="${z}"/>`;
-  };
+  const formatVertexLine = v => `<vertex x="${v[0].toFixed(4)}" y="${v[1].toFixed(4)}" z="${v[2].toFixed(4)}"/>`;
 
   if (targetSlicer === 'prusa') {
     // PrusaSlicer 2.9 / 3.0 legacy project format: concatenate all volumes of each build-item assembly
@@ -1873,8 +2050,8 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       });
     }
   } else {
-    let nextObjId = cleanedObjects.length + 1;
-    for (const co of cleanedObjects) {
+    let nextObjId = finalObjects.length + 1;
+    for (const co of finalObjects) {
       const vLines = co.vertices.map(formatVertexLine);
       const tLines = co.tris.map(t => {
         const pAttr = (paintAttrName && t.paintHex) ? ` ${paintAttrName}="${t.paintHex}"` : '';
@@ -1947,7 +2124,7 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   // Reorder target filament_colour & filament_type arrays according to custom toolMap!
   const targetSlotCount = Math.max(
     meta.tools.length,
-    ...cleanedObjects.map(o => o.extruder),
+    ...finalObjects.map(o => o.extruder),
     ...Object.values(toolMap).map(Number).filter(Number.isFinite)
   );
   const prusaHw = targetSlicer === 'prusa'
@@ -2056,11 +2233,11 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       '<config>',
       ...ps3ObjectsJson.map(po => {
         if (po.volumes.length === 1) {
-          const co = cleanedObjects.find(c => c.id === po.id) || { name: `Object_${po.id}`, extruder: po.object_settings.extruder };
+          const co = finalObjects.find(c => c.id === po.id) || { name: `Object_${po.id}`, extruder: po.object_settings.extruder };
           return `  <object id="${po.id}">\n    <metadata key="name" value="${xmlEsc(co.name)}"/>\n    <metadata key="extruder" value="${co.extruder}"/>\n  </object>`;
         }
         const partBlocks = po.volumes.map(v => {
-          const co = cleanedObjects.find(c => c.id === v.id) || { name: `Part_${v.id}`, extruder: v.volume_settings.extruder };
+          const co = finalObjects.find(c => c.id === v.id) || { name: `Part_${v.id}`, extruder: v.volume_settings.extruder };
           return `    <part id="${v.id}" subtype="normal_part">\n      <metadata key="name" value="${xmlEsc(co.name)}"/>\n      <metadata key="extruder" value="${co.extruder}"/>\n    </part>`;
         }).join('\n');
         return `  <object id="${po.id}">\n    <metadata key="extruder" value="${po.object_settings.extruder}"/>\n${partBlocks}\n  </object>`;
@@ -2078,9 +2255,11 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   return {
     buffer: buildZipBuffer(zipFiles),
     stats: {
+      output_format: '3mf',
       source_slicer: meta.source_slicer,
       target_slicer: targetSlicer,
-      objects_out: targetSlicer === 'prusa' ? prusaModelCfgObjects.length : cleanedObjects.length,
+      objects_out: targetSlicer === 'prusa' ? prusaModelCfgObjects.length : finalObjects.length,
+      triangles_out: finalObjects.reduce((sum, o) => sum + o.tris.length, 0),
       remapped_painted_triangles: remappedPainted,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
@@ -2290,6 +2469,44 @@ router.post('/api/scanner/repair', rawFileParser, wrap(async (req, res) => {
   }
 
   if (ext === 'stl' || ext === '3mf') {
+    const rawOutFmt = String(req.headers['x-output-format'] || '').trim().toLowerCase();
+    const outputFormat = (rawOutFmt === '3mf' || rawOutFmt === 'stl') ? rawOutFmt : (ext === '3mf' ? '3mf' : 'stl');
+
+    if (outputFormat === '3mf') {
+      let repaired;
+      if (ext === '3mf') {
+        const meta = inspect3mfMetadata(buf);
+        const reqTarget = String(req.headers['x-target-slicer'] || '').trim().toLowerCase();
+        const targetSlicer = ['prusa', 'bambu', 'orca', 'generic'].includes(reqTarget)
+          ? reqTarget
+          : (meta.source_slicer || 'prusa');
+        let toolMap = {};
+        if (req.headers['x-tool-map-json']) {
+          try { toolMap = JSON.parse(String(req.headers['x-tool-map-json'])); } catch { /* ignore */ }
+        }
+        repaired = convert3mfBuffer(buf, envelope, {
+          target_slicer: targetSlicer,
+          tool_map: toolMap,
+          scale_to_fit: scaleToFit,
+          strip_outliers: stripOutliers,
+          drop_to_bed: true,
+          center_bed: true
+        });
+      } else {
+        repaired = repairMeshTo3mf(parseStlTriangles(buf).triangles, envelope, {
+          name: baseName,
+          scale_to_fit: scaleToFit,
+          strip_outliers: stripOutliers,
+          drop_to_bed: true,
+          center_bed: true
+        });
+      }
+      res.setHeader('Content-Type', 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}_FIXED.3mf"`);
+      res.setHeader('X-Repair-Summary', JSON.stringify(repaired.stats));
+      return res.send(repaired.buffer);
+    }
+
     const triangles = ext === 'stl' ? parseStlTriangles(buf).triangles : parse3mfBuffer(buf).triangles;
     const repaired = repairMeshToBinaryStl(triangles, envelope, {
       scale_to_fit: scaleToFit,
