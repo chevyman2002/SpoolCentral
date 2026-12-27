@@ -605,6 +605,70 @@ test('Auto-Fix exports repaired 3MF preserving colors, exports STL on demand, an
   }
 });
 
+test('Multi-volume Prusa 3MF preserves all volume extruders/names on repair and ignores unused slots when picking MMU3 vs INDX8T', async () => {
+  // 1. Bambu 3MF with 5 filament slots where ONLY Tool 1 (Blue) and Tool 3 (Black) are used in geometry.
+  //    Mapping unused Tools 4/5 to Slots 6/7 must NOT force COREONE_INDX8T over COREONEMMU3!
+  const bambuXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <model unit="millimeter">
+    <resources>
+      <object id="1" type="model"><mesh>
+        <vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/></vertices>
+        <triangles><triangle v1="0" v2="2" v3="1" paint_color="0C"/><triangle v1="0" v2="3" v3="2"/></triangles>
+      </mesh></object>
+      <object id="2" type="model"><mesh>
+        <vertices><vertex x="0" y="0" z="1"/><vertex x="10" y="0" z="1"/><vertex x="10" y="10" z="1"/><vertex x="0" y="10" z="1"/></vertices>
+        <triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/></triangles>
+      </mesh></object>
+      <object id="3" type="model"><components>
+        <component objectid="1"/><component objectid="2"/>
+      </components></object>
+    </resources>
+    <build><item objectid="3"/></build>
+  </model>`;
+
+  const bambuZip = makeMinimalZip({
+    '3D/3dmodel.model': bambuXml,
+    'Metadata/model_settings.config': [
+      '<config><object id="3">',
+      '  <metadata value="TagAssembly" key="name"/>',
+      '  <metadata value="1" key="extruder"/>',
+      '  <part id="1" subtype="normal_part"><metadata value="Base" key="name"/></part>',
+      '  <part id="2" subtype="normal_part"><metadata value="Logo" key="name"/><metadata value="3" key="extruder"/></part>',
+      '</object></config>'
+    ].join('\n'),
+    'Metadata/project_settings.config': JSON.stringify({
+      filament_colour: ['#0097DF', '#FFFFFF', '#000000', '#161616', '#161616'],
+      filament_type: ['PLA', 'PLA', 'PLA', 'ABS', 'TPU']
+    })
+  });
+
+  const conv = convert3mfBuffer(bambuZip, PRINTER_PROFILES.prusa_core_one, {
+    target_slicer: 'prusa',
+    tool_map: { 1: 5, 2: 2, 3: 1, 4: 6, 5: 7 }
+  });
+  assert.equal(conv.stats.prusa_printer_model, 'COREONEMMU3');
+  assert.equal(conv.stats.prusa_slot_count, 5);
+  assert.deepEqual(conv.stats.active_slots, [1, 5]);
+  const convEntries = readZipEntries(conv.buffer);
+  const peModel = convEntries.get('Metadata/Slic3r_PE_model.config').readBuffer().toString('utf8');
+  assert.match(peModel, /key="name" value="TagAssembly"/);
+  assert.match(peModel, /<volume firstid="0" lastid="1">[\s\S]*?key="name" value="Base"[\s\S]*?key="extruder" value="5"/);
+  assert.match(peModel, /<volume firstid="2" lastid="3">[\s\S]*?key="name" value="Logo"[\s\S]*?key="extruder" value="1"/);
+
+  // 2. Now repair/re-convert that multi-volume Prusa 3MF and verify BOTH volumes + extruders survive!
+  const repaired = convert3mfBuffer(conv.buffer, PRINTER_PROFILES.prusa_core_one, {
+    target_slicer: 'prusa',
+    tool_map: {}
+  });
+  assert.equal(repaired.stats.prusa_printer_model, 'COREONEMMU3');
+  assert.deepEqual(repaired.stats.active_slots, [1, 5]);
+  assert.equal(repaired.stats.remapped_painted_triangles, 1);
+  const repEntries = readZipEntries(repaired.buffer);
+  const repModelCfg = repEntries.get('Metadata/Slic3r_PE_model.config').readBuffer().toString('utf8');
+  assert.match(repModelCfg, /<volume firstid="0" lastid="1">[\s\S]*?key="name" value="Base"[\s\S]*?key="extruder" value="5"/);
+  assert.match(repModelCfg, /<volume firstid="2" lastid="3">[\s\S]*?key="name" value="Logo"[\s\S]*?key="extruder" value="1"/);
+});
+
 after(async () => {
   await pool.end();
 });

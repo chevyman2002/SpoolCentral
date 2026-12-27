@@ -1539,6 +1539,24 @@ function parseIniConfig(text) {
   return kv;
 }
 
+function parseXmlMetadataMap(xmlFragment) {
+  const out = new Map();
+  const re = /<metadata\b([^>]*)\/?>/gi;
+  let m;
+  while ((m = re.exec(String(xmlFragment || ''))) !== null) {
+    const attrs = m[1];
+    const key = attrs.match(/\bkey="([^"]+)"/i)?.[1];
+    const val = attrs.match(/\bvalue="([^"]*)"/i)?.[1];
+    if (key && val !== undefined) out.set(key.toLowerCase(), val);
+  }
+  return out;
+}
+
+function parseXmlAttr(attrStr, attrName) {
+  const re = new RegExp(`\\b${attrName}="([^"]*)"`, 'i');
+  return String(attrStr || '').match(re)?.[1] ?? null;
+}
+
 /**
  * Inspects a .3mf archive for source slicer, filament colors/types, per-object extruders,
  * and painted multi-color triangles.
@@ -1551,7 +1569,11 @@ export function inspect3mfMetadata(buf) {
   let sourceSlicer = 'generic';
   const colours = [];
   const materials = [];
-  const objectExtruders = new Map(); // objectId -> 1-based extruder
+  const objectExtruders = new Map(); // objectId (or objId_vol_i) -> 1-based extruder
+  const scopedPartExtruders = new Map(); // parentObjId:partId -> 1-based extruder
+  const objectNames = new Map(); // objectId -> friendly name
+  const partNames = new Map(); // parentObjId:partId or partId -> friendly name
+  const prusaVolumes = {}; // objId -> [{ name, firstid, lastid, extruder }]
 
   // 1. Check Bambu / Orca JSON project settings
   const projKey = lowerMap.get('metadata/project_settings.config');
@@ -1584,41 +1606,73 @@ export function inspect3mfMetadata(buf) {
     }
   }
 
-  // 3. Parse object/part extruder assignments from model_settings.config, Slic3r_PE_model.config, or PrusaSlicer3_project.json
+  // 3. Parse object/part/volume extruder assignments & names from model_settings.config / Slic3r_PE_model.config
   for (const cfgName of ['metadata/model_settings.config', 'metadata/slic3r_pe_model.config']) {
     const k = lowerMap.get(cfgName);
     if (!k) continue;
-    if (cfgName.includes('slic3r') && sourceSlicer === 'generic') sourceSlicer = 'prusa';
-    if (cfgName.includes('model_settings') && sourceSlicer === 'generic') sourceSlicer = 'bambu';
+    const isSlic3r = cfgName.includes('slic3r');
+    if (isSlic3r && sourceSlicer === 'generic') sourceSlicer = 'prusa';
+    if (!isSlic3r && sourceSlicer === 'generic') sourceSlicer = 'bambu';
     const xml = entries.get(k).readBuffer().toString('utf8');
-    const objRe = /<object\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/object>/gi;
+    const objRe = /<object\b([^>]*)>([\s\S]*?)<\/object>/gi;
     let om;
     while ((om = objRe.exec(xml)) !== null) {
-      const oid = om[1];
+      const oid = parseXmlAttr(om[1], 'id');
+      if (!oid) continue;
       const objBody = om[2];
-      // Object-level extruder (excluding nested <part> or <volume> blocks so we don't grab a child's extruder as parent)
+      // Object-level metadata (excluding nested <part> or <volume> blocks so child metadata never overrides parent)
       const bodyWithoutChildren = objBody.replace(/<(?:part|volume)\b[\s\S]*?<\/(?:part|volume)>/gi, '');
-      const extM = bodyWithoutChildren.match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
-      if (extM && Number(extM[1]) >= 1) objectExtruders.set(oid, Number(extM[1]));
-      // Also inspect per-part extruders in Bambu/Orca multi-part assemblies
-      const partRe = /<part\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/part>/gi;
+      const objMeta = parseXmlMetadataMap(bodyWithoutChildren);
+      const objName = objMeta.get('name');
+      if (objName) objectNames.set(oid, objName);
+      const objExt = Number(objMeta.get('extruder'));
+      if (Number.isInteger(objExt) && objExt >= 1) objectExtruders.set(oid, objExt);
+
+      // Per-part extruders & names in Bambu/Orca multi-part assemblies (scoped to parent object first)
+      const partRe = /<part\b([^>]*)>([\s\S]*?)<\/part>/gi;
       let pmPart;
       while ((pmPart = partRe.exec(objBody)) !== null) {
-        const pExtM = pmPart[2].match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
-        if (pExtM && Number(pExtM[1]) >= 1) objectExtruders.set(pmPart[1], Number(pExtM[1]));
+        const pid = parseXmlAttr(pmPart[1], 'id');
+        if (!pid) continue;
+        const pMeta = parseXmlMetadataMap(pmPart[2]);
+        const pName = pMeta.get('name');
+        if (pName) {
+          partNames.set(`${oid}:${pid}`, pName);
+          if (!partNames.has(pid)) partNames.set(pid, pName);
+        }
+        const pExt = Number(pMeta.get('extruder'));
+        if (Number.isInteger(pExt) && pExt >= 1) {
+          scopedPartExtruders.set(`${oid}:${pid}`, pExt);
+          if (!objectExtruders.has(pid)) objectExtruders.set(pid, pExt);
+        }
       }
-      // Also inspect per-volume extruders in PrusaSlicer Slic3r_PE_model.config
-      const volRe = /<volume\b[^>]*>([\s\S]*?)<\/volume>/gi;
+
+      // Per-volume triangle ranges, names & extruders in PrusaSlicer Slic3r_PE_model.config
+      const volRe = /<volume\b([^>]*)>([\s\S]*?)<\/volume>/gi;
       let vmVol;
       let volIdx = 0;
+      const objVolList = [];
       while ((vmVol = volRe.exec(objBody)) !== null) {
-        const vExtM = vmVol[1].match(/<metadata\b[^>]*\bkey="extruder"[^>]*\bvalue="(\d+)"/i);
-        if (vExtM && Number(vExtM[1]) >= 1) {
-          if (volIdx === 0 && !objectExtruders.has(oid)) objectExtruders.set(oid, Number(vExtM[1]));
-          else objectExtruders.set(`${oid}_vol_${volIdx}`, Number(vExtM[1]));
+        const vMeta = parseXmlMetadataMap(vmVol[2]);
+        const rawFirst = parseXmlAttr(vmVol[1], 'firstid');
+        const rawLast = parseXmlAttr(vmVol[1], 'lastid');
+        const firstid = rawFirst != null ? Number(rawFirst) : null;
+        const lastid = rawLast != null ? Number(rawLast) : null;
+        const vExtRaw = Number(vMeta.get('extruder'));
+        const vExt = (Number.isInteger(vExtRaw) && vExtRaw >= 1)
+          ? vExtRaw
+          : ((Number.isInteger(objExt) && objExt >= 1) ? objExt : 1);
+        const vName = vMeta.get('name') || objName || `Object_${oid}`;
+        if (Number.isInteger(vExtRaw) && vExtRaw >= 1) {
+          if (volIdx === 0 && !objectExtruders.has(oid)) objectExtruders.set(oid, vExtRaw);
+          else objectExtruders.set(`${oid}_vol_${volIdx}`, vExtRaw);
+        }
+        if (isSlic3r && Number.isInteger(firstid) && Number.isInteger(lastid) && lastid >= firstid) {
+          objVolList.push({ name: vName, firstid, lastid, extruder: vExt });
         }
         volIdx++;
       }
+      if (objVolList.length) prusaVolumes[oid] = objVolList;
     }
   }
 
@@ -1707,6 +1761,10 @@ export function inspect3mfMetadata(buf) {
     paint_attribute: paintAttrFound,
     total_painted_triangles: totalPaintedTriangles,
     object_extruders: Object.fromEntries(objectExtruders),
+    scoped_part_extruders: Object.fromEntries(scopedPartExtruders),
+    object_names: Object.fromEntries(objectNames),
+    part_names: Object.fromEntries(partNames),
+    prusa_volumes: prusaVolumes,
     tools
   };
 }
@@ -1820,16 +1878,26 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const rootKey = [...modelXmlMap.keys()].find(k => k === '3d/3dmodel.model') || [...modelXmlMap.keys()][0];
   if (!rootKey) throw httpError(400, '3MF archive contains no .model XML.');
 
-  // Flatten into world-space objects preserving per-object extruder, per-triangle paint strings, and assembly group
+  // Flatten into world-space objects preserving per-object/per-volume extruder, names,
+  // per-triangle paint strings, and assembly group.
   const flattenedObjects = [];
-  const collectObject = (modelKey, objId, transforms = [], inheritedExt = null, depth = 0, groupIdx = 0, groupName = null) => {
+  const collectObject = (modelKey, objId, transforms = [], inheritedExt = null, depth = 0, groupIdx = 0, groupName = null, parentObjId = null) => {
     if (depth > 8) return;
     const mod = modelXmlMap.get(modelKey.toLowerCase());
     if (!mod) return;
     const obj = mod.objects.get(objId);
     if (!obj) return;
 
-    const srcExt = meta.object_extruders[objId] || inheritedExt || 1;
+    const scopedKey = parentObjId != null ? `${parentObjId}:${objId}` : null;
+    const srcExt = (scopedKey && meta.scoped_part_extruders?.[scopedKey])
+      || meta.object_extruders[objId]
+      || inheritedExt
+      || 1;
+    const resolvedName = (scopedKey && meta.part_names?.[scopedKey])
+      || meta.part_names?.[objId]
+      || meta.object_names?.[objId]
+      || obj.name;
+    const nextGroupName = groupName || meta.object_names?.[objId] || resolvedName;
     const xform = v => {
       let cur = v;
       for (let i = transforms.length - 1; i >= 0; i--) cur = apply3mfMatrix(cur, transforms[i]);
@@ -1838,20 +1906,83 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
 
     if (obj.tris.length && obj.vertices.length) {
       const worldVerts = obj.vertices.map(xform);
-      flattenedObjects.push({
-        origId: objId,
-        groupIdx,
-        groupName: groupName || obj.name,
-        name: obj.name,
-        sourceExtruder: srcExt,
-        vertices: worldVerts,
-        tris: obj.tris
-      });
+      const volSplits = meta.prusa_volumes?.[objId];
+      if (Array.isArray(volSplits) && volSplits.length > 0) {
+        const covered = new Uint8Array(obj.tris.length);
+        for (const vol of volSplits) {
+          const v0 = Math.max(0, vol.firstid);
+          const v1 = Math.min(obj.tris.length - 1, vol.lastid);
+          const subVertMap = new Map();
+          const subVerts = [];
+          const subTris = [];
+          const mapSubV = idx => {
+            if (subVertMap.has(idx)) return subVertMap.get(idx);
+            const ni = subVerts.length;
+            subVerts.push(worldVerts[idx]);
+            subVertMap.set(idx, ni);
+            return ni;
+          };
+          for (let ti = v0; ti <= v1; ti++) {
+            covered[ti] = 1;
+            const t = obj.tris[ti];
+            if (!t) continue;
+            subTris.push({ v1: mapSubV(t.v1), v2: mapSubV(t.v2), v3: mapSubV(t.v3), paintHex: t.paintHex });
+          }
+          if (subTris.length) {
+            flattenedObjects.push({
+              origId: objId,
+              groupIdx,
+              groupName: nextGroupName,
+              name: vol.name || resolvedName,
+              sourceExtruder: vol.extruder || srcExt,
+              vertices: subVerts,
+              tris: subTris
+            });
+          }
+        }
+        // Keep any triangles outside declared volume ranges under the parent object's extruder
+        const remVertMap = new Map();
+        const remVerts = [];
+        const remTris = [];
+        const mapRemV = idx => {
+          if (remVertMap.has(idx)) return remVertMap.get(idx);
+          const ni = remVerts.length;
+          remVerts.push(worldVerts[idx]);
+          remVertMap.set(idx, ni);
+          return ni;
+        };
+        for (let ti = 0; ti < obj.tris.length; ti++) {
+          if (covered[ti]) continue;
+          const t = obj.tris[ti];
+          remTris.push({ v1: mapRemV(t.v1), v2: mapRemV(t.v2), v3: mapRemV(t.v3), paintHex: t.paintHex });
+        }
+        if (remTris.length) {
+          flattenedObjects.push({
+            origId: objId,
+            groupIdx,
+            groupName: nextGroupName,
+            name: resolvedName,
+            sourceExtruder: srcExt,
+            vertices: remVerts,
+            tris: remTris
+          });
+        }
+      } else {
+        flattenedObjects.push({
+          origId: objId,
+          groupIdx,
+          groupName: nextGroupName,
+          name: resolvedName,
+          sourceExtruder: srcExt,
+          vertices: worldVerts,
+          tris: obj.tris
+        });
+      }
     }
     for (const comp of obj.components) {
       const nextKey = comp.path ? comp.path.toLowerCase() : modelKey;
       const nextTransforms = comp.transform ? [...transforms, comp.transform] : transforms;
-      collectObject(nextKey, comp.objectid, nextTransforms, srcExt, depth + 1, groupIdx, groupName || obj.name);
+      collectObject(nextKey, comp.objectid, nextTransforms, srcExt, depth + 1, groupIdx, nextGroupName, objId);
     }
   };
 
@@ -2121,12 +2252,25 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
     '</model>'
   ].join('\n');
 
+  // Size Prusa hardware slots from ACTUALLY USED extruders (kept objects + kept painted faces)
+  // so unused filament definitions mapped past slot 5 never force COREONE_INDX8T over COREONEMMU3.
+  const usedExtruders = new Set();
+  for (const co of finalObjects) {
+    if (Number.isInteger(co.extruder) && co.extruder >= 1) usedExtruders.add(co.extruder);
+    for (const t of co.tris) {
+      if (t.paintHex) {
+        const { extruders } = remapPaintColorHex(t.paintHex);
+        for (const e of extruders) usedExtruders.add(e);
+      }
+    }
+  }
+  const activeSlots = [...usedExtruders].sort((a, b) => a - b);
+  const maxUsedSlot = activeSlots.length ? activeSlots[activeSlots.length - 1] : 1;
+
   // Reorder target filament_colour & filament_type arrays according to custom toolMap!
-  const targetSlotCount = Math.max(
-    meta.tools.length,
-    ...finalObjects.map(o => o.extruder),
-    ...Object.values(toolMap).map(Number).filter(Number.isFinite)
-  );
+  const targetSlotCount = targetSlicer === 'prusa'
+    ? maxUsedSlot
+    : Math.max(meta.tools.length, maxUsedSlot);
   const prusaHw = targetSlicer === 'prusa'
     ? resolvePrusaLegacyPrinterConfig(envelope, targetSlotCount)
     : null;
@@ -2266,6 +2410,7 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       applied_scale_pct: +(scale * 100).toFixed(2),
       prusa_printer_model: prusaHw?.printer_model || null,
       prusa_slot_count: prusaHw?.slotCount || null,
+      active_slots: activeSlots,
       output_slots: outColours.map((c, i) => ({ slot: i + 1, color_hex: c, material: outMaterials[i] })),
       new_size_mm: [+(sizeX * scale).toFixed(2), +(sizeY * scale).toFixed(2), +(sizeZ * scale).toFixed(2)]
     }

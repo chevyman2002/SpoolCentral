@@ -4249,15 +4249,18 @@ async function viewPrePrint() {
         </div>
         <div style="margin-top:8px">
           <div class="mute" style="font-size:.82rem;margin-bottom:4px"><b>Custom Color / Extruder Mapping</b> ${liveP ? `(showing live slots for ${esc(liveP.name)})` : ''}</div>
-          ${(meta3mf.tools || []).map(t => `
-            <div style="display:grid;grid-template-columns:1fr auto 1.3fr;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)">
+          ${(meta3mf.tools || []).map(t => {
+            const unused = !t.painted_triangles && !t.object_count;
+            return `
+            <div style="display:grid;grid-template-columns:1fr auto 1.3fr;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)${unused ? ';opacity:.65' : ''}">
               <div style="display:flex;align-items:center;gap:8px;font-size:.85rem">
                 <span style="display:inline-block;width:16px;height:16px;border-radius:50%;background:${esc(t.color_hex)};border:1px solid #fff4;flex:0 0 auto"></span>
-                <div><b>Source Tool ${t.tool}</b> <span class="mute">${esc(t.material)}</span><div class="mute" style="font-size:.76rem">${t.painted_triangles} painted faces · ${t.object_count} part(s)</div></div>
+                <div><b>Source Tool ${t.tool}</b> <span class="mute">${esc(t.material)}${unused ? ' · unused' : ''}</span><div class="mute" style="font-size:.76rem">${t.painted_triangles} painted faces · ${t.object_count} part(s)</div></div>
               </div>
               <span class="mute">→</span>
               <select data-tool-map-src="${t.tool}" style="margin:0">${slotOptionHtml(t.tool)}</select>
-            </div>`).join('')}
+            </div>`;
+          }).join('')}
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
           <button type="button" class="p" id="scnConvert3mfBtn">🔄 Convert &amp; Download .3mf</button>
@@ -4339,10 +4342,12 @@ async function viewPrePrint() {
           a.download = dlName;
           a.click();
           setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          const activeSlotsTxt = Array.isArray(sum.active_slots) && sum.active_slots.length ? `, slots ${sum.active_slots.join('/')}` : '';
+          const profileTxt = sum.prusa_printer_model ? `, profile ${sum.prusa_printer_model}` : '';
           const prusaHint = hdrs['X-Target-Slicer'] === 'prusa'
-            ? ' · Includes PrusaSlicer 3.0 & 2.x multi-material painting — select a multi-extruder/MMU3/INDX profile in PrusaSlicer to view all colors (click OK if prompted about print config so your active printer profile stays intact).'
+            ? ' · Open directly in PrusaSlicer 2.9 or 3.0 to keep all mapped colors and volumes.'
             : '';
-          $('#scnConvertMsg').textContent = `Downloaded ${dlName} (${sum.objects_out || 1} obj, ${sum.remapped_painted_triangles || 0} painted faces remapped, scale ${sum.applied_scale_pct || 100}%)${prusaHint}`;
+          $('#scnConvertMsg').textContent = `Downloaded ${dlName} (${sum.objects_out || 1} obj, ${sum.remapped_painted_triangles || 0} painted faces remapped${activeSlotsTxt}${profileTxt}, scale ${sum.applied_scale_pct || 100}%)${prusaHint}`;
         } catch (e) {
           $('#scnErr').textContent = `3MF conversion failed: ${e.message}`;
           $('#scnConvertMsg').textContent = '';
