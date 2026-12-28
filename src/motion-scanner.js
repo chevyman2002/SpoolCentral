@@ -585,6 +585,740 @@ function triangleAreaSq(v0, v1, v2) {
   return cx * cx + cy * cy + cz * cz;
 }
 
+function quantizeVertKey(p) {
+  return `${Math.round(p[0] * 10000)},${Math.round(p[1] * 10000)},${Math.round(p[2] * 10000)}`;
+}
+
+function makeEdgeKeyFn(vertCount) {
+  const useNumeric = vertCount < 2097152;
+  const stride = 4194304;
+  return {
+    dir: useNumeric ? (a, b) => a * stride + b : (a, b) => `${a}:${b}`,
+    undir: useNumeric
+      ? (a, b) => (a < b ? a * stride + b : b * stride + a)
+      : (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`)
+  };
+}
+
+function triCyclicKey(a, b, c) {
+  if (a <= b && a <= c) return `${a}:${b}:${c}`;
+  if (b <= a && b <= c) return `${b}:${c}:${a}`;
+  return `${c}:${a}:${b}`;
+}
+
+function triUndirKey(a, b, c) {
+  let x = a, y = b, z = c;
+  if (x > y) [x, y] = [y, x];
+  if (y > z) [y, z] = [z, y];
+  if (x > y) [x, y] = [y, x];
+  return `${x}:${y}:${z}`;
+}
+
+function distSq3(a, b) {
+  const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function pointToSegmentDistSq(p, a, b) {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  if (lenSq < 1e-12) return { distSq: Infinity, t: -1 };
+  const t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq;
+  if (t <= 0.0005 || t >= 0.9995) return { distSq: Infinity, t };
+  const qx = a[0] + abx * t - p[0];
+  const qy = a[1] + aby * t - p[1];
+  const qz = a[2] + abz * t - p[2];
+  return { distSq: qx * qx + qy * qy + qz * qz, t };
+}
+
+function computeLoopNormal(verts, loop) {
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < loop.length; i++) {
+    const a = verts[loop[i]];
+    const b = verts[loop[(i + 1) % loop.length]];
+    nx += (a[1] - b[1]) * (a[2] + b[2]);
+    ny += (a[2] - b[2]) * (a[0] + b[0]);
+    nz += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  return [nx, ny, nz];
+}
+
+function pointInTriProjected(p, a, b, c, axis) {
+  const u = axis === 0 ? 1 : 0;
+  const v = axis === 2 ? 1 : 2;
+  const s1 = (p[u] - b[u]) * (a[v] - b[v]) - (a[u] - b[u]) * (p[v] - b[v]);
+  const s2 = (p[u] - c[u]) * (b[v] - c[v]) - (b[u] - c[u]) * (p[v] - c[v]);
+  const s3 = (p[u] - a[u]) * (c[v] - a[v]) - (c[u] - a[u]) * (p[v] - a[v]);
+  const hasNeg = (s1 < -1e-9) || (s2 < -1e-9) || (s3 < -1e-9);
+  const hasPos = (s1 > 1e-9) || (s2 > 1e-9) || (s3 > 1e-9);
+  return !(hasNeg && hasPos);
+}
+
+function triangulateBoundaryLoop(verts, loop, triUndirSet) {
+  const n = loop.length;
+  if (n < 3) return { tris: [], extraVert: null };
+  if (n === 3) {
+    const [a, b, c] = loop;
+    if (triangleAreaSq(verts[a], verts[b], verts[c]) >= 1e-12 && !triUndirSet.has(triUndirKey(a, b, c))) {
+      return { tris: [[a, b, c]], extraVert: null };
+    }
+    return { tris: [], extraVert: null };
+  }
+  if (n === 4) {
+    const [a, b, c, d] = loop;
+    const optA = distSq3(verts[a], verts[c]) <= distSq3(verts[b], verts[d])
+      ? [[a, b, c], [a, c, d]]
+      : [[a, b, d], [b, c, d]];
+    const valid = optA.filter(([x, y, z]) => triangleAreaSq(verts[x], verts[y], verts[z]) >= 1e-12);
+    if (valid.length && valid.every(([x, y, z]) => triUndirSet.has(triUndirKey(x, y, z)))) {
+      return { tris: [], extraVert: null }; // Flat single-sided sheet guard
+    }
+    return { tris: valid.filter(([x, y, z]) => !triUndirSet.has(triUndirKey(x, y, z))), extraVert: null };
+  }
+
+  // Ear clipping guided by the loop's Newell normal (projects onto dominant plane axis)
+  const norm = computeLoopNormal(verts, loop);
+  const ax = Math.abs(norm[0]), ay = Math.abs(norm[1]), az = Math.abs(norm[2]);
+  const dropAxis = (ax >= ay && ax >= az) ? 0 : (ay >= az ? 1 : 2);
+  const work = loop.slice();
+  const out = [];
+  let guard = work.length * work.length;
+  while (work.length > 3 && guard-- > 0) {
+    let bestIdx = -1;
+    let bestDot = -Infinity;
+    for (let i = 0; i < work.length; i++) {
+      const prev = work[(i - 1 + work.length) % work.length];
+      const cur = work[i];
+      const next = work[(i + 1) % work.length];
+      const pa = verts[prev], pb = verts[cur], pc = verts[next];
+      const e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
+      const e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
+      const cx = e1y * e2z - e1z * e2y;
+      const cy = e1z * e2x - e1x * e2z;
+      const cz = e1x * e2y - e1y * e2x;
+      const areaSq = cx * cx + cy * cy + cz * cz;
+      if (areaSq < 1e-12) continue;
+      const align = cx * norm[0] + cy * norm[1] + cz * norm[2];
+      if (align <= 0) continue;
+      let containsOther = false;
+      for (let j = 0; j < work.length; j++) {
+        if (j === i || j === (i - 1 + work.length) % work.length || j === (i + 1) % work.length) continue;
+        if (pointInTriProjected(verts[work[j]], pa, pb, pc, dropAxis)) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (containsOther) continue;
+      const score = align / Math.sqrt(areaSq);
+      if (score > bestDot) {
+        bestDot = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    const prev = work[(bestIdx - 1 + work.length) % work.length];
+    const cur = work[bestIdx];
+    const next = work[(bestIdx + 1) % work.length];
+    out.push([prev, cur, next]);
+    work.splice(bestIdx, 1);
+  }
+  if (work.length === 3) {
+    const [a, b, c] = work;
+    if (triangleAreaSq(verts[a], verts[b], verts[c]) >= 1e-12) out.push([a, b, c]);
+    if (out.length && out.every(([x, y, z]) => triUndirSet.has(triUndirKey(x, y, z)))) {
+      return { tris: [], extraVert: null };
+    }
+    return { tris: out.filter(([x, y, z]) => !triUndirSet.has(triUndirKey(x, y, z))), extraVert: null };
+  }
+  // Fallback centroid fan for complex non-convex/saddle loops
+  let sx = 0, sy = 0, sz = 0;
+  for (const vi of loop) { sx += verts[vi][0]; sy += verts[vi][1]; sz += verts[vi][2]; }
+  const centroid = [
+    Number((sx / n).toFixed(4)),
+    Number((sy / n).toFixed(4)),
+    Number((sz / n).toFixed(4))
+  ];
+  const fan = [];
+  for (let i = 0; i < n; i++) {
+    const a = loop[i], b = loop[(i + 1) % n];
+    if (triangleAreaSq(verts[a], verts[b], centroid) >= 1e-12) {
+      fan.push([a, b, -1]);
+    }
+  }
+  if (fan.length < 3) return { tris: [], extraVert: null };
+  return { tris: fan, extraVert: centroid };
+}
+
+function buildEdgeStats(tris, vertCount) {
+  const ek = makeEdgeKeyFn(vertCount);
+  const edges = new Map(); // undirKey -> { lo, hi, fwd, rev, count }
+  for (let i = 0; i < tris.length; i++) {
+    const { v1, v2, v3 } = tris[i];
+    const pairs = [[v1, v2], [v2, v3], [v3, v1]];
+    for (let p = 0; p < 3; p++) {
+      const a = pairs[p][0], b = pairs[p][1];
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      const k = ek.undir(lo, hi);
+      let st = edges.get(k);
+      if (!st) {
+        st = { lo, hi, fwd: 0, rev: 0, count: 0 };
+        edges.set(k, st);
+      }
+      st.count++;
+      if (a === lo) st.fwd++;
+      else st.rev++;
+    }
+  }
+  let openEdges = 0;
+  let nonManifoldEdges = 0;
+  let windingConflicts = 0;
+  for (const st of edges.values()) {
+    if (st.count === 1 || (st.count % 2 === 1)) openEdges++;
+    if (st.count > 2) nonManifoldEdges++;
+    if (st.count === 2 && st.fwd !== 1) windingConflicts++;
+  }
+  return { edges, ek, openEdges, nonManifoldEdges, windingConflicts };
+}
+
+export function analyzeMeshTopologyFromTriangles(triangles) {
+  const vertMap = new Map();
+  const verts = [];
+  const tris = [];
+  const addV = p => {
+    const k = quantizeVertKey(p);
+    let idx = vertMap.get(k);
+    if (idx === undefined) {
+      idx = verts.length;
+      verts.push(p);
+      vertMap.set(k, idx);
+    }
+    return idx;
+  };
+  for (let i = 0; i < triangles.length; i++) {
+    const [v0, v1, v2] = triangles[i];
+    if (!v0 || !v1 || !v2) continue;
+    if (
+      !Number.isFinite(v0[0]) || !Number.isFinite(v0[1]) || !Number.isFinite(v0[2]) ||
+      !Number.isFinite(v1[0]) || !Number.isFinite(v1[1]) || !Number.isFinite(v1[2]) ||
+      !Number.isFinite(v2[0]) || !Number.isFinite(v2[1]) || !Number.isFinite(v2[2])
+    ) continue;
+    const a = addV(v0), b = addV(v1), c = addV(v2);
+    if (a === b || b === c || c === a) continue;
+    if (triangleAreaSq(verts[a], verts[b], verts[c]) < 1e-12) continue;
+    tris.push({ v1: a, v2: b, v3: c });
+  }
+  const st = buildEdgeStats(tris, verts.length);
+  return {
+    open_edges: st.openEdges,
+    non_manifold_edges: st.nonManifoldEdges,
+    winding_conflicts: st.windingConflicts
+  };
+}
+
+/**
+ * Welds duplicate vertices (1e-4 mm grid), removes degenerate/duplicate faces, splits
+ * open-edge T-junctions, fills closed boundary holes (preserving painted colors), and
+ * enforces consistent outward triangle winding on closed components.
+ */
+export function repairManifoldMesh(rawVertices, rawTris, options = {}) {
+  const fillHoles = options.fill_holes !== false;
+  const fixTJunctions = options.fix_t_junctions !== false;
+  const orientNormals = options.orient_normals !== false;
+  const stats = {
+    welded_vertices: 0,
+    removed_degenerate_triangles: 0,
+    removed_duplicate_triangles: 0,
+    fixed_t_junctions: 0,
+    filled_holes: 0,
+    filled_triangles: 0,
+    flipped_triangles: 0,
+    remaining_open_edges: 0,
+    remaining_non_manifold_edges: 0,
+    remaining_winding_conflicts: 0
+  };
+
+  // 1. Weld coincident vertices
+  const vertMap = new Map();
+  const remapIdx = new Array(rawVertices.length);
+  const verts = [];
+  for (let i = 0; i < rawVertices.length; i++) {
+    const v = rawVertices[i];
+    if (!v || !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+      remapIdx[i] = -1;
+      continue;
+    }
+    const k = quantizeVertKey(v);
+    let idx = vertMap.get(k);
+    if (idx === undefined) {
+      idx = verts.length;
+      verts.push([v[0], v[1], v[2]]);
+      vertMap.set(k, idx);
+    } else {
+      stats.welded_vertices++;
+    }
+    remapIdx[i] = idx;
+  }
+
+  // 2. Drop degenerates & exact duplicate faces
+  let tris = [];
+  const seenDir = new Set();
+  for (const t of rawTris) {
+    const a = remapIdx[t.v1], b = remapIdx[t.v2], c = remapIdx[t.v3];
+    if (a < 0 || b < 0 || c < 0 || a === b || b === c || c === a) {
+      stats.removed_degenerate_triangles++;
+      continue;
+    }
+    if (triangleAreaSq(verts[a], verts[b], verts[c]) < 1e-12) {
+      stats.removed_degenerate_triangles++;
+      continue;
+    }
+    const dk = triCyclicKey(a, b, c);
+    if (seenDir.has(dk)) {
+      stats.removed_duplicate_triangles++;
+      continue;
+    }
+    seenDir.add(dk);
+    tris.push({ v1: a, v2: b, v3: c, paintHex: t.paintHex || null });
+  }
+
+  // 3. Split T-junctions on open boundary edges (up to 2 passes)
+  if (fixTJunctions && tris.length > 0) {
+    for (let pass = 0; pass < 2; pass++) {
+      const { edges, ek, openEdges } = buildEdgeStats(tris, verts.length);
+      if (openEdges === 0) break;
+
+      const openVertSet = new Set();
+      const openEdgeMap = new Set();
+      for (const [k, st] of edges.entries()) {
+        if (st.count === 1) {
+          openEdgeMap.add(k);
+          openVertSet.add(st.lo);
+          openVertSet.add(st.hi);
+        }
+      }
+      if (openVertSet.size === 0 || openVertSet.size > 50000) break;
+
+      // Spatial hash of open vertices (cell size 0.25 mm)
+      const CELL = 0.25;
+      const grid = new Map();
+      const openVerts = [...openVertSet];
+      for (const vi of openVerts) {
+        const p = verts[vi];
+        const gx = Math.floor(p[0] / CELL), gy = Math.floor(p[1] / CELL), gz = Math.floor(p[2] / CELL);
+        const gk = `${gx},${gy},${gz}`;
+        let bucket = grid.get(gk);
+        if (!bucket) { bucket = []; grid.set(gk, bucket); }
+        bucket.push(vi);
+      }
+
+      const toAdd = [];
+      let passSplits = 0;
+      const TOL_SQ = 0.002 * 0.002; // 2 micron collinearity tolerance
+      for (let ti = 0; ti < tris.length; ti++) {
+        const t = tris[ti];
+        const corners = [t.v1, t.v2, t.v3];
+        let didSplit = false;
+        for (let ei = 0; ei < 3; ei++) {
+          const a = corners[ei], b = corners[(ei + 1) % 3], c = corners[(ei + 2) % 3];
+          if (!openEdgeMap.has(ek.undir(a, b))) continue;
+          const pa = verts[a], pb = verts[b];
+          const x0 = Math.floor((Math.min(pa[0], pb[0]) - 0.01) / CELL);
+          const x1 = Math.floor((Math.max(pa[0], pb[0]) + 0.01) / CELL);
+          const y0 = Math.floor((Math.min(pa[1], pb[1]) - 0.01) / CELL);
+          const y1 = Math.floor((Math.max(pa[1], pb[1]) + 0.01) / CELL);
+          const z0 = Math.floor((Math.min(pa[2], pb[2]) - 0.01) / CELL);
+          const z1 = Math.floor((Math.max(pa[2], pb[2]) + 0.01) / CELL);
+          const cellCount = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+          let bestM = -1, bestT = Infinity;
+          const checkCand = m => {
+            if (m === a || m === b || m === c) return;
+            const res = pointToSegmentDistSq(verts[m], pa, pb);
+            if (res.distSq <= TOL_SQ && res.t < bestT) {
+              bestT = res.t;
+              bestM = m;
+            }
+          };
+          if (cellCount <= 512) {
+            for (let gx = x0; gx <= x1; gx++) {
+              for (let gy = y0; gy <= y1; gy++) {
+                for (let gz = z0; gz <= z1; gz++) {
+                  const bucket = grid.get(`${gx},${gy},${gz}`);
+                  if (!bucket) continue;
+                  for (let bi = 0; bi < bucket.length; bi++) checkCand(bucket[bi]);
+                }
+              }
+            }
+          } else if (openVerts.length <= 2000) {
+            for (let bi = 0; bi < openVerts.length; bi++) checkCand(openVerts[bi]);
+          }
+          if (bestM >= 0) {
+            const ok1 = triangleAreaSq(pa, verts[bestM], verts[c]) >= 1e-12;
+            const ok2 = triangleAreaSq(verts[bestM], pb, verts[c]) >= 1e-12;
+            if (ok1 && ok2) {
+              t.v1 = a; t.v2 = bestM; t.v3 = c;
+              toAdd.push({ v1: bestM, v2: b, v3: c, paintHex: t.paintHex });
+              passSplits++;
+              didSplit = true;
+              break;
+            }
+          }
+        }
+        if (didSplit) stats.fixed_t_junctions++;
+      }
+      if (toAdd.length) tris.push(...toAdd);
+      if (passSplits === 0) break;
+    }
+  }
+
+  // 3B. Collapse hairline open-boundary micro-cracks (<= 0.005 mm) ONLY on open-edge vertices.
+  //     Never modifies interior manifold vertices; closes 0.6-5 micron slits left by CAD/font exports
+  //     or dropped sliver triangles (80x smaller than a 0.4 mm nozzle).
+  if (fillHoles && tris.length > 0) {
+    const WELD_OPEN_MM = 0.005;
+    const WELD_OPEN_SQ = WELD_OPEN_MM * WELD_OPEN_MM;
+    for (let pass = 0; pass < 3; pass++) {
+      const { edges, openEdges } = buildEdgeStats(tris, verts.length);
+      if (openEdges === 0) break;
+      const openVertSet = new Set();
+      for (const st of edges.values()) {
+        if (st.count === 1 || (st.count % 2 === 1)) {
+          openVertSet.add(st.lo);
+          openVertSet.add(st.hi);
+        }
+      }
+      const openVerts = [...openVertSet];
+      if (openVerts.length < 2 || openVerts.length > 50000) break;
+
+      const CELL = WELD_OPEN_MM * 2;
+      const grid = new Map();
+      for (const vi of openVerts) {
+        const p = verts[vi];
+        const gk = `${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)},${Math.floor(p[2] / CELL)}`;
+        let b = grid.get(gk);
+        if (!b) { b = []; grid.set(gk, b); }
+        b.push(vi);
+      }
+
+      const parent = new Map();
+      const find = x => {
+        let r = x;
+        while (parent.has(r) && parent.get(r) !== r) r = parent.get(r);
+        let cur = x;
+        while (parent.has(cur) && parent.get(cur) !== r) {
+          const nxt = parent.get(cur);
+          parent.set(cur, r);
+          cur = nxt;
+        }
+        return r;
+      };
+      let mergedCount = 0;
+      for (const vi of openVerts) {
+        const p = verts[vi];
+        const gx = Math.floor(p[0] / CELL), gy = Math.floor(p[1] / CELL), gz = Math.floor(p[2] / CELL);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const bucket = grid.get(`${gx + dx},${gy + dy},${gz + dz}`);
+              if (!bucket) continue;
+              for (let bi = 0; bi < bucket.length; bi++) {
+                const vj = bucket[bi];
+                if (vj <= vi) continue;
+                if (distSq3(p, verts[vj]) <= WELD_OPEN_SQ) {
+                  const ra = find(vi), rb = find(vj);
+                  if (ra !== rb) {
+                    const keep = ra < rb ? ra : rb;
+                    const drop = ra < rb ? rb : ra;
+                    parent.set(drop, keep);
+                    mergedCount++;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (mergedCount === 0) break;
+      stats.welded_vertices += mergedCount;
+
+      const nextTris = [];
+      const seen = new Set();
+      for (const t of tris) {
+        const a = find(t.v1), b = find(t.v2), c = find(t.v3);
+        if (a === b || b === c || c === a || triangleAreaSq(verts[a], verts[b], verts[c]) < 1e-12) {
+          stats.removed_degenerate_triangles++;
+          continue;
+        }
+        const dk = triCyclicKey(a, b, c);
+        if (seen.has(dk)) {
+          stats.removed_duplicate_triangles++;
+          continue;
+        }
+        seen.add(dk);
+        nextTris.push({ v1: a, v2: b, v3: c, paintHex: t.paintHex });
+      }
+      tris = nextTris;
+    }
+  }
+
+  // 4. Close simple open boundary hole loops (up to 2 passes)
+  if (fillHoles && tris.length > 0) {
+    // Build vertex -> incident triangle list once for per-loop planar-sheet guard
+    const vertTris = new Map();
+    for (let ti = 0; ti < tris.length; ti++) {
+      const t = tris[ti];
+      for (const vi of [t.v1, t.v2, t.v3]) {
+        let lst = vertTris.get(vi);
+        if (!lst) { lst = []; vertTris.set(vi, lst); }
+        lst.push(ti);
+      }
+    }
+    const isFlatSheetLoop = loop => {
+      const n = computeLoopNormal(verts, loop);
+      const nLen = Math.hypot(n[0], n[1], n[2]);
+      if (nLen < 1e-9) return false;
+      const nx = n[0] / nLen, ny = n[1] / nLen, nz = n[2] / nLen;
+      const p0 = verts[loop[0]];
+      const checked = new Set();
+      for (const vi of loop) {
+        const inc = vertTris.get(vi);
+        if (!inc) continue;
+        for (const ti of inc) {
+          if (checked.has(ti)) continue;
+          checked.add(ti);
+          const t = tris[ti];
+          for (const tv of [t.v1, t.v2, t.v3]) {
+            const p = verts[tv];
+            const dist = Math.abs((p[0] - p0[0]) * nx + (p[1] - p0[1]) * ny + (p[2] - p0[2]) * nz);
+            if (dist > 1e-3) return false; // Adjacent 3D wall exists -> genuine hole!
+          }
+        }
+      }
+      return true; // Every incident triangle lies strictly in the same flat plane -> 2D sheet
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      const { edges, ek, openEdges } = buildEdgeStats(tris, verts.length);
+      if (openEdges === 0) break;
+
+      // Track paintHex on single-incidence open edges for seamless hole cap color matching
+      const openPaint = new Map();
+      const triUndirSet = new Set();
+      for (const t of tris) {
+        triUndirSet.add(triUndirKey(t.v1, t.v2, t.v3));
+        if (t.paintHex) {
+          openPaint.set(ek.dir(t.v1, t.v2), t.paintHex);
+          openPaint.set(ek.dir(t.v2, t.v3), t.paintHex);
+          openPaint.set(ek.dir(t.v3, t.v1), t.paintHex);
+        }
+      }
+
+      // Build reversed cap half-edges so hole caps match neighbor winding!
+      const capEdges = [];
+      const outMap = new Map();
+      for (const st of edges.values()) {
+        if (st.fwd > st.rev) {
+          const need = st.fwd - st.rev;
+          const pHex = openPaint.get(ek.dir(st.lo, st.hi)) || null;
+          for (let k = 0; k < need; k++) {
+            const id = capEdges.length;
+            capEdges.push({ from: st.hi, to: st.lo, paintHex: pHex, used: false });
+            let lst = outMap.get(st.hi);
+            if (!lst) { lst = []; outMap.set(st.hi, lst); }
+            lst.push(id);
+          }
+        } else if (st.rev > st.fwd) {
+          const need = st.rev - st.fwd;
+          const pHex = openPaint.get(ek.dir(st.hi, st.lo)) || null;
+          for (let k = 0; k < need; k++) {
+            const id = capEdges.length;
+            capEdges.push({ from: st.lo, to: st.hi, paintHex: pHex, used: false });
+            let lst = outMap.get(st.lo);
+            if (!lst) { lst = []; outMap.set(st.lo, lst); }
+            lst.push(id);
+          }
+        }
+      }
+
+      let addedAny = 0;
+      for (let ei = 0; ei < capEdges.length; ei++) {
+        if (capEdges[ei].used) continue;
+        const loop = [];
+        const paintCounts = new Map();
+        const visitedPos = new Map();
+        let curId = ei;
+        let closed = false;
+        while (loop.length <= 256) {
+          const ce = capEdges[curId];
+          ce.used = true;
+          visitedPos.set(ce.from, loop.length);
+          loop.push(ce.from);
+          if (ce.paintHex) paintCounts.set(ce.paintHex, (paintCounts.get(ce.paintHex) || 0) + 1);
+          const nextIdx = visitedPos.get(ce.to);
+          if (nextIdx !== undefined) {
+            // Slice exact simple sub-loop if we hit a pinch vertex
+            if (nextIdx > 0) loop.splice(0, nextIdx);
+            closed = true;
+            break;
+          }
+          const cands = outMap.get(ce.to);
+          const nextId = cands ? cands.find(id => !capEdges[id].used) : undefined;
+          if (nextId === undefined) break;
+          curId = nextId;
+        }
+        if (!closed || loop.length < 3 || loop.length > 128) continue;
+        if (isFlatSheetLoop(loop)) continue;
+
+        let capPaint = null;
+        let bestPaintCount = 0;
+        for (const [hx, cnt] of paintCounts.entries()) {
+          if (cnt > bestPaintCount) { bestPaintCount = cnt; capPaint = hx; }
+        }
+
+        const cap = triangulateBoundaryLoop(verts, loop, triUndirSet);
+        if (!cap.tris.length) continue;
+
+        // Commit only cap triangles that won't create non-manifold edges (edge count > 2)
+        let extraIdx = -1;
+        const pending = [];
+        for (const [a, b, c] of cap.tris) {
+          const ci = c === -1 ? (extraIdx >= 0 ? extraIdx : (extraIdx = verts.length)) : c;
+          const pairs = [[a, b], [b, ci], [ci, a]];
+          let wouldOverload = false;
+          for (const [u, v] of pairs) {
+            const st = edges.get(ek.undir(u, v));
+            if (st && st.count >= 2) { wouldOverload = true; break; }
+          }
+          if (wouldOverload) continue;
+          pending.push([a, b, ci]);
+        }
+        if (!pending.length) continue;
+        if (extraIdx >= 0 && cap.extraVert) verts.push(cap.extraVert);
+        for (const [a, b, ci] of pending) {
+          const uk = triUndirKey(a, b, ci);
+          if (triUndirSet.has(uk)) continue;
+          triUndirSet.add(uk);
+          tris.push({ v1: a, v2: b, v3: ci, paintHex: capPaint });
+          for (const [u, v] of [[a, b], [b, ci], [ci, a]]) {
+            const lo = u < v ? u : v, hi = u < v ? v : u;
+            const k = ek.undir(lo, hi);
+            let st = edges.get(k);
+            if (!st) { st = { lo, hi, fwd: 0, rev: 0, count: 0 }; edges.set(k, st); }
+            st.count++;
+            if (u === lo) st.fwd++; else st.rev++;
+          }
+          stats.filled_triangles++;
+          addedAny++;
+        }
+        if (pending.length) stats.filled_holes++;
+      }
+      if (addedAny === 0) break;
+    }
+  }
+
+  // 5. Consistent winding & outward signed volume on closed connected components
+  if (orientNormals && tris.length > 0) {
+    const ek = makeEdgeKeyFn(verts.length);
+    const edgeToTris = new Map();
+    for (let i = 0; i < tris.length; i++) {
+      const { v1, v2, v3 } = tris[i];
+      for (const [u, v] of [[v1, v2], [v2, v3], [v3, v1]]) {
+        const k = ek.undir(u, v);
+        let lst = edgeToTris.get(k);
+        if (!lst) { lst = []; edgeToTris.set(k, lst); }
+        lst.push({ ti: i, dir: u < v ? 1 : -1 });
+      }
+    }
+    const visited = new Uint8Array(tris.length);
+    for (let start = 0; start < tris.length; start++) {
+      if (visited[start]) continue;
+      visited[start] = 1;
+      const comp = [];
+      const flipped = new Uint8Array(tris.length);
+      let isClosed = true;
+      const queue = [start];
+      while (queue.length) {
+        const ti = queue.pop();
+        comp.push(ti);
+        const t = tris[ti];
+        const fDir = flipped[ti] ? -1 : 1;
+        for (const [u, v] of [[t.v1, t.v2], [t.v2, t.v3], [t.v3, t.v1]]) {
+          const k = ek.undir(u, v);
+          const lst = edgeToTris.get(k);
+          if (!lst || lst.length !== 2) {
+            isClosed = false;
+            continue;
+          }
+          const myDir = (u < v ? 1 : -1) * fDir;
+          const other = lst[0].ti === ti ? lst[1] : lst[0];
+          if (!visited[other.ti]) {
+            visited[other.ti] = 1;
+            const needFlip = (other.dir === myDir) ? 1 : 0;
+            flipped[other.ti] = needFlip;
+            queue.push(other.ti);
+          }
+        }
+      }
+      if (isClosed) {
+        let vol6 = 0;
+        for (const ti of comp) {
+          const t = tris[ti];
+          const a = verts[t.v1];
+          const b = flipped[ti] ? verts[t.v3] : verts[t.v2];
+          const c = flipped[ti] ? verts[t.v2] : verts[t.v3];
+          vol6 += a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        const invertAll = vol6 < 0;
+        for (const ti of comp) {
+          const shouldFlip = invertAll ? !flipped[ti] : Boolean(flipped[ti]);
+          if (shouldFlip) {
+            const t = tris[ti];
+            const tmp = t.v2; t.v2 = t.v3; t.v3 = tmp;
+            stats.flipped_triangles++;
+          }
+        }
+      } else {
+        // On open components, only apply minority consistency flips so normals never invert globally
+        let flipCount = 0;
+        for (const ti of comp) if (flipped[ti]) flipCount++;
+        const invertAll = flipCount > comp.length / 2;
+        for (const ti of comp) {
+          const shouldFlip = invertAll ? !flipped[ti] : Boolean(flipped[ti]);
+          if (shouldFlip) {
+            const t = tris[ti];
+            const tmp = t.v2; t.v2 = t.v3; t.v3 = tmp;
+            stats.flipped_triangles++;
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Compact unused vertices & measure final topology
+  const compactMap = new Int32Array(verts.length).fill(-1);
+  const finalVerts = [];
+  const finalTris = [];
+  const mapOut = idx => {
+    let ni = compactMap[idx];
+    if (ni < 0) {
+      ni = finalVerts.length;
+      finalVerts.push(verts[idx]);
+      compactMap[idx] = ni;
+    }
+    return ni;
+  };
+  for (const t of tris) {
+    finalTris.push({ v1: mapOut(t.v1), v2: mapOut(t.v2), v3: mapOut(t.v3), paintHex: t.paintHex || null });
+  }
+  const finalTopo = buildEdgeStats(finalTris, finalVerts.length);
+  stats.remaining_open_edges = finalTopo.openEdges;
+  stats.remaining_non_manifold_edges = finalTopo.nonManifoldEdges;
+  stats.remaining_winding_conflicts = finalTopo.windingConflicts;
+
+  return { vertices: finalVerts, tris: finalTris, stats };
+}
+
 export function scanMeshTriangles(triangles, envelope, format, filename) {
   let minX = Infinity, maxX = -Infinity;
   let minY = Infinity, maxY = -Infinity;
@@ -731,6 +1465,34 @@ export function scanMeshTriangles(triangles, envelope, format, filename) {
     );
   }
 
+  const topo = analyzeMeshTopologyFromTriangles(triangles);
+  if (triangles.length >= 12) {
+    if (topo.open_edges > 0) {
+      addIssue(
+        'OPEN_BOUNDARY_EDGES',
+        'warning',
+        `Found ${topo.open_edges} open boundary edge(s) (non-watertight hole/gap or T-junction) that PrusaSlicer would have to repair.`,
+        { open_edges: topo.open_edges }
+      );
+    }
+    if (topo.non_manifold_edges > 0) {
+      addIssue(
+        'NON_MANIFOLD_EDGES',
+        'warning',
+        `Found ${topo.non_manifold_edges} non-manifold edge(s) shared by 3+ triangles.`,
+        { non_manifold_edges: topo.non_manifold_edges }
+      );
+    }
+    if (topo.winding_conflicts > 0) {
+      addIssue(
+        'INVERTED_NORMALS',
+        'warning',
+        `Found ${topo.winding_conflicts} inconsistent/inverted winding edge(s) between adjacent triangles.`,
+        { winding_conflicts: topo.winding_conflicts }
+      );
+    }
+  }
+
   if (sizeX < 1 && sizeY < 1 && sizeZ < 1 && triangles.length > 0) {
     addIssue('MILLIMETER_SCALE_ANOMALY', 'warning', `Model is under 1 mm (${sizeX.toFixed(3)} mm) — may have been exported in meters instead of millimeters.`);
   }
@@ -803,6 +1565,9 @@ export function scanMeshTriangles(triangles, envelope, format, filename) {
       triangle_count: triangles.length,
       nan_triangles: nanTriangles,
       degenerate_triangles: degenerateTriangles,
+      open_edges: topo.open_edges,
+      non_manifold_edges: topo.non_manifold_edges,
+      winding_conflicts: topo.winding_conflicts,
       bounds: {
         min_x: +minX.toFixed(2), max_x: +maxX.toFixed(2),
         min_y: +minY.toFixed(2), max_y: +maxY.toFixed(2),
@@ -883,9 +1648,9 @@ export function repairMeshToBinaryStl(triangles, envelope, options = {}) {
   const bedCenterX = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
   const bedCenterY = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
-  // Transform and snap to exact IEEE-754 float32 BEFORE final degenerate check so
-  // slivers that collapse during float32 serialization are dropped instead of exported.
-  const kept = [];
+  // Transform and snap to exact IEEE-754 float32, weld, split T-junctions, fill holes & orient normals.
+  const snappedVerts = [];
+  const snappedTris = [];
   for (const [v0, v1, v2] of clean) {
     const tx = v => [
       Math.fround((v[0] - midX) * scale + (centerBed ? bedCenterX : midX)),
@@ -902,9 +1667,19 @@ export function repairMeshToBinaryStl(triangles, envelope, options = {}) {
       removedBad++;
       continue;
     }
-    kept.push([p0, p1, p2]);
+    const i0 = snappedVerts.length;
+    snappedVerts.push(p0, p1, p2);
+    snappedTris.push({ v1: i0, v2: i0 + 1, v3: i0 + 2 });
   }
-  if (!kept.length) throw httpError(400, 'No valid triangles remained after float32 mesh repair.');
+  if (!snappedTris.length) throw httpError(400, 'No valid triangles remained after float32 mesh repair.');
+  const mani = repairManifoldMesh(snappedVerts, snappedTris, { fill_holes: true, fix_t_junctions: true, orient_normals: true });
+  removedBad += mani.stats.removed_degenerate_triangles + mani.stats.removed_duplicate_triangles;
+  const kept = mani.tris.map(t => [
+    [Math.fround(mani.vertices[t.v1][0]), Math.fround(mani.vertices[t.v1][1]), Math.fround(mani.vertices[t.v1][2])],
+    [Math.fround(mani.vertices[t.v2][0]), Math.fround(mani.vertices[t.v2][1]), Math.fround(mani.vertices[t.v2][2])],
+    [Math.fround(mani.vertices[t.v3][0]), Math.fround(mani.vertices[t.v3][1]), Math.fround(mani.vertices[t.v3][2])]
+  ]);
+  if (!kept.length) throw httpError(400, 'No valid triangles remained after manifold mesh repair.');
 
   const outBuf = Buffer.alloc(84 + kept.length * 50);
   outBuf.write(`SpoolCentral Repaired STL (${envelope.id})`.slice(0, 80), 0, 'ascii');
@@ -941,6 +1716,13 @@ export function repairMeshToBinaryStl(triangles, envelope, options = {}) {
       triangles_out: kept.length,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
+      welded_vertices: mani.stats.welded_vertices,
+      fixed_t_junctions: mani.stats.fixed_t_junctions,
+      filled_holes: mani.stats.filled_holes,
+      filled_triangles: mani.stats.filled_triangles,
+      flipped_triangles: mani.stats.flipped_triangles,
+      remaining_open_edges: mani.stats.remaining_open_edges,
+      remaining_non_manifold_edges: mani.stats.remaining_non_manifold_edges,
       applied_scale_pct: +(scale * 100).toFixed(2),
       dropped_to_bed: dropToBed,
       centered_on_bed: centerBed,
@@ -1004,17 +1786,8 @@ export function repairMeshTo3mf(triangles, envelope, options = {}) {
   const bedCx = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
   const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
-  const vertMap = new Map();
-  const vLines = [];
-  const tLines = [];
-  const addRoundedVert = p => {
-    const key = `${p[0].toFixed(4)}|${p[1].toFixed(4)}|${p[2].toFixed(4)}`;
-    if (vertMap.has(key)) return vertMap.get(key);
-    const idx = vLines.length;
-    vertMap.set(key, idx);
-    vLines.push(`<vertex x="${p[0].toFixed(4)}" y="${p[1].toFixed(4)}" z="${p[2].toFixed(4)}"/>`);
-    return idx;
-  };
+  const rawVerts3 = [];
+  const rawTris3 = [];
   const roundPt = v => [
     Number(((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4)),
     Number(((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4)),
@@ -1026,10 +1799,16 @@ export function repairMeshTo3mf(triangles, envelope, options = {}) {
       removedBad++;
       continue;
     }
-    const i0 = addRoundedVert(p0), i1 = addRoundedVert(p1), i2 = addRoundedVert(p2);
-    tLines.push(`<triangle v1="${i0}" v2="${i1}" v3="${i2}"/>`);
+    const i0 = rawVerts3.length;
+    rawVerts3.push(p0, p1, p2);
+    rawTris3.push({ v1: i0, v2: i0 + 1, v3: i0 + 2 });
   }
-  if (!tLines.length) throw httpError(400, 'No valid triangles remained after 3MF mesh repair.');
+  if (!rawTris3.length) throw httpError(400, 'No valid triangles remained after 3MF mesh repair.');
+  const mani = repairManifoldMesh(rawVerts3, rawTris3, { fill_holes: true, fix_t_junctions: true, orient_normals: true });
+  removedBad += mani.stats.removed_degenerate_triangles + mani.stats.removed_duplicate_triangles;
+  const vLines = mani.vertices.map(p => `<vertex x="${p[0].toFixed(4)}" y="${p[1].toFixed(4)}" z="${p[2].toFixed(4)}"/>`);
+  const tLines = mani.tris.map(t => `<triangle v1="${t.v1}" v2="${t.v2}" v3="${t.v3}"/>`);
+  if (!tLines.length) throw httpError(400, 'No valid triangles remained after manifold 3MF mesh repair.');
 
   const modelName = xmlEsc(options.name || 'RepairedModel');
   const modelXml = [
@@ -1067,6 +1846,13 @@ export function repairMeshTo3mf(triangles, envelope, options = {}) {
       triangles_out: tLines.length,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
+      welded_vertices: mani.stats.welded_vertices,
+      fixed_t_junctions: mani.stats.fixed_t_junctions,
+      filled_holes: mani.stats.filled_holes,
+      filled_triangles: mani.stats.filled_triangles,
+      flipped_triangles: mani.stats.flipped_triangles,
+      remaining_open_edges: mani.stats.remaining_open_edges,
+      remaining_non_manifold_edges: mani.stats.remaining_non_manifold_edges,
       applied_scale_pct: +(scale * 100).toFixed(2),
       dropped_to_bed: dropToBed,
       centered_on_bed: centerBed,
@@ -2076,40 +2862,45 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
   const bedCx = (Math.max(0, envelope.x_min) + envelope.x_max) / 2;
   const bedCy = (Math.max(0, envelope.y_min) + envelope.y_max) / 2;
 
-  // Apply final transform + .toFixed(4) rounding BEFORE exporting, and drop any sliver
-  // triangles that collapse to zero-area after decimal serialization.
+  // Apply final transform + .toFixed(4) rounding, weld duplicate vertices, drop slivers,
+  // split T-junctions, fill closed boundary holes, and orient closed shells outward.
   const finalObjects = [];
+  let weldedVertices = 0, fixedTJunctions = 0, filledHoles = 0, filledTriangles = 0, flippedTriangles = 0;
+  let remainingOpenEdges = 0, remainingNonManifoldEdges = 0;
   for (const co of cleanedObjects) {
     const roundedVerts = co.vertices.map(v => [
       Number(((v[0] - midX) * scale + (centerBed ? bedCx : midX)).toFixed(4)),
       Number(((v[1] - midY) * scale + (centerBed ? bedCy : midY)).toFixed(4)),
       Number(((v[2] - (dropToBed ? minZ : 0)) * scale).toFixed(4))
     ]);
-    const keptTris = [];
-    const usedVertMap = new Map();
-    const compactVerts = [];
-    const mapVert = idx => {
-      if (usedVertMap.has(idx)) return usedVertMap.get(idx);
-      const ni = compactVerts.length;
-      compactVerts.push(roundedVerts[idx]);
-      usedVertMap.set(idx, ni);
-      return ni;
-    };
+    const preTris = [];
     for (const t of co.tris) {
       const p0 = roundedVerts[t.v1], p1 = roundedVerts[t.v2], p2 = roundedVerts[t.v3];
       if (!p0 || !p1 || !p2 || triangleAreaSq(p0, p1, p2) < 1e-12) {
         removedBad++;
         continue;
       }
-      if (t.paintHex) remappedPainted++;
-      keptTris.push({ v1: mapVert(t.v1), v2: mapVert(t.v2), v3: mapVert(t.v3), paintHex: t.paintHex });
+      preTris.push(t);
     }
-    if (keptTris.length) {
+    if (!preTris.length) continue;
+    const mani = repairManifoldMesh(roundedVerts, preTris, { fill_holes: true, fix_t_junctions: true, orient_normals: true });
+    removedBad += mani.stats.removed_degenerate_triangles + mani.stats.removed_duplicate_triangles;
+    weldedVertices += mani.stats.welded_vertices;
+    fixedTJunctions += mani.stats.fixed_t_junctions;
+    filledHoles += mani.stats.filled_holes;
+    filledTriangles += mani.stats.filled_triangles;
+    flippedTriangles += mani.stats.flipped_triangles;
+    remainingOpenEdges += mani.stats.remaining_open_edges;
+    remainingNonManifoldEdges += mani.stats.remaining_non_manifold_edges;
+    if (mani.tris.length) {
+      for (const t of mani.tris) {
+        if (t.paintHex) remappedPainted++;
+      }
       finalObjects.push({
         ...co,
         id: finalObjects.length + 1,
-        vertices: compactVerts,
-        tris: keptTris
+        vertices: mani.vertices,
+        tris: mani.tris
       });
     }
   }
@@ -2410,6 +3201,13 @@ export function convert3mfBuffer(buf, envelope, options = {}) {
       remapped_painted_triangles: remappedPainted,
       removed_bad_triangles: removedBad,
       removed_outlier_triangles: removedOutliers,
+      welded_vertices: weldedVertices,
+      fixed_t_junctions: fixedTJunctions,
+      filled_holes: filledHoles,
+      filled_triangles: filledTriangles,
+      flipped_triangles: flippedTriangles,
+      remaining_open_edges: remainingOpenEdges,
+      remaining_non_manifold_edges: remainingNonManifoldEdges,
       applied_scale_pct: +(scale * 100).toFixed(2),
       prusa_printer_model: prusaHw?.printer_model || null,
       prusa_slot_count: prusaHw?.slotCount || null,
