@@ -347,6 +347,9 @@ test('Cross-slicer 3MF conversion (Bambu -> PrusaSlicer) remaps paint_color to s
   assert.equal(kv.get('printer_technology'), 'FFF');
   assert.equal(kv.get('printer_model'), 'MK3.9SMMU3');
   assert.equal(kv.get('single_extruder_multi_material'), '1');
+  assert.equal(kv.get('use_relative_e_distances'), '1');
+  assert.equal(kv.get('support_material_extruder'), '0');
+  assert.equal(kv.get('support_material_interface_extruder'), '0');
   assert.equal(kv.get('nozzle_diameter'), '0.4,0.4,0.4,0.4,0.4');
   assert.equal(kv.get('nozzle_high_flow'), '0,0,0,0,0');
   assert.equal(kv.get('extruder_offset'), '0x0,0x0,0x0,0x0,0x0');
