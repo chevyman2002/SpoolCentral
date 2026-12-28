@@ -12,6 +12,8 @@ import {
   scanMeshTriangles,
   repairMeshToBinaryStl,
   repairMeshTo3mf,
+  analyzeMeshTopologyFromTriangles,
+  repairManifoldMesh,
   parse3mfBuffer,
   readZipEntries,
   remapPaintColorHex,
@@ -125,7 +127,7 @@ test('STL mesh scanner catches tall Porch Goose + stray outlier triangles, and A
   const tris = [];
   for (let i = 0; i < 40; i++) {
     const z = 5 + (i / 40) * 224;
-    tris.push(...makeBoxTriangles(0, 100, 0, 100, z, z + 5.6));
+    tris.push(...makeBoxTriangles(0, 100, 0, 100, z, z + 5.9));
   }
   // Rogue stray floating triangle way up at Z = 320 mm!
   tris.push([[50, 50, 320], [51, 50, 320], [50, 51, 320]]);
@@ -670,6 +672,100 @@ test('Multi-volume Prusa 3MF preserves all volume extruders/names on repair and 
   const repModelCfg = repEntries.get('Metadata/Slic3r_PE_model.config').readBuffer().toString('utf8');
   assert.match(repModelCfg, /<volume firstid="0" lastid="1">[\s\S]*?key="name" value="Base"[\s\S]*?key="extruder" value="5"/);
   assert.match(repModelCfg, /<volume firstid="2" lastid="3">[\s\S]*?key="name" value="Logo"[\s\S]*?key="extruder" value="1"/);
+});
+
+test('Manifold repair detects and closes 60 open boundary edges, fixes T-junctions, welds vertices, and orients normals in STL and colored 3MF', () => {
+  // 1. 15 cubes each missing their top face (2 triangles) = 15 * 4 = 60 open boundary edges!
+  const openTris = [];
+  for (let i = 0; i < 15; i++) {
+    const x0 = i * 12;
+    const cube = makeBoxTriangles(x0, x0 + 10, 0, 10, 0, 10);
+    // Drop top face (triangles index 2 & 3 -> p4..p7 rim open = 4 open edges)
+    for (let ti = 0; ti < cube.length; ti++) {
+      if (ti === 2 || ti === 3) continue;
+      // Flip one side triangle deliberately to test normal orientation repair too!
+      if (i === 0 && ti === 4) openTris.push([cube[ti][0], cube[ti][2], cube[ti][1]]);
+      else openTris.push(cube[ti]);
+    }
+  }
+  const scanBefore = scanMeshTriangles(openTris, PRINTER_PROFILES.prusa_core_one, 'stl', 'parametric_60_open.stl');
+  assert.equal(scanBefore.stats.open_edges, 60);
+  assert.ok(scanBefore.counts.by_code.OPEN_BOUNDARY_EDGES >= 1);
+  assert.ok(scanBefore.counts.by_code.INVERTED_NORMALS >= 1);
+
+  const stlRepaired = repairMeshToBinaryStl(openTris, PRINTER_PROFILES.prusa_core_one, { scale_to_fit: false });
+  assert.equal(stlRepaired.stats.filled_holes, 15);
+  assert.equal(stlRepaired.stats.filled_triangles, 30);
+  assert.equal(stlRepaired.stats.remaining_open_edges, 0);
+  assert.ok(stlRepaired.stats.flipped_triangles >= 1);
+  const recheckStl = scanMeshTriangles(parseStlTriangles(stlRepaired.buffer).triangles, PRINTER_PROFILES.prusa_core_one, 'binary_stl', 'fixed.stl');
+  assert.equal(recheckStl.status, 'PASS');
+  assert.equal(recheckStl.stats.open_edges, 0);
+  assert.equal(recheckStl.stats.non_manifold_edges, 0);
+  assert.equal(recheckStl.stats.winding_conflicts, 0);
+
+  // 2. T-junction test: cube where front face midpoint splits the top rim edge without splitting the top face
+  const tjVerts = [
+    [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+    [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10],
+    [5, 0, 10] // vertex 8 sits on midpoint of edge (4, 5)!
+  ];
+  const tjTris = [
+    // Bottom
+    { v1: 0, v2: 2, v3: 1 }, { v1: 0, v2: 3, v3: 2 },
+    // Top (uses unsplit edge 4 -> 5!)
+    { v1: 4, v2: 5, v3: 6 }, { v1: 4, v2: 6, v3: 7 },
+    // Front split at midpoint 8 -> creates T-junction (5->8, 8->4 vs 4->5)!
+    { v1: 0, v2: 1, v3: 8 }, { v1: 1, v2: 5, v3: 8 }, { v1: 0, v2: 8, v3: 4 },
+    // Remaining 3 sides
+    { v1: 2, v2: 3, v3: 7 }, { v1: 2, v2: 7, v3: 6 },
+    { v1: 1, v2: 2, v3: 6 }, { v1: 1, v2: 6, v3: 5 },
+    { v1: 3, v2: 0, v3: 4 }, { v1: 3, v2: 4, v3: 7 }
+  ];
+  const tjFixed = repairManifoldMesh(tjVerts, tjTris);
+  assert.ok(tjFixed.stats.fixed_t_junctions >= 1);
+  assert.equal(tjFixed.stats.remaining_open_edges, 0);
+  assert.equal(tjFixed.stats.remaining_non_manifold_edges, 0);
+
+  // 3. Colored 3MF with missing painted face -> hole gets filled preserving paint_color/mmu_segmentation!
+  const openColoredXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">
+    <metadata name="Application">PrusaSlicer-2.9.0</metadata>
+    <resources>
+      <object id="1" name="OpenTag" type="model"><mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="10" y="10" z="0"/><vertex x="0" y="10" z="0"/>
+          <vertex x="0" y="0" z="10"/><vertex x="10" y="0" z="10"/><vertex x="10" y="10" z="10"/><vertex x="0" y="10" z="10"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1" slic3rpe:mmu_segmentation="4"/>
+          <triangle v1="0" v2="3" v3="2" slic3rpe:mmu_segmentation="4"/>
+          <triangle v1="0" v2="1" v3="5" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="0" v2="5" v3="4" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="2" v2="3" v3="7" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="2" v2="7" v3="6" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="1" v2="2" v3="6" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="1" v2="6" v3="5" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="3" v2="0" v3="4" slic3rpe:mmu_segmentation="8"/>
+          <triangle v1="3" v2="4" v3="7" slic3rpe:mmu_segmentation="8"/>
+        </triangles>
+      </mesh></object>
+    </resources>
+    <build><item objectid="1"/></build>
+  </model>`;
+  const openZip = makeMinimalZip({
+    '3D/3dmodel.model': openColoredXml,
+    'Metadata/Slic3r_PE.config': '; generated by PrusaSlicer 2.9.0\n; extruder_colour = #FF0000;#00FF00\n; filament_colour = #FF0000;#00FF00\n; filament_type = PLA;PLA\n'
+  });
+  const fixed3mf = convert3mfBuffer(openZip, PRINTER_PROFILES.prusa_core_one, { target_slicer: 'prusa' });
+  assert.equal(fixed3mf.stats.filled_holes, 1);
+  assert.equal(fixed3mf.stats.filled_triangles, 2);
+  assert.equal(fixed3mf.stats.remaining_open_edges, 0);
+  assert.equal(fixed3mf.stats.remapped_painted_triangles, 12);
+  const reTopo = analyzeMeshTopologyFromTriangles(parse3mfBuffer(fixed3mf.buffer).triangles);
+  assert.equal(reTopo.open_edges, 0);
+  assert.equal(reTopo.non_manifold_edges, 0);
+  assert.equal(reTopo.winding_conflicts, 0);
 });
 
 after(async () => {
